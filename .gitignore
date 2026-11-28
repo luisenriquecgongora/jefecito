@@ -23,3 +23,5 @@ __pycache__/
 src-tauri/gen/
 .tmp/
 .tmp_*
+
+.standards-sync-report.md

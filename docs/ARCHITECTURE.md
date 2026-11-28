@@ -1,0 +1,59 @@
+# Architecture
+
+Map of Jefecito: parts, data flow, and where to change things. Keep it current when a change adds, removes, or rewires a part (`AGENTS.md`, section 11).
+
+## Color palette
+
+| Color | Meaning | Mermaid class |
+| :--- | :--- | :--- |
+| Blue | Our code: UI, CLI, backend | `classDef ours fill:#dbeafe,stroke:#2563eb,color:#1e3a8a` |
+| Purple | Inputs: user actions, git repo, config/env | `classDef input fill:#ede9fe,stroke:#7c3aed,color:#3b0764` |
+| Yellow | Checks, rules and decisions | `classDef gate fill:#fef9c3,stroke:#ca8a04,color:#713f12` |
+| Green | Outputs and stored results | `classDef output fill:#dcfce7,stroke:#16a34a,color:#14532d` |
+| Grey | External systems we do not own | `classDef external fill:#f3f4f6,stroke:#6b7280,color:#374151` |
+| Red | Risks, failures, personal or secret data | `classDef risk fill:#fee2e2,stroke:#dc2626,color:#7f1d1d` |
+
+## Parts and data flow
+
+```mermaid
+flowchart LR
+    user["User / Coding Agent"] --> ui["React UI<br/>src/App.tsx"]
+    user --> cli["Python CLI<br/>cli/jefecito.py"]
+    ui -->|Tauri invoke| tauri["Tauri commands<br/>src-tauri/src/main.rs"]
+    cli -->|HTTP when api.json present| api["Local HTTP API<br/>src-tauri/src/api.rs"]
+    cli -->|--direct-db fallback| db["SQLite DB layer<br/>src-tauri/src/db.rs"]
+    tauri --> db
+    api --> db
+    db --> sqlite["~/.jefecito/jefecito.db"]
+    api --> apij["~/.jefecito/api.json token"]
+    db --> git["Local git log/read"]
+    git --> repo["Task repoPath"]
+
+    classDef ours fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
+    classDef input fill:#ede9fe,stroke:#7c3aed,color:#3b0764
+    classDef output fill:#dcfce7,stroke:#16a34a,color:#14532d
+    classDef external fill:#f3f4f6,stroke:#6b7280,color:#374151
+    classDef risk fill:#fee2e2,stroke:#dc2626,color:#7f1d1d
+    class user,repo input
+    class ui,cli,tauri,api,db ours
+    class sqlite output
+    class git external
+    class apij risk
+```
+
+| Part | Folder | What it does | Talks to |
+| :--- | :--- | :--- | :--- |
+| Desktop UI | `src/` | Command board, project workflow config, task detail, git history view | Tauri commands |
+| Tauri backend | `src-tauri/src/main.rs` | Native app, commands, menu, API startup | DB layer, API |
+| HTTP API | `src-tauri/src/api.rs` | Local token-protected API for CLI/agents | DB layer, `api.json` |
+| DB layer | `src-tauri/src/db.rs` | Schema/migrations, projects/status workflows, tasks/events, git history | SQLite, local git |
+| CLI | `cli/` | Harness-agnostic task operations | HTTP API or SQLite |
+
+## Where to change what
+
+| To change... | Look in | Notes |
+| :--- | :--- | :--- |
+| Board/detail UX | `src/App.tsx`, `src/styles.css` | Keep status rendering dynamic from project workflow. |
+| Task/project workflow behavior | `src-tauri/src/db.rs`, `src-tauri/src/main.rs` | Update migrations/defaults carefully; DB is user-local. |
+| Local API contract | `src-tauri/src/api.rs`, `cli/jefecito.py`, `src/api.ts` | Keep Tauri/API/CLI behavior aligned. |
+| Git/branch history | `src-tauri/src/db.rs`, `src/App.tsx` | Degrade gracefully when repoPath is missing/invalid. |

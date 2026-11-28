@@ -1,0 +1,40 @@
+﻿# Jefecito
+
+Local-first dev command board for parallel AI harness workflows (Claude, Opencode, Codex, Antigravity). UI and CLI share the same SQLite DB.
+
+## Layout
+- `src-tauri/` - Tauri v2 + Rust + SQLite (`rusqlite`, bundled)
+- `src/` - React + Vite UI
+- `cli/jefecito.py` - harness-agnostic CLI
+
+## Data
+- Canonical DB: `~/.jefecito/jefecito.db`
+- Override with `JEFECITO_DB=/path/to/db`
+
+## Run
+```powershell
+cd jefecito
+npm install
+npm run tauri dev
+```
+
+## Build
+```powershell
+cd jefecito
+npm install
+npm run tauri build
+```
+
+## CLI
+```powershell
+python cli/jefecito.py add "Refactor auth" --repo C:\path\repo --priority P1 --status ready
+python cli/jefecito.py list --status ready --format json
+python cli/jefecito.py next --repo C:\path\repo --format json
+python cli/jefecito.py claim JEF-ABC123 --actor codex --harness opencode --session s1
+python cli/jefecito.py start JEF-ABC123 --actor codex --harness opencode
+python cli/jefecito.py done JEF-ABC123 --actor codex --harness opencode --note "tests pass"
+python cli/jefecito.py stats
+```
+
+## Agent convention
+Ask any harness: "use `jefecito next --repo <path> --format json`, then `claim/start`, then `done` with note".

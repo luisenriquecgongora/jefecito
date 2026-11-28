@@ -1,0 +1,378 @@
+﻿#!/usr/bin/env python3
+"""Jefecito CLI - harness-agnostic task command board interface."""
+import argparse, json, os, sqlite3, uuid, urllib.request, urllib.error
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+DEFAULT_STATUSES = [
+    ("backlog","Backlog","#9AA3AD",0,0,0),
+    ("ready","Ready","#2F5DA9",1,0,0),
+    ("in_progress","In Progress","#C2410C",2,0,0),
+    ("blocked","Blocked","#B42318",3,0,0),
+    ("review","Review","#805AD5",4,0,0),
+    ("done","Done","#2F7A4F",5,1,0),
+    ("cancelled","Cancelled","#8B949E",6,0,1),
+]
+
+def db_path():
+    p = os.environ.get("JEFECITO_DB")
+    if p: return Path(p)
+    return Path.home() / ".jefecito" / "jefecito.db"
+
+def api_info():
+    url = os.environ.get("JEFECITO_API_URL")
+    token = os.environ.get("JEFECITO_API_TOKEN")
+    info_path = db_path().parent / "api.json"
+    if info_path.exists():
+        try:
+            info = json.loads(info_path.read_text(encoding="utf-8"))
+            url = url or info.get("base_url")
+            token = token or info.get("token")
+        except Exception:
+            pass
+    if url and token:
+        return url.rstrip("/"), token
+    return None, None
+
+def api_request(method, path, body=None):
+    url, token = api_info()
+    if not url: return None
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    req = urllib.request.Request(url + path, data=data, method=method)
+    req.add_header("Authorization", f"Bearer {token}")
+    req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(req, timeout=3) as r:
+            raw = r.read().decode("utf-8")
+            return json.loads(raw) if raw else None
+    except Exception:
+        return None
+
+def connect():
+    path = db_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(path), timeout=5)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA busy_timeout=5000")
+    init(conn)
+    return conn
+
+def init(conn):
+    conn.executescript("""
+    CREATE TABLE IF NOT EXISTS projects (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL, last_opened_at TEXT
+    );
+    CREATE TABLE IF NOT EXISTS project_paths (
+        project_id TEXT NOT NULL, path TEXT NOT NULL, created_at TEXT NOT NULL, is_primary INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(project_id, path)
+    );
+    CREATE TABLE IF NOT EXISTS project_statuses (
+        project_id TEXT NOT NULL, key TEXT NOT NULL, label TEXT NOT NULL, color TEXT NOT NULL DEFAULT '#7A7F87',
+        position INTEGER NOT NULL DEFAULT 0, is_done INTEGER NOT NULL DEFAULT 0, is_cancelled INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(project_id, key)
+    );
+    CREATE TABLE IF NOT EXISTS app_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS tasks (
+        id TEXT PRIMARY KEY, project_id TEXT NOT NULL DEFAULT '', title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'backlog', priority TEXT NOT NULL DEFAULT 'P2',
+        kind TEXT NOT NULL DEFAULT 'task', repo_path TEXT NOT NULL DEFAULT '',
+        branch TEXT NOT NULL DEFAULT '', owner TEXT NOT NULL DEFAULT '',
+        source_harness TEXT NOT NULL DEFAULT 'cli', session_id TEXT NOT NULL DEFAULT '',
+        acceptance TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '',
+        claimed_by TEXT NOT NULL DEFAULT '', lease_expires_at TEXT,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL, started_at TEXT, completed_at TEXT
+    );
+    CREATE TABLE IF NOT EXISTS task_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, event_type TEXT NOT NULL,
+        from_status TEXT, to_status TEXT, actor TEXT NOT NULL DEFAULT 'agent',
+        harness TEXT NOT NULL DEFAULT 'cli', note TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL,
+        FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
+    CREATE INDEX IF NOT EXISTS idx_tasks_repo ON tasks(repo_path);
+    """)
+    cols=[r[1] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()]
+    if "project_id" not in cols:
+        conn.execute("ALTER TABLE tasks ADD COLUMN project_id TEXT NOT NULL DEFAULT ''")
+    pcols=[r[1] for r in conn.execute("PRAGMA table_info(project_paths)").fetchall()]
+    if "is_primary" not in pcols:
+        conn.execute("ALTER TABLE project_paths ADD COLUMN is_primary INTEGER NOT NULL DEFAULT 0")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id)")
+    ensure_default_project(conn)
+    ensure_default_statuses_all(conn)
+    conn.commit()
+
+def ensure_default_statuses(conn, project_id):
+    n=conn.execute("SELECT COUNT(*) FROM project_statuses WHERE project_id=?", (project_id,)).fetchone()[0]
+    if n: return
+    for key,label,color,pos,is_done,is_cancelled in DEFAULT_STATUSES:
+        conn.execute("INSERT OR IGNORE INTO project_statuses(project_id,key,label,color,position,is_done,is_cancelled) VALUES(?,?,?,?,?,?,?)", (project_id,key,label,color,pos,is_done,is_cancelled))
+
+def ensure_default_statuses_all(conn):
+    for r in conn.execute("SELECT id FROM projects").fetchall():
+        ensure_default_statuses(conn, r["id"])
+
+def project_statuses(conn, project_id):
+    ensure_default_statuses(conn, project_id)
+    return [dict(r) for r in conn.execute("SELECT key,label,color,position,is_done,is_cancelled FROM project_statuses WHERE project_id=? ORDER BY position,key", (project_id,)).fetchall()]
+
+def ensure_default_project(conn):
+    r=conn.execute("SELECT value FROM app_state WHERE key='default_project_id'").fetchone()
+    if r:
+        pid=r["value"]
+        ex=conn.execute("SELECT 1 FROM projects WHERE id=?", (pid,)).fetchone()
+        if ex: ensure_default_statuses(conn,pid); return pid
+    ts=now(); pid="PRJ-"+uuid.uuid4().hex[:8].upper()
+    conn.execute("INSERT INTO projects(id,name,description,created_at,updated_at,last_opened_at) VALUES(?,?,?,?,?,?)", (pid,"Inbox","",ts,ts,ts))
+    conn.execute("INSERT OR REPLACE INTO app_state(key,value) VALUES('default_project_id',?)", (pid,))
+    conn.execute("INSERT OR REPLACE INTO app_state(key,value) VALUES('active_project_id',?)", (pid,))
+    conn.execute("UPDATE tasks SET project_id=? WHERE project_id='' OR project_id IS NULL", (pid,))
+    for rr in conn.execute("SELECT DISTINCT repo_path FROM tasks WHERE repo_path<>''").fetchall():
+        conn.execute("INSERT OR IGNORE INTO project_paths(project_id,path,created_at,is_primary) VALUES(?,?,?,0)", (pid, rr["repo_path"], ts))
+    ensure_default_statuses(conn,pid)
+    conn.commit(); return pid
+
+def get_active_project(conn):
+    r=conn.execute("SELECT value FROM app_state WHERE key='active_project_id'").fetchone()
+    if r and r["value"]:
+        v=r["value"]
+        if v=="all": return "all"
+        ex=conn.execute("SELECT 1 FROM projects WHERE id=?", (v,)).fetchone()
+        if ex: return v
+    return ensure_default_project(conn)
+
+def set_active_project(conn, pid):
+    if pid=="all":
+        conn.execute("INSERT OR REPLACE INTO app_state(key,value) VALUES('active_project_id','all')"); conn.commit(); return "all"
+    ex=conn.execute("SELECT 1 FROM projects WHERE id=?", (pid,)).fetchone()
+    if not ex: return None
+    ts=now(); conn.execute("UPDATE projects SET last_opened_at=?, updated_at=? WHERE id=?", (ts,ts,pid))
+    conn.execute("INSERT OR REPLACE INTO app_state(key,value) VALUES('active_project_id',?)", (pid,))
+    conn.commit(); return pid
+
+def now(): return datetime.now(timezone.utc).isoformat()
+def norm_status(conn, project_id, s):
+    statuses=project_statuses(conn, project_id)
+    keys=[x["key"] for x in statuses]
+    if not s: return keys[0] if keys else "backlog"
+    s=s.replace("-","_")
+    if s in keys: return s
+    alias={"todo":"ready","complete":"done","inprogress":"in_progress"}.get(s,s)
+    if alias in keys: return alias
+    return keys[0] if keys else "backlog"
+
+def row(d): return {k: d[k] for k in d.keys()}
+
+def log_event(conn, task_id, etype, from_s, to_s, actor, harness, note=""):
+    conn.execute("""INSERT INTO task_events(task_id,event_type,from_status,to_status,actor,harness,note,created_at)
+                 VALUES(?,?,?,?,?,?,?,?)""", (task_id,etype,from_s,to_s,actor,harness,note,now()))
+
+def resolve_project(conn, arg):
+    if arg and arg != "all":
+        r=conn.execute("SELECT id FROM projects WHERE id=? OR LOWER(name)=LOWER(?)", (arg,arg)).fetchone()
+        if r: return r["id"]
+    ap=get_active_project(conn)
+    return None if ap=="all" else ap
+
+def cmd_add(args):
+    conn = connect()
+    tid = "JEF-" + uuid.uuid4().hex[:8].upper()
+    ts = now()
+    pid = resolve_project(conn, getattr(args,"project",None))
+    if not pid: pid = ensure_default_project(conn)
+    status = norm_status(conn,pid,args.status)
+    repo = args.repo or ""
+    if repo:
+        conn.execute("INSERT OR IGNORE INTO project_paths(project_id,path,created_at) VALUES(?,?,?)", (pid, repo, ts))
+    conn.execute("""INSERT INTO tasks(id,project_id,title,description,status,priority,kind,repo_path,branch,owner,source_harness,session_id,acceptance,notes,claimed_by,lease_expires_at,created_at,updated_at,started_at,completed_at)
+                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'',NULL,?,?,?,?)""",
+                 (tid,pid,args.title,args.description or "",status,args.priority,args.kind,repo,args.branch or "",args.owner or "",args.harness,args.session or "",args.acceptance or "",args.notes or "",ts,ts, ts if status=="in_progress" else None, ts if any(x["key"]==status and x["is_done"] for x in project_statuses(conn,pid)) else None))
+    log_event(conn, tid, "created", None, status, args.actor, args.harness)
+    conn.commit()
+    t = conn.execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchone()
+    print(json.dumps(row(t), ensure_ascii=False))
+
+def cmd_list(args):
+    q = {"status":args.status,"repo":args.repo,"q":args.q,"project_id":getattr(args,"project",None)}
+    qs = "&".join([f"{k}={urllib.request.quote(str(v))}" for k,v in q.items() if v])
+    api = api_request("GET", "/api/tasks?" + qs)
+    if api is not None:
+        rows = api
+        if args.format == "json": print(json.dumps(rows, ensure_ascii=False))
+        else:
+            for r in rows: print(f"{r['id']}	{r['status']:<11}	{r['priority']}	{r.get('projectId',r.get('project_id',''))}	{r['title']}")
+        return
+    conn = connect()
+    sql = "SELECT * FROM tasks WHERE 1=1"; p=[]
+    proj = getattr(args,"project",None)
+    if proj != "all":
+        pid = resolve_project(conn, proj)
+        if pid: sql += " AND project_id=?"; p.append(pid)
+    if args.status and args.status != "all":
+        pid=resolve_project(conn,getattr(args,"project",None)) or ensure_default_project(conn); sql += " AND status=?"; p.append(norm_status(conn,pid,args.status))
+    if args.repo: sql += " AND repo_path=?"; p.append(args.repo)
+    if args.q: sql += " AND (LOWER(title) LIKE ? OR LOWER(id) LIKE ? OR LOWER(repo_path) LIKE ?)"; like=f"%{args.q.lower()}%"; p += [like,like,like]
+    sql += " ORDER BY CASE status WHEN 'in_progress' THEN 0 WHEN 'ready' THEN 1 WHEN 'review' THEN 2 WHEN 'blocked' THEN 3 WHEN 'backlog' THEN 4 WHEN 'done' THEN 5 ELSE 6 END, CASE priority WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 WHEN 'P2' THEN 2 ELSE 3 END, updated_at DESC"
+    rows = [row(r) for r in conn.execute(sql,p).fetchall()]
+    if args.format == "json": print(json.dumps(rows, ensure_ascii=False))
+    else:
+        for r in rows: print(f"{r['id']}	{r['status']:<11}	{r['priority']}	{r.get('project_id','')}	{r['title']}")
+
+def cmd_next(args):
+    conn = connect()
+    proj = getattr(args,"project",None)
+    for st in ("ready","backlog"):
+        sql = "SELECT * FROM tasks WHERE status=?"; p=[st]
+        if proj != "all":
+            pid = resolve_project(conn, proj)
+            if pid: sql += " AND project_id=?"; p.append(pid)
+        if args.repo: sql += " AND repo_path=?"; p.append(args.repo)
+        sql += " ORDER BY CASE priority WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 WHEN 'P2' THEN 2 ELSE 3 END, updated_at ASC LIMIT 1"
+        r = conn.execute(sql,p).fetchone()
+        if r:
+            if args.format == "json": print(json.dumps(row(r), ensure_ascii=False))
+            else: print(f"{r['id']}\t{r['status']}\t{r['priority']}\t{r['title']}")
+            return
+    if args.format == "json": print("null")
+    else: print("NO_TASK")
+
+def cmd_set_status(args, status):
+    if not getattr(args,"direct_db",False):
+        api=api_request("PATCH", f"/api/tasks/{urllib.request.quote(args.id)}", {"status":status})
+        if api is not None:
+            # note in event log via note endpoint? patch does not log note; do separate note if provided
+            if args.note:
+                api_request("POST", f"/api/tasks/{urllib.request.quote(args.id)}/note", {"note":args.note,"append":True,"actor":args.actor,"harness":args.harness})
+                api=api_request("GET", f"/api/tasks/{urllib.request.quote(args.id)}") or api
+            print(json.dumps(api, ensure_ascii=False)); return
+    conn = connect()
+    r = conn.execute("SELECT * FROM tasks WHERE id=?", (args.id,)).fetchone()
+    if not r: print(json.dumps({"error":"not_found"})); return
+    ts = now(); old=r["status"]
+    started = r["started_at"] or (ts if status=="in_progress" else None)
+    done = ts if status=="done" else None
+    conn.execute("UPDATE tasks SET status=?, updated_at=?, started_at=?, completed_at=? WHERE id=?", (status,ts,started,done,args.id))
+    log_event(conn, args.id, "status_changed", old, status, args.actor, args.harness, args.note or "")
+    conn.commit()
+    r2 = conn.execute("SELECT * FROM tasks WHERE id=?", (args.id,)).fetchone()
+    print(json.dumps(row(r2), ensure_ascii=False))
+
+def cmd_claim(args):
+    if not getattr(args,"direct_db",False):
+        api=api_request("POST", f"/api/tasks/{urllib.request.quote(args.id)}/claim", {"actor":args.actor,"harness":args.harness,"session_id":args.session or "","lease_minutes":args.lease})
+        if api is not None: print(json.dumps(api, ensure_ascii=False)); return
+    conn = connect()
+    r = conn.execute("SELECT * FROM tasks WHERE id=?", (args.id,)).fetchone()
+    if not r: print(json.dumps({"error":"not_found"})); return
+    lease = (datetime.now(timezone.utc) + timedelta(minutes=args.lease)).isoformat()
+    ts = now()
+    conn.execute("UPDATE tasks SET claimed_by=?, lease_expires_at=?, source_harness=?, session_id=?, updated_at=? WHERE id=?",
+                 (args.actor, lease, args.harness, args.session or "", ts, args.id))
+    log_event(conn, args.id, "claimed", r["status"], r["status"], args.actor, args.harness, f"lease={args.lease}m")
+    conn.commit()
+    r2 = conn.execute("SELECT * FROM tasks WHERE id=?", (args.id,)).fetchone()
+    print(json.dumps(row(r2), ensure_ascii=False))
+
+def cmd_show(args):
+    api = api_request("GET", f"/api/tasks/{urllib.request.quote(args.id)}")
+    if api is not None:
+        if api is None or api == "null": print("null"); return
+        ev = api_request("GET", f"/api/events/{urllib.request.quote(args.id)}") or []
+        print(json.dumps({"task":api, "events":ev}, ensure_ascii=False))
+        return
+    conn = connect()
+    r = conn.execute("SELECT * FROM tasks WHERE id=?", (args.id,)).fetchone()
+    if not r: print("null"); return
+    task = row(r)
+    ev = [row(x) for x in conn.execute("SELECT * FROM task_events WHERE task_id=? ORDER BY id DESC LIMIT 50", (args.id,)).fetchall()]
+    print(json.dumps({"task":task, "events":ev}, ensure_ascii=False))
+
+def cmd_note(args):
+    if not getattr(args,"direct_db",False):
+        api=api_request("POST", f"/api/tasks/{urllib.request.quote(args.id)}/note", {"note":args.note,"append":bool(args.append),"actor":args.actor,"harness":args.harness})
+        if api is not None: print(json.dumps(api, ensure_ascii=False)); return
+    conn = connect()
+    r = conn.execute("SELECT * FROM tasks WHERE id=?", (args.id,)).fetchone()
+    if not r: print(json.dumps({"error":"not_found"})); return
+    ts = now()
+    note = (args.note or "").strip()
+    existing = r["notes"] or ""
+    new_notes = (existing + ("\n" if existing and note else "") + note) if args.append else note
+    conn.execute("UPDATE tasks SET notes=?, updated_at=? WHERE id=?", (new_notes, ts, args.id))
+    log_event(conn, args.id, "note", r["status"], r["status"], args.actor, args.harness, note[:500])
+    conn.commit()
+    r2 = conn.execute("SELECT * FROM tasks WHERE id=?", (args.id,)).fetchone()
+    print(json.dumps(row(r2), ensure_ascii=False))
+
+def cmd_stats(args):
+    conn = connect()
+    proj=getattr(args,"project",None)
+    sql="SELECT status, COUNT(*) c FROM tasks"; p=[]
+    if proj != "all":
+        pid = resolve_project(conn, proj)
+        if pid: sql += " WHERE project_id=?"; p.append(pid)
+    sql += " GROUP BY status"
+    rows = conn.execute(sql,p).fetchall()
+    out = {s:0 for s in STATUSES}; total=0
+    for r in rows: out[r["status"]] = r["c"]; total += r["c"]
+    out["total"] = total
+    print(json.dumps(out, ensure_ascii=False))
+
+def cmd_project(args):
+    conn=connect()
+    if args.project_cmd=="list":
+        active=get_active_project(conn)
+        rows=conn.execute("SELECT * FROM projects ORDER BY COALESCE(last_opened_at,updated_at) DESC, name ASC").fetchall()
+        out=[]
+        for r in rows:
+            paths=[x["path"] for x in conn.execute("SELECT path FROM project_paths WHERE project_id=? ORDER BY path", (r["id"],)).fetchall()]
+            d=row(r); d["paths"]=paths; d["active"]=(active==r["id"]); out.append(d)
+        print(json.dumps(out, ensure_ascii=False))
+    elif args.project_cmd=="add":
+        ts=now(); pid="PRJ-"+uuid.uuid4().hex[:8].upper()
+        conn.execute("INSERT INTO projects(id,name,description,created_at,updated_at,last_opened_at) VALUES(?,?,?,?,?,?)",(pid,args.name,args.description or "",ts,ts,ts))
+        for pth in (args.path or []):
+            if pth.strip(): conn.execute("INSERT OR IGNORE INTO project_paths(project_id,path,created_at) VALUES(?,?,?)",(pid,pth.strip(),ts))
+        conn.commit(); set_active_project(conn,pid)
+        cmd_project(argparse.Namespace(project_cmd="list"))
+    elif args.project_cmd=="open":
+        r=conn.execute("SELECT id FROM projects WHERE id=? OR LOWER(name)=LOWER(?)",(args.id,args.id)).fetchone()
+        if not r: print(json.dumps({"error":"not_found"})); return
+        set_active_project(conn,r["id"]); print(json.dumps({"active_project_id":r["id"]}))
+    elif args.project_cmd=="current":
+        print(json.dumps({"active_project_id":get_active_project(conn)}))
+    elif args.project_cmd=="path-add":
+        r=conn.execute("SELECT id FROM projects WHERE id=? OR LOWER(name)=LOWER(?)",(args.id,args.id)).fetchone()
+        if not r: print(json.dumps({"error":"not_found"})); return
+        ts=now(); conn.execute("INSERT OR IGNORE INTO project_paths(project_id,path,created_at) VALUES(?,?,?)",(r["id"],args.path,ts)); conn.commit()
+        print(json.dumps({"ok":True,"project_id":r["id"],"path":args.path}))
+
+def main():
+    p = argparse.ArgumentParser(prog="jefecito", description="Jefecito dev command board CLI")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    def common(sp):
+        sp.add_argument("--actor", default=os.environ.get("JEFECITO_ACTOR","agent"))
+        sp.add_argument("--harness", default=os.environ.get("JEFECITO_HARNESS","cli"))
+        sp.add_argument("--session", default=os.environ.get("JEFECITO_SESSION",""))
+    a=sub.add_parser("add"); a.add_argument("title"); a.add_argument("--description"); a.add_argument("--status", default="backlog"); a.add_argument("--priority", default="P2"); a.add_argument("--kind", default="task"); a.add_argument("--project"); a.add_argument("--repo"); a.add_argument("--branch"); a.add_argument("--owner"); a.add_argument("--acceptance"); a.add_argument("--notes"); common(a); a.set_defaults(fn=cmd_add)
+    l=sub.add_parser("list"); l.add_argument("--status"); l.add_argument("--project"); l.add_argument("--repo"); l.add_argument("-q"); l.add_argument("--format", choices=["json","text"], default="text"); l.set_defaults(fn=cmd_list)
+    n=sub.add_parser("next"); n.add_argument("--project"); n.add_argument("--repo"); n.add_argument("--format", choices=["json","text"], default="text"); n.set_defaults(fn=cmd_next)
+    s=sub.add_parser("show"); s.add_argument("id"); s.set_defaults(fn=cmd_show)
+    no=sub.add_parser("note"); no.add_argument("id"); no.add_argument("--note", required=True); no.add_argument("--append", action="store_true"); common(no); no.set_defaults(fn=cmd_note)
+    c=sub.add_parser("claim"); c.add_argument("id"); c.add_argument("--lease", type=int, default=60); common(c); c.set_defaults(fn=cmd_claim)
+    for name,status in [("start","in_progress"),("block","blocked"),("review","review"),("done","done"),("cancel","cancelled"),("ready","ready")]:
+        sp=sub.add_parser(name); sp.add_argument("id"); sp.add_argument("--note"); common(sp); sp.set_defaults(fn=lambda a,st=status: cmd_set_status(a,st))
+    st=sub.add_parser("stats"); st.add_argument("--project"); st.set_defaults(fn=cmd_stats)
+    pr=sub.add_parser("project"); prsub=pr.add_subparsers(dest="project_cmd", required=True)
+    prl=prsub.add_parser("list"); prl.set_defaults(fn=cmd_project)
+    pra=prsub.add_parser("add"); pra.add_argument("name"); pra.add_argument("--description"); pra.add_argument("--path", action="append"); pra.set_defaults(fn=cmd_project)
+    pro=prsub.add_parser("open"); pro.add_argument("id"); pro.set_defaults(fn=cmd_project)
+    prc=prsub.add_parser("current"); prc.set_defaults(fn=cmd_project)
+    prp=prsub.add_parser("path-add"); prp.add_argument("id"); prp.add_argument("path"); prp.set_defaults(fn=cmd_project)
+    args=p.parse_args(); args.fn(args)
+
+if __name__ == "__main__": main()
+

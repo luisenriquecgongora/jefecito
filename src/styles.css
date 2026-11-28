@@ -49,8 +49,8 @@ input:focus, select:focus, textarea:focus, button:focus { outline: 2px solid var
 .main-head-left { display: flex; gap: 8px; align-items: center; }
 .pill { font-size: 11px; padding: 2px 7px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--muted); font-family: var(--mono); }
 .content { padding: 12px; overflow: auto; min-height: 0; flex: 1; }
-.kanban { display: grid; grid-template-columns: repeat(5, minmax(220px, 1fr)); gap: 10px; min-width: 1100px; }
-.col { background: #FBFAF7; border: 1px solid var(--border); border-radius: var(--radius); min-height: 200px; display: flex; flex-direction: column; }
+.kanban { display: flex; gap: 10px; min-width: max-content; align-items: stretch; }
+.col { min-width: 260px; width: 260px; flex: 0 0 260px; background: #FBFAF7; border: 1px solid var(--border); border-radius: var(--radius); min-height: 200px; display: flex; flex-direction: column; }
 .col-head { padding: 8px 10px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; font-size: 12px; font-weight: 600; }
 .col-head .count { font-family: var(--mono); color: var(--muted); font-weight: 500; }
 .col-body { padding: 8px; display: flex; flex-direction: column; gap: 8px; }

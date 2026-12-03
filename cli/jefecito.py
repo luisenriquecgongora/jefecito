@@ -6,7 +6,7 @@ from pathlib import Path
 
 DEFAULT_STATUSES = [
     ("backlog","Backlog","#9AA3AD",0,0,0),
-    ("ready","Ready","#2F5DA9",1,0,0),
+    ("ready","To Do","#2F5DA9",1,0,0),
     ("in_progress","In Progress","#C2410C",2,0,0),
     ("blocked","Blocked","#B42318",3,0,0),
     ("review","Review","#805AD5",4,0,0),
@@ -63,6 +63,7 @@ def init(conn):
     conn.executescript("""
     CREATE TABLE IF NOT EXISTS projects (
         id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+        ticket_prefix TEXT NOT NULL DEFAULT 'JEF',
         created_at TEXT NOT NULL, updated_at TEXT NOT NULL, last_opened_at TEXT
     );
     CREATE TABLE IF NOT EXISTS project_paths (
@@ -71,7 +72,7 @@ def init(conn):
     );
     CREATE TABLE IF NOT EXISTS project_statuses (
         project_id TEXT NOT NULL, key TEXT NOT NULL, label TEXT NOT NULL, color TEXT NOT NULL DEFAULT '#7A7F87',
-        position INTEGER NOT NULL DEFAULT 0, is_done INTEGER NOT NULL DEFAULT 0, is_cancelled INTEGER NOT NULL DEFAULT 0,
+        description TEXT NOT NULL DEFAULT '', position INTEGER NOT NULL DEFAULT 0, is_done INTEGER NOT NULL DEFAULT 0, is_cancelled INTEGER NOT NULL DEFAULT 0, wip_limit INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY(project_id, key)
     );
     CREATE TABLE IF NOT EXISTS app_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -100,6 +101,30 @@ def init(conn):
     pcols=[r[1] for r in conn.execute("PRAGMA table_info(project_paths)").fetchall()]
     if "is_primary" not in pcols:
         conn.execute("ALTER TABLE project_paths ADD COLUMN is_primary INTEGER NOT NULL DEFAULT 0")
+    projcols=[r[1] for r in conn.execute("PRAGMA table_info(projects)").fetchall()]
+    if "ticket_prefix" not in projcols:
+        conn.execute("ALTER TABLE projects ADD COLUMN ticket_prefix TEXT NOT NULL DEFAULT 'JEF'")
+    if "workflow_policy" not in projcols:
+        conn.execute("ALTER TABLE projects ADD COLUMN workflow_policy TEXT NOT NULL DEFAULT ''")
+    if "workflow_mode" not in projcols:
+        conn.execute("ALTER TABLE projects ADD COLUMN workflow_mode TEXT NOT NULL DEFAULT 'custom'")
+    if "dev_branch" not in projcols:
+        conn.execute("ALTER TABLE projects ADD COLUMN dev_branch TEXT NOT NULL DEFAULT 'dev'")
+    if "protected_branches" not in projcols:
+        conn.execute("ALTER TABLE projects ADD COLUMN protected_branches TEXT NOT NULL DEFAULT 'main,master,prod'")
+    conn.executescript("""
+    CREATE TABLE IF NOT EXISTS task_approvals (
+        id TEXT PRIMARY KEY, task_id TEXT NOT NULL, project_id TEXT NOT NULL,
+        gate_key TEXT NOT NULL DEFAULT 'merge_prod', target_branch TEXT NOT NULL DEFAULT '',
+        commit_sha TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending',
+        summary TEXT NOT NULL DEFAULT '', diff_stat TEXT NOT NULL DEFAULT '',
+        requested_by TEXT NOT NULL DEFAULT 'agent', requested_harness TEXT NOT NULL DEFAULT 'cli',
+        decided_by TEXT NOT NULL DEFAULT '', decision_note TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL, decided_at TEXT,
+        FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_approvals_task ON task_approvals(task_id, status);
+    """)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id)")
     ensure_default_project(conn)
     ensure_default_statuses_all(conn)
@@ -177,12 +202,21 @@ def resolve_project(conn, arg):
     ap=get_active_project(conn)
     return None if ap=="all" else ap
 
+def normalize_prefix(raw):
+    clean = "".join(c for c in (raw or "").strip().upper() if c.isascii() and c.isalnum())[:8]
+    return clean or "JEF"
+
+def project_prefix(conn, pid):
+    r = conn.execute("SELECT ticket_prefix FROM projects WHERE id=?", (pid,)).fetchone()
+    return normalize_prefix(r["ticket_prefix"] if r else "JEF")
+
 def cmd_add(args):
     conn = connect()
-    tid = "JEF-" + uuid.uuid4().hex[:8].upper()
     ts = now()
     pid = resolve_project(conn, getattr(args,"project",None))
     if not pid: pid = ensure_default_project(conn)
+    prefix = project_prefix(conn, pid)
+    tid = f"{prefix}-" + uuid.uuid4().hex[:8].upper()
     status = norm_status(conn,pid,args.status)
     repo = args.repo or ""
     if repo:
@@ -333,11 +367,18 @@ def cmd_project(args):
         print(json.dumps(out, ensure_ascii=False))
     elif args.project_cmd=="add":
         ts=now(); pid="PRJ-"+uuid.uuid4().hex[:8].upper()
-        conn.execute("INSERT INTO projects(id,name,description,created_at,updated_at,last_opened_at) VALUES(?,?,?,?,?,?)",(pid,args.name,args.description or "",ts,ts,ts))
+        prefix=normalize_prefix(getattr(args,"prefix",None) or "JEF")
+        conn.execute("INSERT INTO projects(id,name,description,ticket_prefix,created_at,updated_at,last_opened_at) VALUES(?,?,?,?,?,?,?)",(pid,args.name,args.description or "",prefix,ts,ts,ts))
         for pth in (args.path or []):
             if pth.strip(): conn.execute("INSERT OR IGNORE INTO project_paths(project_id,path,created_at) VALUES(?,?,?)",(pid,pth.strip(),ts))
         conn.commit(); set_active_project(conn,pid)
         cmd_project(argparse.Namespace(project_cmd="list"))
+    elif args.project_cmd=="prefix":
+        r=conn.execute("SELECT id FROM projects WHERE id=? OR LOWER(name)=LOWER(?)",(args.id,args.id)).fetchone()
+        if not r: print(json.dumps({"error":"not_found"})); return
+        clean=normalize_prefix(args.prefix)
+        ts=now(); conn.execute("UPDATE projects SET ticket_prefix=?, updated_at=? WHERE id=?",(clean,ts,r["id"])); conn.commit()
+        print(json.dumps({"ok":True,"project_id":r["id"],"ticket_prefix":clean}))
     elif args.project_cmd=="open":
         r=conn.execute("SELECT id FROM projects WHERE id=? OR LOWER(name)=LOWER(?)",(args.id,args.id)).fetchone()
         if not r: print(json.dumps({"error":"not_found"})); return
@@ -349,6 +390,74 @@ def cmd_project(args):
         if not r: print(json.dumps({"error":"not_found"})); return
         ts=now(); conn.execute("INSERT OR IGNORE INTO project_paths(project_id,path,created_at) VALUES(?,?,?)",(r["id"],args.path,ts)); conn.commit()
         print(json.dumps({"ok":True,"project_id":r["id"],"path":args.path}))
+
+def cmd_gate(args):
+    if args.gate_cmd == "request":
+        api = api_request("POST", f"/api/tasks/{urllib.request.quote(args.id)}/gates/request", {
+            "gateKey": args.gate, "targetBranch": args.branch, "summary": args.summary or "",
+            "actor": args.actor, "harness": args.harness
+        })
+        if api is not None:
+            print(json.dumps(api, ensure_ascii=False)); return
+        conn = connect()
+        t = conn.execute("SELECT * FROM tasks WHERE id=?", (args.id,)).fetchone()
+        if not t: print(json.dumps({"error":"not_found"})); return
+        aid = "APR-" + uuid.uuid4().hex[:8].upper()
+        ts = now()
+        conn.execute("""INSERT INTO task_approvals(id,task_id,project_id,gate_key,target_branch,commit_sha,status,summary,diff_stat,requested_by,requested_harness,decided_by,decision_note,created_at,decided_at)
+                     VALUES(?,?,?,?,?,'','pending',?,'',?,?,'','',?,NULL)""",
+                     (aid, t["id"], t["project_id"], args.gate, args.branch, args.summary or "", args.actor, args.harness, ts))
+        log_event(conn, t["id"], "gate_requested", t["status"], t["status"], args.actor, args.harness, f"gate={args.gate} branch={args.branch} {args.summary or ''}")
+        conn.commit()
+        r = conn.execute("SELECT * FROM task_approvals WHERE id=?", (aid,)).fetchone()
+        print(json.dumps(row(r), ensure_ascii=False))
+    elif args.gate_cmd == "check":
+        qs = f"task_id={urllib.request.quote(args.id)}&branch={urllib.request.quote(args.branch)}"
+        api = api_request("GET", "/api/gates/check?" + qs)
+        if api is not None:
+            print(json.dumps(api, ensure_ascii=False))
+            if not api.get("allowed", False): raise SystemExit(2)
+            return
+        conn = connect()
+        t = conn.execute("SELECT project_id FROM tasks WHERE id=?", (args.id,)).fetchone()
+        pid = t["project_id"] if t else ""
+        pr = conn.execute("SELECT protected_branches FROM projects WHERE id=?", (pid,)).fetchone() if pid else None
+        protected = [b.strip().lower() for b in ((pr["protected_branches"] if pr else "main,master,prod") or "").split(",") if b.strip()]
+        br = (args.branch or "").strip()
+        if br.lower() not in protected:
+            print(json.dumps({"allowed":True,"requiresApproval":False,"targetBranch":br,"reason":f"Branch '{br}' is in autonomous zone."}))
+            return
+        ap = conn.execute("SELECT id FROM task_approvals WHERE task_id=? AND status='approved' AND (target_branch='' OR LOWER(target_branch)=LOWER(?)) ORDER BY decided_at DESC LIMIT 1", (args.id, br)).fetchone()
+        if ap:
+            print(json.dumps({"allowed":True,"requiresApproval":True,"targetBranch":br,"approvalId":ap["id"],"reason":f"Approved ({ap['id']})."}))
+        else:
+            print(json.dumps({"allowed":False,"requiresApproval":True,"targetBranch":br,"reason":f"Blocked: protected branch '{br}' requires human approval in Jefecito."}))
+            raise SystemExit(2)
+    elif args.gate_cmd == "list":
+        qs = f"task_id={urllib.request.quote(args.id)}" if getattr(args, "id", None) else ""
+        api = api_request("GET", "/api/gates" + ("?" + qs if qs else ""))
+        if api is not None:
+            print(json.dumps(api, ensure_ascii=False)); return
+        conn = connect()
+        if getattr(args, "id", None):
+            rows = [row(r) for r in conn.execute("SELECT * FROM task_approvals WHERE task_id=? ORDER BY created_at DESC", (args.id,)).fetchall()]
+        else:
+            rows = [row(r) for r in conn.execute("SELECT * FROM task_approvals ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, created_at DESC LIMIT 100").fetchall()]
+        print(json.dumps(rows, ensure_ascii=False))
+    elif args.gate_cmd in ("approve", "reject"):
+        dec = "approved" if args.gate_cmd == "approve" else "rejected"
+        api = api_request("POST", f"/api/gates/{urllib.request.quote(args.approval_id)}/decide", {"decision": dec, "note": args.note or "", "actor": args.actor})
+        if api is not None:
+            print(json.dumps(api, ensure_ascii=False)); return
+        conn = connect()
+        r = conn.execute("SELECT * FROM task_approvals WHERE id=?", (args.approval_id,)).fetchone()
+        if not r: print(json.dumps({"error":"not_found"})); return
+        ts = now()
+        conn.execute("UPDATE task_approvals SET status=?, decided_by=?, decision_note=?, decided_at=? WHERE id=?", (dec, args.actor, args.note or "", ts, args.approval_id))
+        log_event(conn, r["task_id"], f"gate_{dec}", None, None, args.actor, args.harness, f"gate={r['gate_key']} branch={r['target_branch']} {args.note or ''}")
+        conn.commit()
+        r2 = conn.execute("SELECT * FROM task_approvals WHERE id=?", (args.approval_id,)).fetchone()
+        print(json.dumps(row(r2), ensure_ascii=False))
 
 def main():
     p = argparse.ArgumentParser(prog="jefecito", description="Jefecito dev command board CLI")
@@ -368,10 +477,17 @@ def main():
     st=sub.add_parser("stats"); st.add_argument("--project"); st.set_defaults(fn=cmd_stats)
     pr=sub.add_parser("project"); prsub=pr.add_subparsers(dest="project_cmd", required=True)
     prl=prsub.add_parser("list"); prl.set_defaults(fn=cmd_project)
-    pra=prsub.add_parser("add"); pra.add_argument("name"); pra.add_argument("--description"); pra.add_argument("--path", action="append"); pra.set_defaults(fn=cmd_project)
+    pra=prsub.add_parser("add"); pra.add_argument("name"); pra.add_argument("--description"); pra.add_argument("--prefix"); pra.add_argument("--path", action="append"); pra.set_defaults(fn=cmd_project)
+    prx=prsub.add_parser("prefix"); prx.add_argument("id"); prx.add_argument("prefix"); prx.set_defaults(fn=cmd_project)
     pro=prsub.add_parser("open"); pro.add_argument("id"); pro.set_defaults(fn=cmd_project)
     prc=prsub.add_parser("current"); prc.set_defaults(fn=cmd_project)
     prp=prsub.add_parser("path-add"); prp.add_argument("id"); prp.add_argument("path"); prp.set_defaults(fn=cmd_project)
+    gt=sub.add_parser("gate"); gtsub=gt.add_subparsers(dest="gate_cmd", required=True)
+    gtr=gtsub.add_parser("request"); gtr.add_argument("id"); gtr.add_argument("--gate", default="merge_prod"); gtr.add_argument("--branch", default="master"); gtr.add_argument("--summary", default=""); common(gtr); gtr.set_defaults(fn=cmd_gate)
+    gtc=gtsub.add_parser("check"); gtc.add_argument("id"); gtc.add_argument("--branch", required=True); gtc.set_defaults(fn=cmd_gate)
+    gtl=gtsub.add_parser("list"); gtl.add_argument("id", nargs="?"); gtl.set_defaults(fn=cmd_gate)
+    gta=gtsub.add_parser("approve"); gta.add_argument("approval_id"); gta.add_argument("--note", default=""); common(gta); gta.set_defaults(fn=cmd_gate)
+    gtj=gtsub.add_parser("reject"); gtj.add_argument("approval_id"); gtj.add_argument("--note", default=""); common(gtj); gtj.set_defaults(fn=cmd_gate)
     args=p.parse_args(); args.fn(args)
 
 if __name__ == "__main__": main()

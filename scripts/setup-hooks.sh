@@ -63,6 +63,29 @@ COMMIT_SOURCE="$2"
 
 # Only auto-inject for regular commits (not merge, squash, or amend)
 if [ -z "$COMMIT_SOURCE" ] || [ "$COMMIT_SOURCE" = "message" ]; then
+  # SOTA Universal Ticket Auto-Injector (Jira, Linear, GitHub, Jefecito, Azure DevOps, Shortcut, ClickUp, GitLab, etc.)
+  BRANCH_NAME=$(git symbolic-ref --short HEAD 2>/dev/null || true)
+  TICKET_ID=$(echo "$BRANCH_NAME" | grep -Eoi '([a-z]{1,10}-[0-9a-z]*[0-9][0-9a-z]*|[a-z]{1,4}#[0-9]+|#[0-9]+|(issue|task|bug)-[0-9a-z]+)' | head -n 1 || true)
+  if [ -n "$TICKET_ID" ] && [ -s "$COMMIT_FILE" ]; then
+    FIRST_LINE=$(head -n 1 "$COMMIT_FILE")
+    if ! echo "$FIRST_LINE" | grep -q "$TICKET_ID"; then
+      if echo "$FIRST_LINE" | grep -Eq '^[a-z]+(\([a-zA-Z0-9_-]+\))?!?: '; then
+        REST_LINES=$(tail -n +2 "$COMMIT_FILE" 2>/dev/null || true)
+        NEW_FIRST_LINE=$(echo "$FIRST_LINE" | sed -E "s/^([a-z]+(\([a-zA-Z0-9_-]+\))?!?: )/\1[${TICKET_ID}] /")
+        {
+          echo "$NEW_FIRST_LINE"
+          if [ -n "$REST_LINES" ]; then
+            echo "$REST_LINES"
+          fi
+          if ! grep -q "Ref: $TICKET_ID" "$COMMIT_FILE"; then
+            echo ""
+            echo "Ref: $TICKET_ID"
+          fi
+        } > "$COMMIT_FILE.tmp" && mv "$COMMIT_FILE.tmp" "$COMMIT_FILE"
+      fi
+    fi
+  fi
+
   EXCLUDED='(^|/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|uv\.lock|poetry\.lock|Cargo\.lock|go\.sum|Gemfile\.lock|composer\.lock)$|\.md$'
   STAGED_COUNT=$(git diff --cached --name-only | { grep -Ev "$EXCLUDED" || true; } | grep -c . || true)
   if [ "$STAGED_COUNT" -ge 2 ]; then

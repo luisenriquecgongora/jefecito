@@ -4,21 +4,46 @@ export interface ProjectStatus {
   key: string;
   label: string;
   color: string;
+  description: string;
   position: number;
   isDone: boolean;
   isCancelled: boolean;
+  wipLimit: number;
 }
 
 export interface Project {
   id: string;
   name: string;
   description: string;
+  ticketPrefix: string;
+  workflowPolicy: string;
+  workflowMode: string;
+  devBranch: string;
+  protectedBranches: string;
   createdAt: string;
   updatedAt: string;
   lastOpenedAt?: string | null;
   primaryPath: string;
   paths: string[];
   statuses: ProjectStatus[];
+}
+
+export interface TaskApproval {
+  id: string;
+  taskId: string;
+  projectId: string;
+  gateKey: string;
+  targetBranch: string;
+  commitSha: string;
+  status: "pending" | "approved" | "rejected" | string;
+  summary: string;
+  diffStat: string;
+  requestedBy: string;
+  requestedHarness: string;
+  decidedBy: string;
+  decisionNote: string;
+  createdAt: string;
+  decidedAt?: string | null;
 }
 
 export interface Task {
@@ -54,6 +79,36 @@ export interface TaskEvent {
   harness: string;
   note: string;
   createdAt: string;
+}
+
+export interface GitCommit {
+  hash: string;
+  shortHash?: string;
+  short_hash?: string;
+  author: string;
+  date: string;
+  subject: string;
+  refs: string;
+  branch: string;
+}
+
+export type CopyMode = "ref" | "prompt" | "continuation" | "handoff" | "coordinator";
+
+export type DetailTab = "details" | "updates" | "git";
+
+export type TicketUpdateCategory = "status" | "note" | "commit" | "gate" | "claim" | "update" | "created";
+
+export interface TicketUpdateItem {
+  id: string;
+  category: TicketUpdateCategory;
+  title: string;
+  body: string;
+  actor: string;
+  harness: string;
+  timestamp: string;
+  meta?: string;
+  badge?: string;
+  badgeTone?: "neutral" | "accent" | "info" | "success" | "warn" | "danger";
 }
 
 export interface BoardStats {

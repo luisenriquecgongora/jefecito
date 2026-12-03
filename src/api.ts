@@ -1,11 +1,14 @@
 ﻿import { invoke } from "@tauri-apps/api/core";
-import { BoardStats, Task, TaskEvent } from "./types";
+import { BoardStats, GitCommit, Task, TaskEvent } from "./types";
 
 export const api = {
   listTasks: (status?: string, repo?: string, q?: string, projectId?: string) => invoke<Task[]>("list_tasks", { status, repo, q, projectId }),
   getTask: (id: string) => invoke<Task | null>("get_task", { id }),
   createTask: (input: Partial<Task> & { title: string }) => invoke<Task>("create_task", { input }),
+  createTasksBulk: (inputs: Array<Partial<Task> & { title: string }>) => invoke<Task[]>("create_tasks_bulk", { inputs }),
   updateTask: (id: string, patch: Partial<Task>) => invoke<Task | null>("update_task", { id, patch }),
+  addTaskNote: (id: string, note: string, append = true, actor = "user", harness = "ui") =>
+    invoke<Task | null>("add_task_note", { id, note, append, actor, harness }),
   deleteTask: (id: string) => invoke<boolean>("delete_task", { id }),
   claimTask: (id: string, actor?: string, harness?: string, sessionId?: string, leaseMinutes?: number) =>
     invoke<Task | null>("claim_task", { id, actor, harness, sessionId, leaseMinutes }),
@@ -14,15 +17,30 @@ export const api = {
   events: (taskId: string) => invoke<TaskEvent[]>("list_events", { taskId }),
   dbInfo: () => invoke<string>("db_info"),
   listProjects: () => invoke<import("./types").Project[]>("list_projects"),
-  createProject: (input: { name: string; description?: string; paths?: string[] }) => invoke<import("./types").Project>("create_project", { input }),
+  createProject: (input: { name: string; description?: string; paths?: string[]; ticketPrefix?: string }) => invoke<import("./types").Project>("create_project", { input }),
   openProject: (id: string) => invoke<import("./types").Project | null>("open_project", { id }),
   renameProject: (id: string, name: string) => invoke<import("./types").Project | null>("rename_project", { id, name }),
+  setProjectPrefix: (id: string, prefix: string) => invoke<import("./types").Project | null>("set_project_prefix", { id, prefix }),
+  setProjectWorkflowPolicy: (id: string, workflowPolicy: string, workflowMode: string, devBranch: string, protectedBranches: string) =>
+    invoke<import("./types").Project | null>("set_project_workflow_policy", { id, workflowPolicy, workflowMode, devBranch, protectedBranches }),
+  exportProjectWorkflowMd: (id: string) => invoke<string>("export_project_workflow_md", { id }),
+  requestTaskApproval: (taskId: string, gateKey: string, targetBranch: string, summary: string, actor?: string, harness?: string) =>
+    invoke<import("./types").TaskApproval | null>("request_task_approval", { taskId, gateKey, targetBranch, summary, actor, harness }),
+  listTaskApprovals: (taskId?: string, projectId?: string, status?: string) =>
+    invoke<import("./types").TaskApproval[]>("list_task_approvals", { taskId, projectId, status }),
+  decideTaskApproval: (approvalId: string, decision: "approved" | "rejected", note?: string, actor?: string) =>
+    invoke<import("./types").TaskApproval | null>("decide_task_approval", { approvalId, decision, note, actor }),
   addProjectPath: (projectId: string, path: string) => invoke<import("./types").Project | null>("add_project_path", { projectId, path }),
   removeProjectPath: (projectId: string, path: string) => invoke<import("./types").Project | null>("remove_project_path", { projectId, path }),
   setPrimaryProjectPath: (projectId: string, path: string) => invoke<import("./types").Project | null>("set_primary_project_path", { projectId, path }),
   updateProjectPath: (projectId: string, oldPath: string, newPath: string) => invoke<import("./types").Project | null>("update_project_path", { projectId, oldPath, newPath }),
   getActiveProject: () => invoke<string | null>("get_active_project"),
   setActiveProject: (id: string) => invoke<string | null>("set_active_project", { id }),
+  reorderProjects: (projectIds: string[]) => invoke<import("./types").Project[]>("reorder_projects", { projectIds }),
   setProjectStatuses: (projectId: string, statuses: import("./types").ProjectStatus[]) => invoke<import("./types").Project | null>("set_project_statuses", { projectId, statuses }),
-  gitHistory: (taskId: string) => invoke<any[]>("git_history", { taskId }),
+  migrateProjectStatuses: (projectId: string, statuses: import("./types").ProjectStatus[], migrations: Record<string, string>) =>
+    invoke<import("./types").Project | null>("migrate_project_statuses", { projectId, statuses, migrations }),
+  gitHistory: (taskId: string) => invoke<GitCommit[]>("git_history", { taskId }),
+  logFromUi: (level: string, message: string, context?: string) => invoke<void>("log_from_ui", { level, message, context }),
+  openLogsFolder: () => invoke<void>("open_logs_folder"),
 };

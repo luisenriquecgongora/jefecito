@@ -1,17 +1,67 @@
 ﻿import { useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
-import { BoardStats, PRIORITIES, Project, ProjectStatus, Task, TaskEvent } from "./types";
+import { BoardStats, CopyMode, DetailTab, GitCommit, PRIORITIES, Priority, Project, ProjectStatus, Task, TaskApproval, TaskEvent } from "./types";
+import { buildLatestUpdates, COPY_MODE_INFO, copyModeTooltip, formatRelativeTime, formatTaskCopyText, isCommitLinkedToTask } from "./ticketUpdates";
+import { ColumnMigrationItem, computeColumnMigrations, normalizeWorkflowStatuses } from "./workflowMigration";
+import { buildNewTaskInput, EMPTY_STORED_DRAFT, hasDraftText, NEW_TASK_CREATE_MORE_KEY, NEW_TASK_DRAFT_KEY, parseStoredDraft } from "./newTask";
+
+function readLocal(key: string): string | null {
+  try { return window.localStorage.getItem(key); } catch { return null; }
+}
+function writeLocal(key: string, value: string | null) {
+  try { if (value === null) window.localStorage.removeItem(key); else window.localStorage.setItem(key, value); } catch { /* storage unavailable */ }
+}
+import {
+  BulkColumnMapping,
+  BulkDraftTicket,
+  BulkInputFormat,
+  DetectedBulkFormat,
+  createEmptyBulkDraft,
+  evaluateBulkDrafts,
+  parseBulkTickets,
+} from "./bulkImport";
+
+const WORKFLOW_PRESETS: Record<string, { label: string; devBranch: string; protectedBranches: string; policy: string }> = {
+  auto_dev_confirm_prod: {
+    label: "Auto → dev, Confirm → master/prod",
+    devBranch: "dev",
+    protectedBranches: "main,master,prod",
+    policy: [
+      "- Take full autonomy from planning and implementation through tests and merging into `dev`.",
+      "- Run project verification/tests before merging into `dev`; fix failures autonomously.",
+      "- HARD STOP: Never merge or push directly to `main`, `master`, or `prod`. Request human confirmation in Jefecito (`jefecito gate request`) and wait for explicit approval before promoting to production.",
+    ].join("\n"),
+  },
+  full_review: {
+    label: "Confirm every shared merge",
+    devBranch: "",
+    protectedBranches: "dev,main,master,prod",
+    policy: [
+      "- Implement and verify changes on an isolated feature branch (`feat/<ticket-id>-<slug>`).",
+      "- HARD STOP: Require explicit human confirmation before merging into any shared branch (`dev`, `main`, `master`, or `prod`).",
+    ].join("\n"),
+  },
+  fast_prototype: {
+    label: "Fast solo (gate prod only)",
+    devBranch: "dev",
+    protectedBranches: "prod,production",
+    policy: [
+      "- Move fast autonomously across feature branches and `dev`.",
+      "- HARD STOP: Ask for confirmation before destructive commands (force-push, DB drops, file purges) or pushing to `prod`/`production`.",
+    ].join("\n"),
+  },
+};
 
 const emptyStats: BoardStats = { total:0, byStatus:{} };
 const DEFAULT_STATUSES: ProjectStatus[] = [
-  {key:"backlog",label:"Backlog",color:"#9AA3AD",position:0,isDone:false,isCancelled:false},
-  {key:"ready",label:"Ready",color:"#2F5DA9",position:1,isDone:false,isCancelled:false},
-  {key:"in_progress",label:"In Progress",color:"#C2410C",position:2,isDone:false,isCancelled:false},
-  {key:"blocked",label:"Blocked",color:"#B42318",position:3,isDone:false,isCancelled:false},
-  {key:"review",label:"Review",color:"#805AD5",position:4,isDone:false,isCancelled:false},
-  {key:"done",label:"Done",color:"#2F7A4F",position:5,isDone:true,isCancelled:false},
-  {key:"cancelled",label:"Cancelled",color:"#8B949E",position:6,isDone:false,isCancelled:true},
+  {key:"backlog",label:"Backlog",color:"#9AA3AD",description:"Untriaged work.",position:0,isDone:false,isCancelled:false,wipLimit:0},
+  {key:"ready",label:"To Do",color:"#2F5DA9",description:"To do - ready to be picked up.",position:1,isDone:false,isCancelled:false,wipLimit:0},
+  {key:"in_progress",label:"In Progress",color:"#C2410C",description:"Actively being worked on.",position:2,isDone:false,isCancelled:false,wipLimit:0},
+  {key:"blocked",label:"Blocked",color:"#B42318",description:"Blocked; needs unblock.",position:3,isDone:false,isCancelled:false,wipLimit:0},
+  {key:"review",label:"Review",color:"#805AD5",description:"Waiting for review/verification.",position:4,isDone:false,isCancelled:false,wipLimit:0},
+  {key:"done",label:"Done",color:"#2F7A4F",description:"Completed.",position:5,isDone:true,isCancelled:false,wipLimit:0},
+  {key:"cancelled",label:"Cancelled",color:"#8B949E",description:"Cancelled/won't do.",position:6,isDone:false,isCancelled:true,wipLimit:0},
 ];
 
 function fmtDate(iso?: string | null) {
@@ -26,7 +76,7 @@ export default function App() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [stats, setStats] = useState<BoardStats>(emptyStats);
   const [projects, setProjects] = useState<Project[]>([]);
-  const [activeProjectId, setActiveProjectId] = useState<string>("all");
+  const [activeProjectId, setActiveProjectId] = useState<string>("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [events, setEvents] = useState<TaskEvent[]>([]);
   const [view, setView] = useState<"board"|"list"|"now"|"inbox"|"archive">("board");
@@ -36,34 +86,211 @@ export default function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQ, setPaletteQ] = useState("");
   const [err, setErr] = useState("");
-  const [newTitle, setNewTitle] = useState("");
+  const [storedDraft] = useState(() => parseStoredDraft(readLocal(NEW_TASK_DRAFT_KEY)));
+  const [newTitle, setNewTitle] = useState(storedDraft.title);
   const [newPriority, setNewPriority] = useState("P2");
   const [newStatus, setNewStatus] = useState<string>("ready");
   const [newRepo, setNewRepo] = useState("");
+  const [newDescription, setNewDescription] = useState(storedDraft.description);
+  const [newAcceptance, setNewAcceptance] = useState(storedDraft.acceptance);
+  const [showNewAcceptance, setShowNewAcceptance] = useState(Boolean(storedDraft.acceptance.trim()));
+  const [createMore, setCreateMore] = useState(() => readLocal(NEW_TASK_CREATE_MORE_KEY) === "1");
   const [showWorkflow, setShowWorkflow] = useState(false);
-  const [workflowDraft, setWorkflowDraft] = useState<ProjectStatus[]>(DEFAULT_STATUSES);
-  const [gitHistory, setGitHistory] = useState<any[]>([]);
+  const [workflowDraft, setWorkflowDraft] = useState<ProjectStatus[]>(DEFAULT_STATUSES.map(s=>({...s,description:(s as any).description||""})));
+  const [copyColumnsFromId, setCopyColumnsFromId] = useState<string>("");
+  const [copyColumnsNotice, setCopyColumnsNotice] = useState<string>("");
+  const [workflowCopiedFromName, setWorkflowCopiedFromName] = useState<string>("");
+  const [pendingMigration, setPendingMigration] = useState<{
+    projectId: string;
+    projectName: string;
+    copiedFromName?: string;
+    nextStatuses: ProjectStatus[];
+    items: ColumnMigrationItem[];
+    mapping: Record<string, string>;
+  } | null>(null);
+  const [gitHistory, setGitHistory] = useState<GitCommit[]>([]);
   const [showHistoryDetail, setShowHistoryDetail] = useState(false);
+  const [detailTab, setDetailTab] = useState<DetailTab>("details");
+  const [updatesFilter, setUpdatesFilter] = useState<"all"|"note"|"status"|"commit"|"gate">("all");
   const [showProjectForm, setShowProjectForm] = useState(false);
   const [showProjectPaths, setShowProjectPaths] = useState(false);
   const [showRenameProject, setShowRenameProject] = useState(false);
   const [renameValue, setRenameValue] = useState("");
   const [showNewTask, setShowNewTask] = useState(false);
   const [projectName, setProjectName] = useState("");
+  const [projectPrefix, setProjectPrefix] = useState("");
   const [projectPaths, setProjectPaths] = useState("");
   const [newPathInput, setNewPathInput] = useState("");
   const [copiedId, setCopiedId] = useState("");
-  const [copyMode, setCopyMode] = useState<"ref"|"prompt"|"handoff"|"coordinator">("prompt");
+  const [copyMode, setCopyMode] = useState<CopyMode>("prompt");
   const [noteDraft, setNoteDraft] = useState("");
+  const activeDragRef = useRef<{ type: "task" | "tab" | "col" | null; id: string | null }>({ type: null, id: null });
   const [dragId, setDragId] = useState<string | null>(null);
+  const [dragCol, setDragCol] = useState<string | null>(null);
+  const [dragTabId, setDragTabId] = useState<string | null>(null);
+  const [dragOverTab, setDragOverTab] = useState<{ id: string; side: "left" | "right" } | null>(null);
+  const [dragOverCol, setDragOverCol] = useState<string | null>(null);
+  const [editingCol, setEditingCol] = useState<string | null>(null);
+  const [editingColValue, setEditingColValue] = useState("");
+  const [tabContextMenu, setTabContextMenu] = useState<{ x: number; y: number; projectId: string } | null>(null);
+  const [showProjectConfig, setShowProjectConfig] = useState(false);
+  const [configProjectId, setConfigProjectId] = useState<string>("");
+  const [configProjectName, setConfigProjectName] = useState<string>("");
+  const [configProjectPrefix, setConfigProjectPrefix] = useState<string>("JEF");
+  const [configProjectPrimary, setConfigProjectPrimary] = useState<string>("");
+  const [configProjectPaths, setConfigProjectPaths] = useState<string[]>([]);
+  const [configNewPath, setConfigNewPath] = useState<string>("");
+  const [configWorkflowMode, setConfigWorkflowMode] = useState<string>("custom");
+  const [configDevBranch, setConfigDevBranch] = useState<string>("dev");
+  const [configProtectedBranches, setConfigProtectedBranches] = useState<string>("main,master,prod");
+  const [configWorkflowPolicy, setConfigWorkflowPolicy] = useState<string>("");
+  const [exportWorkflowMsg, setExportWorkflowMsg] = useState<string>("");
+  const [approvals, setApprovals] = useState<TaskApproval[]>([]);
+  const [decisionNote, setDecisionNote] = useState<string>("");
+  const [showRequestGate, setShowRequestGate] = useState<boolean>(false);
+  const [gateBranchDraft, setGateBranchDraft] = useState<string>("master");
+  const [gateSummaryDraft, setGateSummaryDraft] = useState<string>("");
+  const [toastMsg, setToastMsg] = useState<string>("");
+  const [lastBulkUndo, setLastBulkUndo] = useState<{ ids: string[]; count: number } | null>(null);
+  const [showBulkAdd, setShowBulkAdd] = useState(false);
+  const [bulkRawText, setBulkRawText] = useState("");
+  const [bulkFormat, setBulkFormat] = useState<BulkInputFormat>("auto");
+  const [bulkDetectedFormat, setBulkDetectedFormat] = useState<DetectedBulkFormat>("list");
+  const [bulkMappedColumns, setBulkMappedColumns] = useState<BulkColumnMapping[] | undefined>(undefined);
+  const [bulkParseError, setBulkParseError] = useState("");
+  const [bulkDrafts, setBulkDrafts] = useState<BulkDraftTicket[]>([]);
+  const [bulkExistingTasks, setBulkExistingTasks] = useState<Task[]>([]);
+  const [bulkDefaultStatus, setBulkDefaultStatus] = useState("ready");
+  const [bulkDefaultPriority, setBulkDefaultPriority] = useState<Priority>("P2");
+  const [bulkDefaultRepo, setBulkDefaultRepo] = useState("");
+  const [bulkSkipDuplicates, setBulkSkipDuplicates] = useState(true);
+  const [bulkExpandedRowId, setBulkExpandedRowId] = useState<string | null>(null);
+  const [bulkDragOver, setBulkDragOver] = useState(false);
+  const [bulkSubmitting, setBulkSubmitting] = useState(false);
+  const bulkFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  function showToast(msg: string, clearUndo = true) {
+    if (clearUndo) setLastBulkUndo(null);
+    setToastMsg(msg);
+    setTimeout(() => setToastMsg(cur => (cur === msg ? "" : cur)), clearUndo ? 2800 : 8000);
+  }
+
+  function sanitizePrefix(raw: string) {
+    return raw.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8);
+  }
+
+  function suggestPrefixFromName(name: string) {
+    const clean = name.toUpperCase().replace(/[^A-Z0-9]/g, "");
+    return clean.slice(0, 3) || "JEF";
+  }
+
+  function openProjectConfig(pid: string) {
+    const p = projects.find(x => x.id === pid);
+    if (!p) return;
+    setConfigProjectId(pid);
+    setConfigProjectName(p.name);
+    setConfigProjectPrefix(p.ticketPrefix || "JEF");
+    setConfigProjectPrimary(p.primaryPath || (p.paths[0] || ""));
+    setConfigProjectPaths([...p.paths]);
+    setConfigNewPath("");
+    setConfigWorkflowMode(p.workflowMode || "custom");
+    setConfigDevBranch(p.devBranch ?? "dev");
+    setConfigProtectedBranches(p.protectedBranches ?? "main,master,prod");
+    setConfigWorkflowPolicy(p.workflowPolicy || "");
+    setExportWorkflowMsg("");
+    setShowProjectConfig(true);
+  }
 
   const selected = useMemo(() => tasks.find(t => t.id === selectedId) || null, [tasks, selectedId]);
   const activeProject = useMemo(() => projects.find(p => p.id === activeProjectId) || projects[0] || null, [projects, activeProjectId]);
   const statuses = useMemo(() => (activeProject?.statuses?.length ? [...activeProject.statuses].sort((a,b)=>a.position-b.position) : DEFAULT_STATUSES), [activeProject]);
   const smap = useMemo(() => statusMap(statuses), [statuses]);
-  const boardStatuses = useMemo(() => statuses.filter(s => !s.isDone && !s.isCancelled).map(s=>s.key), [statuses]);
+  const boardStatuses = useMemo(() => statuses.map(s=>s.key), [statuses]);
   const doneKeys = useMemo(() => statuses.filter(s => s.isDone || s.isCancelled).map(s=>s.key), [statuses]);
   const menuRef = useRef<{refresh:()=>void;claimNext:()=>void;setView:(v:any)=>void;setShowProjectForm:(v:any)=>void;focusNew:()=>void;openProject:()=>void}>({refresh:()=>{},claimNext:()=>{},setView:()=>{},setShowProjectForm:()=>{},focusNew:()=>{},openProject:()=>{}});
+  function openBoardSettings(targetProject?: Project) {
+    const proj = targetProject || activeProject;
+    const baseStatuses = proj?.statuses?.length
+      ? [...proj.statuses].sort((a, b) => a.position - b.position)
+      : statuses;
+    setWorkflowDraft(baseStatuses.map(s => ({ ...s, description: (s as any).description || "" })));
+    const other = projects.find(p => p.id !== proj?.id);
+    setCopyColumnsFromId(other?.id || "");
+    setCopyColumnsNotice("");
+    setWorkflowCopiedFromName("");
+    setPendingMigration(null);
+    setShowWorkflow(true);
+  }
+
+  function applyBulkParse(
+    raw: string,
+    fmt: BulkInputFormat,
+    defStatus: string,
+    defPrio: Priority,
+    defRepo: string,
+    existing: Task[],
+    skipDups: boolean,
+    projStatuses: ProjectStatus[],
+  ) {
+    const res = parseBulkTickets(raw, {
+      format: fmt,
+      defaultStatus: defStatus,
+      defaultPriority: defPrio,
+      defaultRepoPath: defRepo,
+      statuses: projStatuses,
+    });
+    setBulkDetectedFormat(res.detectedFormat);
+    setBulkMappedColumns(res.mappedColumns);
+    setBulkParseError(res.error || "");
+    if (skipDups && res.drafts.length > 0) {
+      const evalRes = evaluateBulkDrafts(res.drafts, existing);
+      setBulkDrafts(
+        res.drafts.map(d => ({
+          ...d,
+          include: evalRes.rowsById[d.rowId]?.valid && !evalRes.rowsById[d.rowId]?.isDuplicate,
+        })),
+      );
+    } else {
+      setBulkDrafts(res.drafts);
+    }
+  }
+
+  async function openBulkAdd(targetProject?: Project) {
+    const proj = targetProject || activeProject || projects[0];
+    const projStatuses = proj?.statuses?.length
+      ? [...proj.statuses].sort((a, b) => a.position - b.position)
+      : statuses;
+    const defStatus =
+      projStatuses.find(s => s.key === "ready")?.key ||
+      projStatuses.find(s => !s.isDone && !s.isCancelled)?.key ||
+      projStatuses[0]?.key ||
+      "ready";
+    const defRepo = (repoFilter !== "all" ? repoFilter : "") || proj?.primaryPath || "";
+    setBulkRawText("");
+    setBulkFormat("auto");
+    setBulkDetectedFormat("list");
+    setBulkMappedColumns(undefined);
+    setBulkParseError("");
+    setBulkDrafts([]);
+    setBulkDefaultStatus(defStatus);
+    setBulkDefaultPriority("P2");
+    setBulkDefaultRepo(defRepo);
+    setBulkSkipDuplicates(true);
+    setBulkExpandedRowId(null);
+    setBulkSubmitting(false);
+    setShowBulkAdd(true);
+    if (proj?.id) {
+      try {
+        const allProjTasks = await api.listTasks(undefined, undefined, undefined, proj.id);
+        setBulkExistingTasks(allProjTasks);
+      } catch {
+        setBulkExistingTasks(tasks);
+      }
+    } else {
+      setBulkExistingTasks(tasks);
+    }
+  }
+
   menuRef.current = {
     refresh: () => refresh(),
     claimNext: () => claimNext(),
@@ -72,7 +299,7 @@ export default function App() {
     focusNew: () => setShowNewTask(true),
     openProject: () => { setPaletteOpen(true); setPaletteQ("Switch project:"); },
     openPaths: () => setShowProjectPaths(true),
-    openWorkflow: () => { setWorkflowDraft(statuses); setShowWorkflow(true); },
+    openWorkflow: openBoardSettings,
     renameProject: () => { const p = projects.find(x=>x.id===activeProjectId); setRenameValue(p?.name || ""); setShowRenameProject(true); },
   } as any;
   useEffect(() => {
@@ -99,20 +326,41 @@ export default function App() {
   async function refresh(selectId?: string | null, pidOverride?: string) {
     try {
       setErr("");
-      const pid = pidOverride ?? activeProjectId;
-      const scope = pid === "all" ? undefined : pid;
-      const [ts, st, info, ps, active] = await Promise.all([
-        api.listTasks(undefined, repoFilter === "all" ? undefined : repoFilter, q || undefined, scope),
-        api.stats(scope),
+      const [info, ps, active] = await Promise.all([
         api.dbInfo(),
         api.listProjects(),
         api.getActiveProject(),
       ]);
-      setTasks(ts); setStats(st); setDbPath(info); setProjects(ps);
-      if (pidOverride !== undefined && active) setActiveProjectId(active);
+      const candidate = pidOverride ?? activeProjectId;
+      let resolvedPid = "";
+      if (candidate && candidate !== "all" && ps.some(p => p.id === candidate)) {
+        resolvedPid = candidate;
+      } else if (active && active !== "all" && ps.some(p => p.id === active)) {
+        resolvedPid = active;
+      } else if (ps.length > 0) {
+        resolvedPid = ps[0].id;
+      }
+      if (resolvedPid && resolvedPid !== activeProjectId) {
+        setActiveProjectId(resolvedPid);
+      }
+      if (resolvedPid && active === "all") {
+        api.setActiveProject(resolvedPid).catch(() => {});
+      }
+      const scope = resolvedPid || undefined;
+      const [ts, st, aps] = await Promise.all([
+        api.listTasks(undefined, repoFilter === "all" ? undefined : repoFilter, q || undefined, scope),
+        api.stats(scope),
+        api.listTaskApprovals(undefined, scope, undefined).catch(() => [] as TaskApproval[]),
+      ]);
+      setTasks(ts); setStats(st); setDbPath(info); setProjects(ps); setApprovals(aps);
       const sid = selectId !== undefined ? selectId : selectedId;
-      if (sid && ts.some(t => t.id === sid)) { setSelectedId(sid); const ev=await api.events(sid); setEvents(ev); try{ setGitHistory(await (api as any).gitHistory(sid)); }catch{ setGitHistory([]); } }
-      else if (sid && !ts.some(t => t.id === sid)) { setSelectedId(null); setEvents([]); setGitHistory([]); }
+      if (sid && ts.some(t => t.id === sid)) {
+        setSelectedId(sid);
+        api.events(sid).then(ev => setEvents(ev)).catch(() => setEvents([]));
+        api.gitHistory(sid).then(gh => setGitHistory(gh)).catch(() => setGitHistory([]));
+      } else if (sid && !ts.some(t => t.id === sid)) {
+        setSelectedId(null); setEvents([]); setGitHistory([]);
+      }
     } catch (e: any) { setErr(String(e?.message || e)); }
   }
 
@@ -122,54 +370,57 @@ export default function App() {
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setPaletteOpen(v => !v); setPaletteQ(""); }
-      if (e.key === "Escape") setPaletteOpen(false);
+      if (e.key === "Escape") { setPaletteOpen(false); setShowNewTask(false); }
     }
     window.addEventListener("keydown", onKey); return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  // Keep unsent new-task text so closing the modal (Esc, outside click, Cancel) never loses it.
+  useEffect(() => {
+    const d = { title: newTitle, description: newDescription, acceptance: newAcceptance };
+    writeLocal(NEW_TASK_DRAFT_KEY, hasDraftText(d) ? JSON.stringify(d) : null);
+  }, [newTitle, newDescription, newAcceptance]);
+  useEffect(() => { writeLocal(NEW_TASK_CREATE_MORE_KEY, createMore ? "1" : null); }, [createMore]);
+
+  function discardNewTaskDraft() {
+    setNewTitle(EMPTY_STORED_DRAFT.title);
+    setNewDescription(EMPTY_STORED_DRAFT.description);
+    setNewAcceptance(EMPTY_STORED_DRAFT.acceptance);
+    setShowNewAcceptance(false);
+  }
+
   async function selectTask(id: string) {
     setSelectedId(id);
-    try { setEvents(await api.events(id)); } catch { setEvents([]); }
-    try { setGitHistory(await (api as any).gitHistory(id)); } catch { setGitHistory([]); }
+    setShowRequestGate(false);
+    setDecisionNote("");
+    setUpdatesFilter("all");
+    setNoteDraft("");
+    api.events(id).then(ev => setEvents(ev)).catch(() => setEvents([]));
+    api.gitHistory(id).then(gh => setGitHistory(gh)).catch(() => setGitHistory([]));
   }
 
-  function taskRef(t: Task, mode: "ref"|"prompt"|"handoff"|"coordinator" = "prompt") {
+  const latestUpdates = useMemo(() => {
+    if (!selected) return [];
+    return buildLatestUpdates(selected, events, gitHistory, approvals, smap);
+  }, [selected, events, gitHistory, approvals, smap]);
+
+  const linkedCommitCount = useMemo(() => {
+    if (!selected) return 0;
+    return gitHistory.filter(c => isCommitLinkedToTask(c, selected)).length;
+  }, [selected, gitHistory]);
+
+  function taskRef(t: Task, mode: CopyMode = "prompt") {
     const p = projects.find(x => x.id === t.projectId);
-    const folder = t.repoPath || p?.primaryPath || "";
-    const lines: string[] = [
-      `Jefecito task: ${t.id}`,
-      `Title: ${t.title}`,
-      `Status: ${smap[t.status]?.label || t.status}`,
-      `Priority: ${t.priority}`,
-      `Project: ${p?.name || t.projectId}`,
-      `Project folder: ${p?.primaryPath || "(none)"}`,
-      `Repo/folder: ${folder || "(none - confirm correct project folder in current workspace)"}`,
-      `Branch: ${t.branch || "(none)"}`,
-    ];
-    if (t.acceptance) lines.push(`Acceptance: ${t.acceptance}`);
-    if (t.notes) lines.push(`Notes: ${t.notes}`);
-    if (mode === "ref") return lines.join("\n");
-
-    lines.push("", "Prompt for coding agent:", `Work on Jefecito task ${t.id}: ${t.title}.`, `Use folder/cwd: ${folder || "[confirm correct folder]"}. If inside current workspace, use it as project location.`, "Read task details, implement/fix, run relevant verification, and report what changed.");
-
-    if (mode === "handoff" || mode === "coordinator") {
-      lines.push("", "Reference/context:", `- Task ID: ${t.id}`, `- Project: ${p?.name || t.projectId}`, `- Folder: ${folder || "(confirm)"}`, `- Status/Priority: ${t.status} / ${t.priority}`, `- Latest details: jefecito show ${t.id}`);
-    }
-    if (mode === "coordinator") {
-      const recent = events.slice(0,8).map(ev => `- ${ev.createdAt} ${ev.eventType} ${ev.actor}/${ev.harness}${ev.note ? ": " + ev.note : ""}`);
-      lines.push("", "Coordinator procedure (update Jefecito, not just terminal):",
-        `- Claim/start: jefecito claim ${t.id} --harness <agent> --actor <agent> && jefecito start ${t.id} --harness <agent> --actor <agent>`,
-        `- Progress note: jefecito note ${t.id} --append --harness <agent> --actor <agent> --note "analysis/progress..."`,
-        `- Blocked: jefecito block ${t.id} --harness <agent> --actor <agent> --note "reason"`,
-        `- Done: jefecito done ${t.id} --harness <agent> --actor <agent> --note "summary + verification"`,
-        "- Record in task notes: theme/scope, analysis/findings, files changed, commands/tests run, screenshots/artifacts paths, open risks, next step.",
-        "- If task stops/resumes: add a note with current state and resume point before ending session.");
-      if (recent.length) { lines.push("", "Recent events:", ...recent); }
-    }
-    return lines.join("\n");
+    return formatTaskCopyText(t, mode, {
+      project: p,
+      statusMap: smap,
+      events: selectedId === t.id ? events : [],
+      gitHistory: selectedId === t.id ? gitHistory : [],
+      approvals,
+    });
   }
 
-  async function copyTaskRef(t: Task, mode: "ref"|"prompt"|"handoff"|"coordinator" = "prompt") {
+  async function copyTaskRef(t: Task, mode: CopyMode = "prompt") {
     const text = taskRef(t, mode);
     try { await navigator.clipboard.writeText(text); }
     catch {
@@ -179,14 +430,37 @@ export default function App() {
     setCopiedId(key); setTimeout(() => setCopiedId(c => c === key ? "" : c), 1500);
   }
 
-  async function createTask() {
-    const title = newTitle.trim(); if (!title) return;
+  async function appendTaskNote(taskId: string, rawText: string) {
+    const trimmed = rawText.trim();
+    if (!trimmed) return;
     try {
-      const projectId = activeProjectId === "all" ? (projects[0]?.id || "") : activeProjectId;
-      const proj = projects.find(p=>p.id===projectId);
-      const repoPath = newRepo || (repoFilter !== "all" ? repoFilter : "") || proj?.primaryPath || "";
-      const t = await api.createTask({ title, priority: newPriority as any, status: newStatus, repoPath, projectId });
-      setNewTitle(""); setShowNewTask(false);
+      await api.addTaskNote(taskId, trimmed, true, "user", "ui");
+      setNoteDraft("");
+      showToast("Update posted");
+      await refresh(taskId);
+    } catch (e: any) {
+      setErr(String(e?.message || e));
+    }
+  }
+
+  async function createTask() {
+    const projectId = activeProject?.id || projects[0]?.id || "";
+    const proj = projects.find(p=>p.id===projectId);
+    const input = buildNewTaskInput(
+      { title: newTitle, description: newDescription, acceptance: newAcceptance, priority: newPriority, status: newStatus, repo: newRepo },
+      { projectId, statuses, repoFilter, primaryPath: proj?.primaryPath },
+    );
+    if (!input) return;
+    try {
+      const t = await api.createTask(input);
+      discardNewTaskDraft();
+      if (createMore) {
+        // Keep priority/status/repo for the next one and put the cursor back in Title.
+        showToast(`Created ${t.id}`);
+        setTimeout(() => document.getElementById("quick-title")?.focus(), 0);
+      } else {
+        setNewRepo(""); setShowNewTask(false);
+      }
       await refresh(t.id);
     } catch (e: any) { setErr(String(e?.message || e)); }
   }
@@ -195,20 +469,78 @@ export default function App() {
     const name = projectName.trim(); if (!name) return;
     try {
       const paths = projectPaths.split(/[\n,]/).map(s=>s.trim()).filter(Boolean);
-      const p = await api.createProject({ name, paths });
-      setProjectName(""); setProjectPaths(""); setShowProjectForm(false);
+      const ticketPrefix = sanitizePrefix(projectPrefix) || suggestPrefixFromName(name);
+      const p = await api.createProject({ name, paths, ticketPrefix });
+      setProjectName(""); setProjectPrefix(""); setProjectPaths(""); setShowProjectForm(false);
       await api.setActiveProject(p.id);
       await refresh(null, p.id);
     } catch (e: any) { setErr(String(e?.message || e)); }
   }
   async function switchProject(id: string) {
+    setRepoFilter("all");
     await api.setActiveProject(id);
     setActiveProjectId(id);
     await refresh(null, id);
   }
 
-  async function patch(id: string, patch: Partial<Task>) {
-    try { await api.updateTask(id, patch); await refresh(id); } catch (e: any) { setErr(String(e?.message || e)); }
+  async function handleTabReorder(fromId: string, targetId: string, side: "left" | "right") {
+    if (!fromId || !targetId || fromId === targetId) return;
+    const ids = projects.map(p => p.id);
+    const fromIdx = ids.indexOf(fromId);
+    if (fromIdx < 0 || !ids.includes(targetId)) return;
+    ids.splice(fromIdx, 1);
+    const newTargetIdx = ids.indexOf(targetId);
+    const insertIdx = side === "right" ? newTargetIdx + 1 : newTargetIdx;
+    ids.splice(insertIdx, 0, fromId);
+    const nextProjects = ids.map(id => projects.find(p => p.id === id)!).filter(Boolean);
+    setProjects(nextProjects);
+    try {
+      const updated = await api.reorderProjects(ids);
+      setProjects(updated);
+    } catch (err: any) {
+      setErr(String(err?.message || err));
+    }
+  }
+
+  async function handleMoveTabToEnd(fromId: string) {
+    if (!fromId) return;
+    const ids = projects.map(p => p.id);
+    const fromIdx = ids.indexOf(fromId);
+    if (fromIdx < 0 || fromIdx === ids.length - 1) return;
+    ids.splice(fromIdx, 1);
+    ids.push(fromId);
+    const nextProjects = ids.map(id => projects.find(p => p.id === id)!).filter(Boolean);
+    setProjects(nextProjects);
+    try {
+      const updated = await api.reorderProjects(ids);
+      setProjects(updated);
+    } catch (err: any) {
+      setErr(String(err?.message || err));
+    }
+  }
+
+  async function patch(id: string, p: Partial<Task>) {
+    try {
+      setTasks(prev => prev.map(t => (t.id === id ? { ...t, ...p } : t)));
+      await api.updateTask(id, p);
+      await refresh(id);
+    } catch (e: any) { setErr(String(e?.message || e)); }
+  }
+
+  function moveTaskProject(id: string, nextProjectId: string) {
+    const dest = projects.find(x => x.id === nextProjectId);
+    // Defer state/DB mutation off WebView2's native <select> change tick so the popup HWND closes cleanly
+    setTimeout(async () => {
+      try {
+        await api.updateTask(id, { projectId: nextProjectId } as any);
+        if (activeProject?.id && activeProject.id !== nextProjectId) {
+          showToast(`Moved ${id} → ${dest?.name || "project"}`);
+        }
+        await refresh(id);
+      } catch (e: any) {
+        setErr(String(e?.message || e));
+      }
+    }, 0);
   }
   async function del(id: string) {
     if (!confirm(`Delete ${id}?`)) return;
@@ -217,7 +549,7 @@ export default function App() {
   async function claimNext() {
     try {
       const repo = repoFilter !== "all" ? repoFilter : undefined;
-      const scope = activeProjectId === "all" ? undefined : activeProjectId;
+      const scope = activeProject?.id || undefined;
       const t = await api.nextTask(repo, scope);
       if (!t) { setErr("No ready/backlog task found."); return; }
       await api.claimTask(t.id, "user", "ui", "", 60);
@@ -226,15 +558,19 @@ export default function App() {
     } catch (e: any) { setErr(String(e?.message || e)); }
   }
 
-  const repos = useMemo(() => Array.from(new Set(tasks.map(t => t.repoPath).filter(Boolean))).sort(), [tasks]);
+  const repos = useMemo(() => {
+    const taskRepos = tasks.map(t => t.repoPath).filter(Boolean) as string[];
+    const projectRepos = activeProject?.paths || [];
+    return Array.from(new Set([...taskRepos, ...projectRepos])).sort();
+  }, [tasks, activeProject]);
   const visible = useMemo(() => {
     let ts = tasks;
-    if (view === "now") ts = ts.filter(t => ["in_progress","blocked","review","ready"].includes(t.status));
-    if (view === "inbox") ts = ts.filter(t => ["backlog","ready"].includes(t.status));
-    if (view === "archive") ts = ts.filter(t => ["done","cancelled"].includes(t.status));
-    if (view === "board") ts = ts.filter(t => boardStatuses.includes(t.status));
+    if (view === "now") ts = ts.filter(t => { const st=smap[t.status]; return st ? (!st.isDone && !st.isCancelled) : ["in_progress","blocked","review","ready"].includes(t.status); });
+    if (view === "inbox") ts = ts.filter(t => ["backlog","ready"].includes(t.status) || (!smap[t.status] && false));
+    if (view === "archive") ts = ts.filter(t => { const st=smap[t.status]; return st ? (st.isDone || st.isCancelled) : ["done","cancelled"].includes(t.status); });
+    if (view === "board") ts = ts; // show all statuses as columns; unknown handled below
     return ts;
-  }, [tasks, view]);
+  }, [tasks, view, smap, boardStatuses]);
 
   const grouped = useMemo(() => {
     const m: Record<string, Task[]> = {};
@@ -245,34 +581,132 @@ export default function App() {
 
   const commands = [
     { name: "New task", hint: "modal", run: () => setShowNewTask(true) },
+    { name: "Bulk add / import tasks", hint: "list/csv/json", run: () => openBulkAdd() },
     { name: "Claim next task", hint: "next/claim/start", run: claimNext },
     { name: "New project", hint: "workspace", run: () => setShowProjectForm(true) },
     { name: "Rename project", hint: "workspace", run: () => { const p=projects.find(x=>x.id===activeProjectId); setRenameValue(p?.name||""); setShowRenameProject(true); } },
     { name: "Project paths / location", hint: "folder ref", run: () => setShowProjectPaths(true) },
+    { name: "Board settings: Configure columns & workflow", hint: "settings/columns", run: openBoardSettings },
+    { name: "Open logs folder", hint: "jefecito.log / diagnostics", run: () => api.openLogsFolder() },
     { name: "View: Board", hint: "kanban", run: () => setView("board") },
     { name: "View: List", hint: "table", run: () => setView("list") },
     { name: "View: Now", hint: "active", run: () => setView("now") },
     { name: "View: Inbox", hint: "backlog+ready", run: () => setView("inbox") },
     { name: "View: Archive", hint: "done/cancelled", run: () => setView("archive") },
     ...projects.map(pj => ({ name: `Switch project: ${pj.name}`, hint: "project", run: () => switchProject(pj.id) })),
-    { name: "Switch project: All Projects", hint: "project", run: () => switchProject("all") },
     ...repos.slice(0,8).map(r => ({ name: `Filter repo: ${relRepo(r)}`, hint: "repo", run: () => setRepoFilter(r) })),
     { name: "Clear repo filter", hint: "all", run: () => setRepoFilter("all") },
   ].filter(c => c.name.toLowerCase().includes(paletteQ.toLowerCase()));
 
   return (
-    <div className="app" onClick={() => paletteOpen && setPaletteOpen(false)}>
+    <div className="app" onClick={() => { if(paletteOpen) setPaletteOpen(false); if(tabContextMenu) setTabContextMenu(null); }}>
+      <div
+        className="project-tabs-strip"
+        onDragOver={e => {
+          if (dragTabId) {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = "move";
+          }
+        }}
+        onDrop={e => {
+          if (dragTabId) {
+            e.preventDefault();
+            handleMoveTabToEnd(dragTabId);
+            activeDragRef.current = { type: null, id: null };
+            setDragTabId(null);
+            setDragOverTab(null);
+          }
+        }}
+      >
+        {projects.map(pj => {
+          const isPjActive = activeProject?.id === pj.id;
+          const isDraggingThis = dragTabId === pj.id;
+          const isOverThis = dragOverTab?.id === pj.id;
+          const overSide = isOverThis ? dragOverTab.side : null;
+
+          return (
+            <div
+              key={pj.id}
+              className={`project-tab ${isPjActive ? "active" : ""} ${isDraggingThis ? "tab-dragging" : ""} ${overSide === "left" ? "tab-drag-left" : overSide === "right" ? "tab-drag-right" : ""}`}
+              draggable
+              onDragStart={e => {
+                activeDragRef.current = { type: "tab", id: pj.id };
+                setDragTabId(pj.id);
+                e.dataTransfer.setData("text/project-id", pj.id);
+                e.dataTransfer.setData("text/plain", pj.id);
+                e.dataTransfer.effectAllowed = "move";
+              }}
+              onDragEnd={() => {
+                activeDragRef.current = { type: null, id: null };
+                setDragTabId(null);
+                setDragOverTab(null);
+              }}
+              onDragOver={e => {
+                if (dragTabId) {
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = "move";
+                  if (dragTabId !== pj.id) {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const mid = rect.left + rect.width / 2;
+                    const side = e.clientX < mid ? "left" : "right";
+                    if (dragOverTab?.id !== pj.id || dragOverTab?.side !== side) {
+                      setDragOverTab({ id: pj.id, side });
+                    }
+                  } else {
+                    if (dragOverTab !== null) setDragOverTab(null);
+                  }
+                }
+              }}
+              onDragLeave={e => {
+                if (dragOverTab?.id === pj.id && e.currentTarget === e.target) {
+                  setDragOverTab(null);
+                }
+              }}
+              onDrop={async e => {
+                e.preventDefault();
+                e.stopPropagation();
+                const fromId = activeDragRef.current.type === "tab" ? activeDragRef.current.id : (dragTabId || e.dataTransfer.getData("text/project-id") || e.dataTransfer.getData("text/plain"));
+                const side = dragOverTab?.side || "left";
+                activeDragRef.current = { type: null, id: null };
+                setDragTabId(null);
+                setDragOverTab(null);
+                if (fromId && fromId !== pj.id) {
+                  await handleTabReorder(fromId, pj.id, side);
+                }
+              }}
+              onClick={() => switchProject(pj.id)}
+              onContextMenu={e => { e.preventDefault(); setTabContextMenu({ x:e.clientX, y:e.clientY, projectId:pj.id }); }}
+              title={`${pj.name}\nPrefix: ${pj.ticketPrefix || "JEF"}-*\nPrimary: ${pj.primaryPath || "(none)"}\nDrag left or right to reorder • Right-click for options`}
+            >
+              <span className="tab-icon">📁</span>
+              <span className="tab-title">{pj.name}</span>
+              {isPjActive && <span className="tab-badge">{stats.total}</span>}
+              {isPjActive && (
+                <span
+                  className="tab-dots"
+                  title="Configure project"
+                  onClick={e => { e.stopPropagation(); setTabContextMenu({ x:e.clientX, y:e.clientY, projectId:pj.id }); }}
+                >
+                  ⚙
+                </span>
+              )}
+            </div>
+          );
+        })}
+
+        <button className="add-tab-btn" title="Create new project..." onClick={()=>setShowProjectForm(true)}>+</button>
+      </div>
+
       <div className="topbar" onClick={e => e.stopPropagation()}>
         <div className="brand"><span className="brand-mark" /> Jefecito <small>command board</small></div>
         <div className="search"><input placeholder="Search tasks, id, repo...  (Ctrl+K)" value={q} onChange={e => setQ(e.target.value)} /></div>
-        <div className="pill" title={projects.find(p=>p.id===activeProjectId)?.primaryPath || ""} style={{justifySelf:"start", maxWidth:240, overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap"}}>
-          {activeProjectId==="all" ? "All Projects" : (projects.find(p=>p.id===activeProjectId)?.name || "Project")}
-        </div>
         <select value={repoFilter} onChange={e => setRepoFilter(e.target.value)}>
           <option value="all">All repos</option>
           {repos.map(r => <option key={r} value={r}>{relRepo(r)}</option>)}
         </select>
+        <button className="ghost" onClick={() => openBoardSettings()} title="Configure board columns & workflow">⚙ Settings</button>
         <button className="ghost" onClick={() => setShowProjectPaths(true)}>Paths</button>
+        <button className="ghost" onClick={() => openBulkAdd()} title="Mass add or import tickets from list, Markdown, CSV, or JSON">+ Bulk</button>
         <button className="primary" onClick={() => setShowNewTask(true)}>+ Task</button>
       </div>
 
@@ -289,15 +723,6 @@ export default function App() {
               <span>{label}</span><span className="nav-count">{count as number}</span>
             </button>
           ))}
-          <div style={{marginTop:12, padding:"8px 8px 0", fontSize:11}} className="muted">Projects</div>
-          <button className={`nav-item ${activeProjectId==="all"?"active":""}`} onClick={()=>switchProject("all")}><span>All Projects</span><span className="nav-count">{projects.length}</span></button>
-          {projects.slice(0,8).map(pj => (
-            <button key={pj.id} className={`nav-item ${activeProjectId===pj.id?"active":""}`} onClick={()=>switchProject(pj.id)} title={pj.paths.join(", ")}>
-              <span style={{overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{pj.name}</span>
-              <span className="nav-count">{pj.paths.length}</span>
-            </button>
-          ))}
-          <div style={{marginTop:8, padding:"8px 8px 0", fontSize:11}} className="muted">Projects are mental scopes; repos/folders may overlap.</div>
           {err && <div style={{marginTop:8, padding:8, border:"1px solid #E8B4AE", background:"#FDF1EF", color:"#8A1C13", borderRadius:4, fontSize:11}}>{err}</div>}
         </aside>
 
@@ -306,38 +731,235 @@ export default function App() {
             <div className="main-head-left">
               <strong style={{fontSize:14}}>{({now:"Now",inbox:"Inbox",board:"Board",list:"List",archive:"Archive"} as any)[view]}</strong>
               <span className="pill">{visible.length} tasks</span>
-              <span className="pill">{activeProjectId==="all" ? "All Projects" : (projects.find(p=>p.id===activeProjectId)?.name || "Project")}</span>
+              <span className="pill">{activeProject?.name || "Project"}</span>
               {repoFilter !== "all" && <span className="pill">{relRepo(repoFilter)}</span>}
             </div>
             <div className="kbar">
               <button className="ghost" onClick={() => setView("board")}>Board</button>
               <button className="ghost" onClick={() => setView("list")}>List</button>
+              <button className="ghost" onClick={() => openBoardSettings()} title="Configure board columns, WIP limits & workflow">⚙ Settings</button>
               <button className="ghost" onClick={() => { setPaletteOpen(true); setPaletteQ(""); }}>Ctrl+K</button>
             </div>
           </div>
           <div className="content">
-            {visible.length === 0 ? <div className="empty">No tasks in this view. Add one above or clear filters.</div> :
-             !["list","archive"].includes(view as string) ? (
+            {(() => {
+              const orphan = visible.filter(t => !smap[t.status]);
+              const cols = (view === "board" ? boardStatuses : view === "now" ? statuses.filter(s=>!s.isDone&&!s.isCancelled).map(s=>s.key) : view === "inbox" ? ["backlog","ready"].filter(k=>smap[k]) : doneKeys) as string[];
+              const renderCols = orphan.length ? [...cols, "__orphan__"] : cols;
+              const empty = visible.length === 0 && !["board","now","inbox"].includes(view);
+              return empty ? <div className="empty">No tasks in this view. Add one above or clear filters.</div> :
+             !["list","archive"].includes(view) ? (
               <div className="kanban">
-                {((view === "board" ? boardStatuses : view === "now" ? ["in_progress","blocked","review","ready"].filter(k=>smap[k]) : view === "archive" ? doneKeys : ["backlog","ready"].filter(k=>smap[k])) as string[]).map(status => (
-                  <div className="col" key={status} onDragOver={e=>e.preventDefault()} onDrop={async e=>{ e.preventDefault(); const id=dragId || e.dataTransfer.getData("text/plain"); setDragId(null); if(id) await patch(id,{status}); }}>
-                    <div className="col-head"><span><span className="status-dot" style={{background:smap[status]?.color||"#999"}} />{smap[status]?.label||status}</span><span className="count">{grouped[status]?.length||0}</span></div>
-                    <div className="col-body">
-                      {(grouped[status]||[]).map(t => (
-                        <div key={t.id} className={`card ${selectedId===t.id?"selected":""}`} draggable onDragStart={e=>{ setDragId(t.id); e.dataTransfer.setData("text/plain", t.id); }} onDragEnd={()=>setDragId(null)} onClick={() => selectTask(t.id)}>
+                {renderCols.map(status => {
+                  const isOrphan = status === "__orphan__";
+                  const label = isOrphan ? "Unknown status" : (smap[status]?.label||status);
+                  const color = isOrphan ? "#B42318" : (smap[status]?.color||"#999");
+                  const items = isOrphan ? orphan : (grouped[status]||[]);
+                  return (
+                  <div
+                    className={`col ${dragOverCol === status ? "drag-over" : ""}`}
+                    key={status}
+                    onDragOver={e => {
+                      if (!isOrphan) {
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = "move";
+                      }
+                    }}
+                    onDragEnter={e => {
+                      if (!isOrphan) {
+                        e.preventDefault();
+                        setDragOverCol(status);
+                      }
+                    }}
+                    onDragLeave={e => {
+                      if (e.currentTarget === e.target) {
+                        setDragOverCol(null);
+                      }
+                    }}
+                    onDrop={async e => {
+                      e.preventDefault();
+                      setDragOverCol(null);
+                      if (isOrphan) return;
+
+                      // 1. Check for Task Card Drop FIRST
+                      const rawPlain = e.dataTransfer.getData("text/plain");
+                      const taskId = activeDragRef.current.type === "task" ? activeDragRef.current.id : (e.dataTransfer.getData("text/task-id") || dragId || (!rawPlain?.startsWith("jefecito-col:") ? rawPlain : ""));
+                      if (taskId && !rawPlain?.startsWith("jefecito-col:")) {
+                        activeDragRef.current = { type: null, id: null };
+                        setDragId(null);
+                        setDragCol(null);
+                        const curTask = tasks.find(t => t.id === taskId);
+                        if (curTask && curTask.status === status) return;
+                        // Optimistic local state update for instant card movement
+                        setTasks(prev => prev.map(t => t.id === taskId ? { ...t, status: status as any, updatedAt: new Date().toISOString() } : t));
+                        await patch(taskId, { status });
+                        return;
+                      }
+
+                      // 2. Otherwise check for Column Header Reorder
+                      const colKey = activeDragRef.current.type === "col" ? activeDragRef.current.id : (dragCol || e.dataTransfer.getData("text/col-key") || (rawPlain?.startsWith("jefecito-col:") ? rawPlain.replace("jefecito-col:", "") : null));
+                      if (colKey && activeProject && view === "board") {
+                        activeDragRef.current = { type: null, id: null };
+                        setDragCol(null);
+                        if (colKey === status) return;
+                        const all = [...statuses];
+                        const from = all.findIndex(x => x.key === colKey);
+                        const to = all.findIndex(x => x.key === status);
+                        if (from < 0 || to < 0 || from === to) return;
+                        const [m] = all.splice(from, 1);
+                        all.splice(to, 0, m);
+                        await api.setProjectStatuses(activeProject.id, all.map((x, i) => ({ ...x, position: i })));
+                        await refresh(selectedId);
+                        return;
+                      }
+                    }}
+                  >
+                    <div
+                      className="col-head"
+                      title={isOrphan?"Task status not in this project's workflow":(smap[status]?.description||"")}
+                      draggable={view==="board" && !isOrphan && editingCol!==status}
+                      onDragStart={e=>{ if(editingCol===status) return; activeDragRef.current={type:"col",id:status}; e.dataTransfer.setData("text/col-key",status); e.dataTransfer.setData("text/plain","jefecito-col:"+status); e.dataTransfer.effectAllowed="move"; setDragCol(status); }}
+                      onDragEnd={()=>{ activeDragRef.current={type:null,id:null}; setDragCol(null); }}
+                      onDragOver={e => {
+                        if (!isOrphan) {
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = "move";
+                        }
+                      }}
+                      style={view==="board" && !isOrphan && editingCol!==status ? {cursor:"grab"} : {}}
+                    >
+                      <span style={{display:"flex",alignItems:"center",gap:6}}>
+                        {view==="board" && !isOrphan && <span className="col-grip" title="Drag to reorder">⋮⋮</span>}
+                        <span className="status-dot" style={{background:color}} />
+                        {editingCol===status ? (
+                          <input
+                            autoFocus
+                            value={editingColValue}
+                            onChange={e=>setEditingColValue(e.target.value)}
+                            onBlur={async ()=>{
+                              if(!activeProject||!editingCol) return;
+                              const v=editingColValue.trim();
+                              setEditingCol(null);
+                              if(!v) return;
+                              const next=statuses.map(s=>s.key===editingCol?{...s,label:v}:s);
+                              await api.setProjectStatuses(activeProject.id,next.map((s,i)=>({...s,position:i})));
+                              await refresh(selectedId);
+                            }}
+                            onKeyDown={async e=>{
+                              if(e.key==='Enter'){ (e.target as HTMLInputElement).blur(); }
+                              if(e.key==='Escape'){ setEditingCol(null); }
+                            }}
+                            style={{width:120,fontSize:12,padding:"2px 4px"}}
+                          />
+                        ) : (
+                          <span
+                            onDoubleClick={()=>{
+                              if(!isOrphan && activeProject){
+                                setEditingCol(status);
+                                setEditingColValue(label);
+                              }
+                            }}
+                            title="Double-click to rename"
+                          >
+                            {label}
+                          </span>
+                        )}
+                      </span>
+                      <span style={{display:"flex",alignItems:"center",gap:6}}>
+                        <span
+                          className="count"
+                          style={(!isOrphan && (smap[status]?.wipLimit||0)>0 && items.length>(smap[status]?.wipLimit||0))?{color:"#B42318",fontWeight:700}:{}}
+                        >
+                          {items.length}{(!isOrphan && (smap[status]?.wipLimit||0)>0)?`/${smap[status]?.wipLimit}`:""}
+                        </span>
+                        {view==="board" && !isOrphan && activeProject && (
+                          <button
+                            className="ghost"
+                            title="Remove column"
+                            style={{padding:"0 4px",fontSize:12,lineHeight:1,color:"var(--muted)"}}
+                            onClick={async (e)=>{
+                              e.stopPropagation();
+                              if(items.length>0){
+                                alert(`Cannot remove "${label}" because it has ${items.length} task(s). Move or remove all tickets in this column first.`);
+                                return;
+                              }
+                              if(!confirm(`Remove column "${label}"? This cannot be undone.`)) return;
+                              const remaining=statuses.filter(s=>s.key!==status);
+                              if(!remaining.length) return;
+                              await api.setProjectStatuses(activeProject.id, remaining.map((s,i)=>({...s,position:i})));
+                              await refresh(selectedId);
+                            }}
+                          >
+                            ×
+                          </button>
+                        )}
+                      </span>
+                    </div>
+                    <div
+                      className="col-body"
+                      onDragOver={e => {
+                        if (!isOrphan) {
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = "move";
+                        }
+                      }}
+                      onDragEnter={e => {
+                        if (!isOrphan) {
+                          e.preventDefault();
+                          setDragOverCol(status);
+                        }
+                      }}
+                    >
+                      {items.map(t => (
+                        <div
+                          key={t.id}
+                          className={`card ${selectedId===t.id?"selected":""} ${dragId===t.id?"dragging":""}`}
+                          draggable
+                          onDragStart={e => {
+                            activeDragRef.current = { type: "task", id: t.id };
+                            setDragId(t.id);
+                            setDragCol(null);
+                            e.dataTransfer.setData("text/task-id", t.id);
+                            e.dataTransfer.setData("text/plain", t.id);
+                            e.dataTransfer.effectAllowed = "move";
+                          }}
+                          onDragEnd={() => {
+                            activeDragRef.current = { type: null, id: null };
+                            setDragId(null);
+                            setDragOverCol(null);
+                          }}
+                          onDragOver={e => {
+                            if (!isOrphan) {
+                              e.preventDefault();
+                              e.dataTransfer.dropEffect = "move";
+                            }
+                          }}
+                          onClick={() => selectTask(t.id)}
+                        >
                           <div className="card-title">{t.title}</div>
                           <div className="card-meta">
                             <span className={`badge ${t.priority.toLowerCase()}`}>{t.priority}</span>
                             <span className="mono">{t.id}</span>
                             {t.repoPath && <span title={t.repoPath}>{relRepo(t.repoPath)}</span>}
                             {t.branch && <span className="mono" title={t.branch}>⎇ {t.branch}</span>}
+                            {isOrphan && <span className="badge" style={{borderColor:"#F2C6C2",background:"#FFF1F0",color:"#B42318"}}>{t.status}</span>}
                           </div>
                           {t.claimedBy && <div className="card-meta"><span className="badge" style={{borderColor:"#F0C9B5",background:"#FFF4ED",color:"#9A3412"}}>claimed: {t.claimedBy}</span></div>}
+                          {(() => {
+                            const pending = approvals.find(a => a.taskId === t.id && a.status === "pending");
+                            if (!pending) return null;
+                            return (
+                              <div className="card-meta">
+                                <span className="gate-card-badge">⏳ Confirm {pending.targetBranch || pending.gateKey}</span>
+                              </div>
+                            );
+                          })()}
                         </div>
                       ))}
                     </div>
                   </div>
-                ))}
+                );})}
+                {view==="board" && activeProject && <div className="col add-col"><div className="col-head"><span>Add column</span></div><div className="col-body" style={{display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:8,paddingTop:16}}><button className="ghost" onClick={async ()=>{ const n=statuses.length+1; const key=`status_${n}`; const active=statuses.filter(s=>!s.isDone&&!s.isCancelled); const terminal=statuses.filter(s=>s.isDone||s.isCancelled); const next=[...statuses,{key,label:`Status ${n}`,color:"#7A7F87",description:"",position:statuses.length,isDone:false,isCancelled:false,wipLimit:0}].map((s,i)=>({...s,position:i})); await api.setProjectStatuses(activeProject.id,next); await refresh(selectedId); }}>+ Add column</button><button className="ghost" style={{fontSize:11,color:"var(--muted)"}} onClick={() => openBoardSettings()}>⚙ Configure board</button></div></div>}
               </div>
              ) : (
               <table className="table">
@@ -356,7 +978,8 @@ export default function App() {
                   ))}
                 </tbody>
               </table>
-             )}
+             );
+            })()}
           </div>
         </main>
 
@@ -369,95 +992,400 @@ export default function App() {
               </div>
               <button className="ghost" title="Close" onClick={() => { setSelectedId(null); setEvents([]); }} style={{padding:"2px 8px", fontSize:18, lineHeight:1}}>×</button>
             </div>
-            <div style={{display:"flex", gap:8, alignItems:"center", marginBottom:8}}>
-              <select value={copyMode} onChange={e=>setCopyMode(e.target.value as any)} style={{flex:1}}>
-                <option value="ref">Copy: ref only</option>
-                <option value="prompt">Copy: prompt</option>
-                <option value="handoff">Copy: prompt + reference</option>
-                <option value="coordinator">Copy: coordinator full</option>
-              </select>
-              <button className="ghost" onClick={() => copyTaskRef(selected, copyMode)}>{copiedId===selected.id+":"+copyMode?"Copied":"Copy"}</button>
+            {(() => {
+              const taskApprovals = approvals.filter(a => a.taskId === selected.id);
+              const pendingGates = taskApprovals.filter(a => a.status === "pending");
+              const selectedProj = projects.find(p => p.id === selected.projectId);
+              const defaultGateBranch = (selectedProj?.protectedBranches || "master").split(",").map(s => s.trim()).filter(Boolean)[0] || "master";
+              return (
+                <>
+                  {pendingGates.map(ap => (
+                    <div key={ap.id} className="decision-pack">
+                      <div style={{display:"flex", justifyContent:"space-between", alignItems:"center", gap:6}}>
+                        <span style={{fontWeight:700, fontSize:12, color:"#92400E"}}>⏳ Human Confirmation Gate</span>
+                        <span className="mono" style={{fontSize:10, color:"#92400E"}}>{ap.id}</span>
+                      </div>
+                      <div style={{fontSize:11, color:"#78350F", display:"flex", flexWrap:"wrap", gap:6}}>
+                        <span className="pill" style={{borderColor:"#F59E0B", background:"#FFF", color:"#92400E"}}>{ap.gateKey}</span>
+                        {ap.targetBranch && <span className="pill" style={{borderColor:"#F59E0B", background:"#FFF", color:"#92400E"}}>branch: {ap.targetBranch}</span>}
+                        {ap.commitSha && <span className="pill" style={{borderColor:"#F59E0B", background:"#FFF", color:"#92400E"}}>sha: {ap.commitSha}</span>}
+                      </div>
+                      {ap.summary && <div style={{fontSize:12, color:"#451A03", whiteSpace:"pre-wrap"}}>{ap.summary}</div>}
+                      {ap.diffStat && (
+                        <pre className="mono" style={{margin:0, padding:"6px 8px", fontSize:10, background:"#FFFFFF", border:"1px solid #FDE68A", borderRadius:5, maxHeight:110, overflow:"auto", whiteSpace:"pre-wrap"}}>{ap.diffStat}</pre>
+                      )}
+                      <input
+                        value={decisionNote}
+                        onChange={e => setDecisionNote(e.target.value)}
+                        placeholder="Optional approval / feedback note..."
+                        style={{fontSize:11, background:"#FFFFFF", borderColor:"#F59E0B"}}
+                      />
+                      <div style={{display:"flex", gap:6}}>
+                        <button
+                          type="button"
+                          className="primary"
+                          style={{flex:1, background:"#15803D", borderColor:"#15803D", fontSize:12}}
+                          onClick={async () => {
+                            await api.decideTaskApproval(ap.id, "approved", decisionNote);
+                            setDecisionNote("");
+                            showToast(`Approved ${ap.gateKey} (${ap.targetBranch || ap.id})`);
+                            await refresh(selected.id);
+                          }}
+                        >
+                          ✓ Approve {ap.targetBranch ? `→ ${ap.targetBranch}` : ""}
+                        </button>
+                        <button
+                          type="button"
+                          className="ghost"
+                          style={{color:"var(--red)", borderColor:"#E8B4AE", background:"#FFFFFF", fontSize:12}}
+                          onClick={async () => {
+                            await api.decideTaskApproval(ap.id, "rejected", decisionNote);
+                            setDecisionNote("");
+                            showToast(`Requested changes on ${ap.id}`);
+                            await refresh(selected.id);
+                          }}
+                        >
+                          ✕ Request Changes
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                  {showRequestGate && (
+                    <div style={{padding:"8px 10px", border:"1px solid var(--border)", borderRadius:6, background:"#FBFAF7", display:"grid", gap:6}}>
+                      <div style={{fontSize:11, fontWeight:600}}>Create Manual Approval Checkpoint</div>
+                      <input
+                        className="mono"
+                        value={gateBranchDraft}
+                        onChange={e => setGateBranchDraft(e.target.value)}
+                        placeholder={`Target branch (e.g. ${defaultGateBranch})`}
+                        style={{fontSize:11}}
+                      />
+                      <input
+                        value={gateSummaryDraft}
+                        onChange={e => setGateSummaryDraft(e.target.value)}
+                        placeholder="What needs human confirmation? (e.g. Ready to merge dev -> master)"
+                        style={{fontSize:11}}
+                      />
+                      <div style={{display:"flex", gap:6, justifyContent:"flex-end"}}>
+                        <button type="button" className="ghost" style={{fontSize:11, padding:"3px 8px"}} onClick={() => setShowRequestGate(false)}>Cancel</button>
+                        <button
+                          type="button"
+                          className="primary"
+                          style={{fontSize:11, padding:"3px 8px"}}
+                          onClick={async () => {
+                            await api.requestTaskApproval(selected.id, "merge_prod", gateBranchDraft.trim() || defaultGateBranch, gateSummaryDraft.trim() || "Awaiting human confirmation");
+                            setGateSummaryDraft("");
+                            setShowRequestGate(false);
+                            showToast(`Created approval gate for ${selected.id}`);
+                            await refresh(selected.id);
+                          }}
+                        >
+                          Create Gate
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </>
+              );
+            })()}
+            <div className="detail-tabs" role="tablist" aria-label="Ticket detail sections">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={detailTab === "details"}
+                className={`detail-tab ${detailTab === "details" ? "active" : ""}`}
+                onClick={() => setDetailTab("details")}
+              >
+                <span>Details</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={detailTab === "updates"}
+                className={`detail-tab ${detailTab === "updates" ? "active" : ""}`}
+                onClick={() => setDetailTab("updates")}
+              >
+                <span>Latest Updates</span>
+                <span className="detail-tab-badge">{latestUpdates.length}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={detailTab === "git"}
+                className={`detail-tab ${detailTab === "git" ? "active" : ""}`}
+                onClick={() => setDetailTab("git")}
+              >
+                <span>Git &amp; Log</span>
+                <span className="detail-tab-badge">{linkedCommitCount || gitHistory.length}</span>
+              </button>
             </div>
-            <div className="grid2">
-              <div className="field"><label>Status</label>
-                <select value={selected.status} onChange={e => patch(selected.id, { status: e.target.value as any })}>
-                  {statuses.map(s => <option key={s.key} value={s.key}>{s.label}</option>)}
-                </select>
-              </div>
-              <div className="field"><label>Priority</label>
-                <select value={selected.priority} onChange={e => patch(selected.id, { priority: e.target.value as any })}>
-                  {PRIORITIES.map(p => <option key={p} value={p}>{p}</option>)}
-                </select>
-              </div>
-            </div>
-            <div className="field"><label>Project</label>
-              <select value={selected.projectId} onChange={e => patch(selected.id, { projectId: e.target.value } as any)}>
-                {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-              </select>
-            </div>
-            <div className="field"><label>Title</label><input value={selected.title} onChange={e => setTasks(ts => ts.map(t => t.id===selected.id?{...t,title:e.target.value}:t))} onBlur={e => patch(selected.id,{title:e.target.value})} /></div>
-            <div className="field"><label>Description</label><textarea rows={3} value={selected.description} onChange={e => setTasks(ts => ts.map(t => t.id===selected.id?{...t,description:e.target.value}:t))} onBlur={e => patch(selected.id,{description:e.target.value})} /></div>
-            <div className="grid2">
-              <div className="field"><label>Repo path</label><input className="mono" value={selected.repoPath} onChange={e => setTasks(ts => ts.map(t => t.id===selected.id?{...t,repoPath:e.target.value}:t))} onBlur={e => patch(selected.id,{repoPath:e.target.value})} /></div>
-              <div className="field"><label>Branch</label><input className="mono" value={selected.branch} onChange={e => setTasks(ts => ts.map(t => t.id===selected.id?{...t,branch:e.target.value}:t))} onBlur={e => patch(selected.id,{branch:e.target.value})} /></div>
-            </div>
-            <div className="grid2">
-              <div className="field"><label>Harness</label><input className="mono" value={selected.sourceHarness} onChange={e => setTasks(ts => ts.map(t => t.id===selected.id?{...t,sourceHarness:e.target.value}:t))} onBlur={e => patch(selected.id,{sourceHarness:e.target.value})} /></div>
-              <div className="field"><label>Owner / Claimed by</label><input className="mono" value={selected.claimedBy} onChange={e => setTasks(ts => ts.map(t => t.id===selected.id?{...t,claimedBy:e.target.value}:t))} onBlur={e => patch(selected.id,{claimedBy:e.target.value})} /></div>
-            </div>
-            <div className="field"><label>Acceptance</label><textarea rows={2} value={selected.acceptance} onChange={e => setTasks(ts => ts.map(t => t.id===selected.id?{...t,acceptance:e.target.value}:t))} onBlur={e => patch(selected.id,{acceptance:e.target.value})} /></div>
-            <div className="field"><label>Notes / log (analysis, files, commands, screenshots paths, resume point)</label><textarea rows={6} value={selected.notes} onChange={e => setTasks(ts => ts.map(t => t.id===selected.id?{...t,notes:e.target.value}:t))} onBlur={e => patch(selected.id,{notes:e.target.value})} /></div>
-            <div className="field"><label>Quick note append</label>
-              <div style={{display:"flex", gap:8}}>
-                <input value={noteDraft} onChange={e=>setNoteDraft(e.target.value)} placeholder="Progress note, screenshot path, blocker, resume point..." />
-                <button onClick={async ()=>{ if(!noteDraft.trim()) return; const ts=new Date().toISOString(); const next=(selected.notes?selected.notes+"\n":"")+`[${ts}] ${noteDraft.trim()}`; await patch(selected.id,{notes:next}); setNoteDraft(""); }}>Append</button>
-              </div>
-            </div>
-            <div style={{display:"flex", gap:8, flexWrap:"wrap"}}>
-              <button onClick={() => patch(selected.id,{status: statuses.find(x=>x.key==="in_progress")?.key || statuses[0]?.key || "in_progress"})}>Start</button>
-              <button onClick={() => patch(selected.id,{status: statuses.find(x=>x.key==="blocked")?.key || selected.status})}>Block</button>
-              <button onClick={() => patch(selected.id,{status: statuses.find(x=>x.key==="review")?.key || selected.status})}>Review</button>
-              <button className="primary" onClick={() => patch(selected.id,{status: statuses.find(x=>x.isDone)?.key || "done"})}>Done</button>
-              <button className="ghost" style={{color:"var(--red)"}} onClick={() => del(selected.id)}>Delete</button>
-            </div>
-            <div>
-              <div className="section-title" style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
-                <span>Branch & commit history</span>
-                <button className="ghost" style={{padding:"2px 6px",fontSize:11}} onClick={()=>setShowHistoryDetail(v=>!v)}>{showHistoryDetail?"Compact":"Full detail"}</button>
-              </div>
-              <div className="muted" style={{fontSize:11, marginBottom:6}}>Task branch: <span className="mono">{selected.branch || "(none)"}</span> · Repo: <span className="mono">{selected.repoPath || "(no repo path)"}</span></div>
-              {gitHistory.length === 0 ? <div className="muted" style={{fontSize:11, marginBottom:8}}>No git history found. Set a valid repo path and branch; Jefecito reads local git log.</div> : (
-                <div style={{display:"grid", gap:6, marginBottom:8}}>
-                  <div style={{display:"flex", gap:6, flexWrap:"wrap"}}>{Array.from(new Set(gitHistory.map((c:any)=>c.branch))).map((b:any)=><span key={b} className="pill mono">{b}</span>)}</div>
-                  <div style={{display:"grid", gap:4, maxHeight: showHistoryDetail ? 420 : 180, overflow:"auto", paddingRight:2}}>
-                    {(showHistoryDetail ? gitHistory : gitHistory.slice(0,12)).map((c:any) => (
-                      <div key={c.hash+c.branch} style={{display:"grid", gridTemplateColumns:"auto 1fr", gap:8, alignItems:"start", padding:"6px 0", borderBottom:"1px solid var(--border)"}}>
-                        <div style={{display:"flex", flexDirection:"column", alignItems:"center", gap:2, minWidth:54}}>
-                          <span className="mono" style={{fontSize:10, color:"var(--accent)"}}>{c.shortHash || c.short_hash}</span>
-                          <span style={{width:1, flex:1, background:"var(--border)", minHeight:10}} />
-                        </div>
-                        <div style={{minWidth:0}}>
-                          <div style={{fontSize:12, fontWeight:500, lineHeight:1.3}}>{c.subject}</div>
-                          <div className="muted" style={{fontSize:10, marginTop:2}}><span className="mono">{c.branch}</span>{c.refs ? ` · ${c.refs}` : ""} · {c.author} · {fmtDate(c.date)}</div>
-                        </div>
+
+            {detailTab === "details" && (
+              <>
+                <div style={{display:"flex", gap:8, alignItems:"center"}}>
+                  <select value={copyMode} onChange={e=>setCopyMode(e.target.value as CopyMode)} style={{flex:1}} title={copyModeTooltip(copyMode)}>
+                    {(Object.keys(COPY_MODE_INFO) as CopyMode[]).map(m => (
+                      <option key={m} value={m} title={copyModeTooltip(m)}>{COPY_MODE_INFO[m].label}</option>
+                    ))}
+                  </select>
+                  <button className="ghost" onClick={() => copyTaskRef(selected, copyMode)}>{copiedId===selected.id+":"+copyMode?"Copied":"Copy"}</button>
+                  <button
+                    type="button"
+                    className="ghost"
+                    title="Request a human confirmation gate for this ticket"
+                    onClick={() => {
+                      const sp = projects.find(p => p.id === selected.projectId);
+                      const defB = (sp?.protectedBranches || "master").split(",").map(s => s.trim()).filter(Boolean)[0] || "master";
+                      setGateBranchDraft(defB);
+                      setShowRequestGate(v => !v);
+                    }}
+                  >
+                    ⏳ Gate
+                  </button>
+                </div>
+                <div style={{fontSize:11, color:"var(--muted)", marginTop:-4}} title={COPY_MODE_INFO[copyMode].contains}>
+                  <strong>Use when:</strong> {COPY_MODE_INFO[copyMode].useWhen}
+                </div>
+                <div className="field">
+                  <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:2}}>
+                    <label>{copyMode === "continuation" ? "Continuation prompt preview" : "Copy preview"}</label>
+                    <span className="pill" style={{fontSize:9,color:"#137333",borderColor:"#CEEAD6",background:"#E6F4EA",fontWeight:600}}>● Live Synced</span>
+                  </div>
+                  <textarea rows={copyMode === "continuation" ? 9 : 6} readOnly className="mono" value={taskRef(selected, copyMode)} style={{fontSize:11, whiteSpace:"pre-wrap"}} />
+                </div>
+                <div className="grid2">
+                  <div className="field"><label>Status</label>
+                    <select value={selected.status} onChange={e => patch(selected.id, { status: e.target.value as any })}>
+                      {statuses.map(s => <option key={s.key} value={s.key}>{s.label}</option>)}
+                    </select>
+                  </div>
+                  <div className="field"><label>Priority</label>
+                    <select value={selected.priority} onChange={e => patch(selected.id, { priority: e.target.value as any })}>
+                      {PRIORITIES.map(p => <option key={p} value={p}>{p}</option>)}
+                    </select>
+                  </div>
+                </div>
+                <div className="field"><label>Project</label>
+                  <select
+                    value={selected.projectId}
+                    onChange={e => {
+                      const nextPid = e.target.value;
+                      e.currentTarget.blur();
+                      moveTaskProject(selected.id, nextPid);
+                    }}
+                  >
+                    {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                  </select>
+                </div>
+                <div className="field"><label>Title</label><input value={selected.title} onChange={e => setTasks(ts => ts.map(t => t.id===selected.id?{...t,title:e.target.value}:t))} onBlur={e => patch(selected.id,{title:e.target.value})} /></div>
+                <div className="field"><label>Description</label><textarea rows={3} value={selected.description} onChange={e => setTasks(ts => ts.map(t => t.id===selected.id?{...t,description:e.target.value}:t))} onBlur={e => patch(selected.id,{description:e.target.value})} /></div>
+                <div className="grid2">
+                  <div className="field"><label>Repo path</label>
+                  <div style={{display:"flex",gap:6}}>
+                    <input className="mono" value={selected.repoPath} onChange={e => setTasks(ts => ts.map(t => t.id===selected.id?{...t,repoPath:e.target.value}:t))} onBlur={e => patch(selected.id,{repoPath:e.target.value})} style={{flex:1}} />
+                    <button className="ghost" onClick={async ()=>{ try{ const { open } = await import("@tauri-apps/plugin-dialog"); const picked = await open({directory:true,multiple:false,title:"Select task repo/folder", defaultPath:selected.repoPath||activeProject?.primaryPath||undefined}); const np=Array.isArray(picked)?picked[0]:picked; if(np){ const v=String(np); setTasks(ts=>ts.map(t=>t.id===selected.id?{...t,repoPath:v}:t)); await patch(selected.id,{repoPath:v}); } }catch(e){ console.error(e); setErr(String(e)); } }}>Browse</button>
+                  </div>
+                </div>
+                  <div className="field"><label>Branch</label><input className="mono" value={selected.branch} onChange={e => setTasks(ts => ts.map(t => t.id===selected.id?{...t,branch:e.target.value}:t))} onBlur={e => patch(selected.id,{branch:e.target.value})} /></div>
+                </div>
+                <div className="grid2">
+                  <div className="field"><label>Harness</label><input className="mono" value={selected.sourceHarness} onChange={e => setTasks(ts => ts.map(t => t.id===selected.id?{...t,sourceHarness:e.target.value}:t))} onBlur={e => patch(selected.id,{sourceHarness:e.target.value})} /></div>
+                  <div className="field"><label>Owner / Claimed by</label><input className="mono" value={selected.claimedBy} onChange={e => setTasks(ts => ts.map(t => t.id===selected.id?{...t,claimedBy:e.target.value}:t))} onBlur={e => patch(selected.id,{claimedBy:e.target.value})} /></div>
+                </div>
+                <div className="field"><label>Acceptance</label><textarea rows={2} value={selected.acceptance} onChange={e => setTasks(ts => ts.map(t => t.id===selected.id?{...t,acceptance:e.target.value}:t))} onBlur={e => patch(selected.id,{acceptance:e.target.value})} /></div>
+                <div className="field"><label>Notes / log (analysis, files, commands, screenshots paths, resume point)</label><textarea rows={6} value={selected.notes} onChange={e => setTasks(ts => ts.map(t => t.id===selected.id?{...t,notes:e.target.value}:t))} onBlur={e => patch(selected.id,{notes:e.target.value})} /></div>
+                <div className="field"><label>Quick note append</label>
+                  <div style={{display:"flex", gap:8}}>
+                    <input
+                      value={noteDraft}
+                      onChange={e=>setNoteDraft(e.target.value)}
+                      onKeyDown={e => { if (e.key === "Enter") appendTaskNote(selected.id, noteDraft); }}
+                      placeholder="Progress note, screenshot path, blocker, resume point..."
+                    />
+                    <button onClick={() => appendTaskNote(selected.id, noteDraft)}>Append</button>
+                  </div>
+                </div>
+                <div style={{display:"flex", gap:8, flexWrap:"wrap"}}>
+                  <button onClick={() => patch(selected.id,{status: statuses.find(x=>x.key==="in_progress")?.key || statuses[0]?.key || "in_progress"})}>Start</button>
+                  <button onClick={() => patch(selected.id,{status: statuses.find(x=>x.key==="blocked")?.key || selected.status})}>Block</button>
+                  <button onClick={() => patch(selected.id,{status: statuses.find(x=>x.key==="review")?.key || selected.status})}>Review</button>
+                  <button className="primary" onClick={() => patch(selected.id,{status: statuses.find(x=>x.isDone)?.key || "done"})}>Done</button>
+                  <button className="ghost" style={{color:"var(--red)"}} onClick={() => del(selected.id)}>Delete</button>
+                </div>
+              </>
+            )}
+
+            {detailTab === "updates" && (() => {
+              const filteredUpdates = updatesFilter === "all"
+                ? latestUpdates
+                : latestUpdates.filter(u => u.category === updatesFilter);
+              const counts = {
+                all: latestUpdates.length,
+                note: latestUpdates.filter(u => u.category === "note").length,
+                status: latestUpdates.filter(u => u.category === "status").length,
+                commit: latestUpdates.filter(u => u.category === "commit").length,
+                gate: latestUpdates.filter(u => u.category === "gate").length,
+              };
+              const lastRel = formatRelativeTime(selected.updatedAt);
+              return (
+                <div className="updates-pane">
+                  <div className="updates-summary-card">
+                    <div style={{display:"flex", justifyContent:"space-between", alignItems:"center", gap:8, flexWrap:"wrap"}}>
+                      <div style={{display:"flex", alignItems:"center", gap:6, fontSize:12, fontWeight:600}}>
+                        <span className="status-dot" style={{background: smap[selected.status]?.color || "#999", marginRight:0}} />
+                        <span>{smap[selected.status]?.label || selected.status}</span>
+                        <span className={`badge ${selected.priority.toLowerCase()}`}>{selected.priority}</span>
+                      </div>
+                      <span className="mono muted" style={{fontSize:10}} title={selected.updatedAt}>
+                        {lastRel ? `Updated ${lastRel}` : fmtDate(selected.updatedAt)}
+                      </span>
+                    </div>
+                    <div style={{display:"flex", justifyContent:"space-between", alignItems:"center", gap:8}}>
+                      <span className="muted" style={{fontSize:11}}>
+                        {latestUpdates.length} update{latestUpdates.length === 1 ? "" : "s"} · {linkedCommitCount} linked commit{linkedCommitCount === 1 ? "" : "s"}
+                      </span>
+                      <button
+                        type="button"
+                        className="primary"
+                        style={{fontSize:11, padding:"4px 9px"}}
+                        onClick={() => copyTaskRef(selected, "continuation")}
+                      >
+                        {copiedId === selected.id + ":continuation" ? "✓ Copied continuation" : "Copy continuation prompt"}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="field">
+                    <label>Post latest update</label>
+                    <div style={{display:"flex", gap:6}}>
+                      <input
+                        value={noteDraft}
+                        onChange={e => setNoteDraft(e.target.value)}
+                        onKeyDown={e => { if (e.key === "Enter") appendTaskNote(selected.id, noteDraft); }}
+                        placeholder="Progress update, decision, blocker, or resume point..."
+                      />
+                      <button type="button" onClick={() => appendTaskNote(selected.id, noteDraft)}>Post</button>
+                    </div>
+                  </div>
+
+                  <div className="update-filters">
+                    {([
+                      ["all", "All", counts.all],
+                      ["note", "Notes", counts.note],
+                      ["status", "Status", counts.status],
+                      ["commit", "Commits", counts.commit],
+                      ["gate", "Gates", counts.gate],
+                    ] as const).map(([key, label, count]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        className={`preset-pill ${updatesFilter === key ? "active" : ""}`}
+                        style={{fontSize:10, padding:"3px 8px"}}
+                        onClick={() => setUpdatesFilter(key)}
+                      >
+                        {label} <span className="mono" style={{opacity:0.8}}>{count}</span>
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="updates-feed">
+                    {filteredUpdates.length === 0 ? (
+                      <div className="muted" style={{fontSize:12, padding:"14px 10px", border:"1px dashed var(--border)", borderRadius:6, textAlign:"center"}}>
+                        No updates in this filter yet. Post a progress note above or update the ticket status.
+                      </div>
+                    ) : (
+                      filteredUpdates.map(item => {
+                        const rel = formatRelativeTime(item.timestamp);
+                        return (
+                          <div key={item.id} className={`update-card cat-${item.category}`}>
+                            <div className="update-card-head">
+                              <div style={{display:"flex", alignItems:"center", gap:6, minWidth:0, flex:1}}>
+                                {item.badge && (
+                                  <span className={`update-badge tone-${item.badgeTone || "neutral"}`}>{item.badge}</span>
+                                )}
+                                <span className="update-title">{item.title}</span>
+                              </div>
+                              <span className="mono muted update-time" title={fmtDate(item.timestamp)}>
+                                {rel || fmtDate(item.timestamp)}
+                              </span>
+                            </div>
+                            {item.body && <div className="update-body">{item.body}</div>}
+                            {item.meta && <div className="mono muted update-meta">{item.meta}</div>}
+                            <div className="update-footer muted">
+                              <span className="mono">{item.actor}/{item.harness}</span>
+                              <span>·</span>
+                              <span className="mono">{fmtDate(item.timestamp)}</span>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+
+            {detailTab === "git" && (
+              <>
+                <div>
+                  <div className="section-title" style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+                    <span>Branch &amp; commit history</span>
+                    <button className="ghost" style={{padding:"2px 6px",fontSize:11}} onClick={()=>setShowHistoryDetail(v=>!v)}>{showHistoryDetail?"Compact":"Full detail"}</button>
+                  </div>
+                  <div className="muted" style={{fontSize:11, marginBottom:6}}>Task branch: <span className="mono">{selected.branch || "(none)"}</span> · Repo: <span className="mono">{selected.repoPath || "(no repo path)"}</span></div>
+                  {gitHistory.length === 0 ? <div className="muted" style={{fontSize:11, marginBottom:8}}>No git history found. Set a valid repo path and branch; Jefecito reads local git log.</div> : (
+                    <div style={{display:"grid", gap:6, marginBottom:8}}>
+                      <div style={{display:"flex", gap:6, flexWrap:"wrap"}}>{Array.from(new Set(gitHistory.map(c => c.branch))).map(b => <span key={b} className="pill mono">{b}</span>)}</div>
+                      <div style={{display:"grid", gap:4, maxHeight: showHistoryDetail ? 420 : 220, overflow:"auto", paddingRight:2}}>
+                        {(showHistoryDetail ? gitHistory : gitHistory.slice(0,12)).map(c => {
+                          const isLinked = isCommitLinkedToTask(c, selected);
+                          return (
+                            <div
+                              key={c.hash+c.branch}
+                              style={{
+                                display:"grid",
+                                gridTemplateColumns:"auto 1fr",
+                                gap:8,
+                                alignItems:"start",
+                                padding:"6px 8px",
+                                borderBottom:"1px solid var(--border)",
+                                borderRadius: 4,
+                                background: isLinked ? "#FAF5EE" : "transparent",
+                                borderLeft: isLinked ? "3px solid var(--accent)" : "none",
+                              }}
+                            >
+                              <div style={{display:"flex", flexDirection:"column", alignItems:"center", gap:2, minWidth:54}}>
+                                <span className="mono" style={{fontSize:10, color:"var(--accent)", fontWeight: isLinked ? 700 : 500}}>{c.shortHash || c.short_hash}</span>
+                                <span style={{width:1, flex:1, background:"var(--border)", minHeight:10}} />
+                              </div>
+                              <div style={{minWidth:0}}>
+                                <div style={{fontSize:12, fontWeight:500, lineHeight:1.3}}>
+                                  {isLinked && <span className="badge p1" style={{marginRight:6, fontWeight:600, fontSize:9}}>LINKED</span>}
+                                  {c.subject}
+                                </div>
+                                <div className="muted" style={{fontSize:10, marginTop:2}}><span className="mono">{c.branch}</span>{c.refs ? ` · ${c.refs}` : ""} · {c.author} · {fmtDate(c.date)}</div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                      {!showHistoryDetail && gitHistory.length > 12 && <div className="muted" style={{fontSize:11}}>{gitHistory.length - 12} more commits - open Full detail.</div>}
+                    </div>
+                  )}
+                </div>
+                <div>
+                  <div className="section-title">Event log</div>
+                  <div className="events">
+                    {events.length === 0 ? <div className="muted" style={{fontSize:11}}>No events yet.</div> : events.map(ev => (
+                      <div className="event" key={ev.id}>
+                        <div><span className="mono">{ev.eventType}</span> {ev.fromStatus || ev.toStatus ? <span className="muted">({smap[ev.fromStatus||""]?.label || ev.fromStatus || "-"} → {smap[ev.toStatus||""]?.label || ev.toStatus || "-"})</span> : null}</div>
+                        <div className="muted">{ev.actor}/{ev.harness} · {fmtDate(ev.createdAt)} {ev.note ? `· ${ev.note}` : ""}</div>
                       </div>
                     ))}
                   </div>
-                  {!showHistoryDetail && gitHistory.length > 12 && <div className="muted" style={{fontSize:11}}>{gitHistory.length - 12} more commits - open Full detail.</div>}
                 </div>
-              )}
-            </div>
-            <div>
-              <div className="section-title">Event log</div>
-              <div className="events">
-                {events.length === 0 ? <div className="muted" style={{fontSize:11}}>No events yet.</div> : events.map(ev => (
-                  <div className="event" key={ev.id}>
-                    <div><span className="mono">{ev.eventType}</span> {ev.fromStatus || ev.toStatus ? <span className="muted">({smap[ev.fromStatus||""]?.label || ev.fromStatus || "-"} → {smap[ev.toStatus||""]?.label || ev.toStatus || "-"})</span> : null}</div>
-                    <div className="muted">{ev.actor}/{ev.harness} · {fmtDate(ev.createdAt)} {ev.note ? `· ${ev.note}` : ""}</div>
-                  </div>
-                ))}
-              </div>
-            </div>
+              </>
+            )}
           </aside>
         )}
       </div>
@@ -478,33 +1406,180 @@ export default function App() {
         </div>
       )}
 
-      {showNewTask && (
+      {showNewTask && (() => {
+        const targetProj = activeProject || projects[0];
+        const effectiveNewStatus = statuses.some(s => s.key === newStatus) ? newStatus : (statuses[0]?.key || "");
+        const quickPaths = Array.from(new Set([
+          ...(targetProj?.primaryPath ? [targetProj.primaryPath] : []),
+          ...(targetProj?.paths || []),
+          ...repos,
+        ])).filter(Boolean);
+        return (
         <div className="palette-overlay" onClick={() => setShowNewTask(false)}>
           <div className="palette" style={{width:"min(760px,calc(100vw - 24px))"}} onClick={e=>e.stopPropagation()}>
-            <div style={{padding:14, borderBottom:"1px solid var(--border)", fontWeight:600}}>New task</div>
-            <div style={{padding:14, display:"grid", gap:10}}>
+            <div style={{padding:"12px 16px", borderBottom:"1px solid var(--border)", fontWeight:600, display:"flex", justifyContent:"space-between", alignItems:"center"}}>
+              <span>New task</span>
+              <span className="pill">{activeProject?.name || "Project"}</span>
+            </div>
+            <div style={{padding:16, display:"grid", gap:10}}>
               <div className="field"><label>Title</label><input id="quick-title" autoFocus value={newTitle} onChange={e=>setNewTitle(e.target.value)} onKeyDown={e=>e.key==="Enter"&&createTask()} placeholder="Task title..." /></div>
+              <div className="field">
+                <label>Description <span style={{color:"var(--muted)", fontWeight:400}}>(optional · Ctrl+Enter to create)</span></label>
+                <textarea
+                  rows={4}
+                  value={newDescription}
+                  onChange={e=>setNewDescription(e.target.value)}
+                  onKeyDown={e=>{ if (e.key==="Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); createTask(); } }}
+                  placeholder="Context, goal, constraints... (Markdown ok)"
+                />
+              </div>
+              {showNewAcceptance ? (
+                <div className="field">
+                  <label>Acceptance criteria <span style={{color:"var(--muted)", fontWeight:400}}>(how an agent or reviewer knows it's done)</span></label>
+                  <textarea
+                    rows={3}
+                    value={newAcceptance}
+                    onChange={e=>setNewAcceptance(e.target.value)}
+                    onKeyDown={e=>{ if (e.key==="Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); createTask(); } }}
+                    placeholder={"- [ ] Behaviour X works\n- [ ] Test covers Y"}
+                  />
+                </div>
+              ) : (
+                <div>
+                  <button type="button" className="ghost" style={{fontSize:12}} onClick={() => setShowNewAcceptance(true)}>+ Acceptance criteria</button>
+                </div>
+              )}
               <div className="grid2">
                 <div className="field"><label>Priority</label><select value={newPriority} onChange={e=>setNewPriority(e.target.value)}>{PRIORITIES.map(p=><option key={p}>{p}</option>)}</select></div>
-                <div className="field"><label>Status</label><select value={newStatus} onChange={e=>setNewStatus(e.target.value)}>{statuses.map(s=><option key={s.key} value={s.key}>{s.label}</option>)}</select></div>
+                <div className="field"><label>Status</label><select value={effectiveNewStatus} onChange={e=>setNewStatus(e.target.value)}>{statuses.map(s=><option key={s.key} value={s.key}>{s.label}</option>)}</select></div>
               </div>
-              <div className="field"><label>Repo/folder (defaults to project primary)</label><input value={newRepo} onChange={e=>setNewRepo(e.target.value)} placeholder={projects.find(p=>p.id===activeProjectId)?.primaryPath || "Repo/folder path"} /></div>
-              <div style={{display:"flex", gap:8, justifyContent:"flex-end"}}>
+              <div className="field">
+                <label>Repo / folder (defaults to project primary)</label>
+                <div style={{display:"flex", gap:8, alignItems:"center"}}>
+                  <input
+                    className="mono"
+                    style={{flex:1}}
+                    value={newRepo}
+                    onChange={e=>setNewRepo(e.target.value)}
+                    placeholder={targetProj?.primaryPath || "Repo/folder path"}
+                  />
+                  <button
+                    type="button"
+                    className="ghost"
+                    style={{flexShrink:0}}
+                    onClick={async () => {
+                      try {
+                        const { open } = await import("@tauri-apps/plugin-dialog");
+                        const picked = await open({
+                          directory: true,
+                          multiple: false,
+                          title: "Select task repo/folder",
+                          defaultPath: newRepo.trim() || targetProj?.primaryPath || undefined,
+                        });
+                        const np = Array.isArray(picked) ? picked[0] : picked;
+                        if (np) setNewRepo(String(np));
+                      } catch (e) {
+                        console.error(e);
+                        setErr(String(e));
+                      }
+                    }}
+                  >
+                    Browse...
+                  </button>
+                  {newRepo && (
+                    <button type="button" className="ghost" style={{flexShrink:0}} title="Reset to project default" onClick={() => setNewRepo("")}>
+                      Clear
+                    </button>
+                  )}
+                </div>
+                {quickPaths.length > 0 && (
+                  <div style={{display:"flex", gap:6, flexWrap:"wrap", marginTop:6}}>
+                    {quickPaths.slice(0, 8).map(p => (
+                      <button
+                        key={p}
+                        type="button"
+                        className="ghost mono"
+                        title={p}
+                        style={{
+                          fontSize:11,
+                          padding:"2px 7px",
+                          borderColor: newRepo === p ? "var(--accent)" : undefined,
+                          background: newRepo === p ? "var(--accent-soft)" : undefined,
+                          color: newRepo === p ? "var(--accent)" : "var(--muted)",
+                        }}
+                        onClick={() => setNewRepo(p)}
+                      >
+                        {relRepo(p)}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <div style={{display:"flex", gap:8, justifyContent:"flex-end", alignItems:"center", marginTop:4}}>
+                {hasDraftText({ title: newTitle, description: newDescription, acceptance: newAcceptance }) && (
+                  <>
+                    <span style={{fontSize:11, color:"var(--muted)"}} title="Unsent text is kept if you close this window">Draft saved</span>
+                    <button type="button" className="ghost" style={{fontSize:12}} onClick={discardNewTaskDraft}>Discard</button>
+                  </>
+                )}
+                <label style={{display:"flex", gap:6, alignItems:"center", fontSize:12, color:"var(--muted)", marginLeft:"auto", cursor:"pointer"}} title="Keep this window open after creating, to add several tasks in a row">
+                  <input type="checkbox" checked={createMore} onChange={e=>setCreateMore(e.target.checked)} />
+                  Create more
+                </label>
                 <button className="ghost" onClick={()=>setShowNewTask(false)}>Cancel</button>
                 <button className="primary" onClick={createTask}>Create task</button>
               </div>
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {showProjectForm && (
         <div className="palette-overlay" onClick={() => setShowProjectForm(false)}>
           <div className="palette" style={{width:"min(760px,calc(100vw - 24px))"}} onClick={e=>e.stopPropagation()}>
             <div style={{padding:14, borderBottom:"1px solid var(--border)", fontWeight:600}}>New project</div>
             <div style={{padding:14, display:"grid", gap:10}}>
-              <div className="field"><label>Name</label><input autoFocus value={projectName} onChange={e=>setProjectName(e.target.value)} placeholder="Project name..." /></div>
-              <div className="field"><label>Folder paths (comma/newline, first becomes primary)</label><textarea rows={3} value={projectPaths} onChange={e=>setProjectPaths(e.target.value)} placeholder="C:\path\to\repo" /></div>
+              <div style={{display:"grid", gridTemplateColumns:"1fr 220px", gap:10}}>
+                <div className="field"><label>Name</label><input autoFocus value={projectName} onChange={e=>setProjectName(e.target.value)} placeholder="Project name..." /></div>
+                <div className="field">
+                  <div style={{display:"flex", justifyContent:"space-between", alignItems:"center"}}>
+                    <label>Ticket Prefix</label>
+                    <span className="mono muted" style={{fontSize:10}}>{sanitizePrefix(projectPrefix) || suggestPrefixFromName(projectName)}-A1B2</span>
+                  </div>
+                  <input
+                    className="mono"
+                    value={projectPrefix}
+                    onChange={e=>setProjectPrefix(sanitizePrefix(e.target.value))}
+                    placeholder={suggestPrefixFromName(projectName)}
+                    maxLength={8}
+                  />
+                </div>
+              </div>
+              <div className="field">
+                <div style={{display:"flex", justifyContent:"space-between", alignItems:"center"}}>
+                  <label>Folder paths (comma/newline, first becomes primary)</label>
+                  <button
+                    type="button"
+                    className="ghost"
+                    style={{fontSize:11, padding:"2px 8px"}}
+                    onClick={async () => {
+                      try {
+                        const { open } = await import("@tauri-apps/plugin-dialog");
+                        const picked = await open({ directory: true, multiple: false, title: "Select project folder" });
+                        const np = Array.isArray(picked) ? picked[0] : picked;
+                        if (np) {
+                          const v = String(np);
+                          setProjectPaths(prev => prev.trim() ? `${prev.trim()}\n${v}` : v);
+                        }
+                      } catch (e) { console.error(e); setErr(String(e)); }
+                    }}
+                  >
+                    + Browse folder...
+                  </button>
+                </div>
+                <textarea rows={3} className="mono" value={projectPaths} onChange={e=>setProjectPaths(e.target.value)} placeholder="C:\path\to\repo" />
+              </div>
               <div style={{display:"flex", gap:8, justifyContent:"flex-end"}}>
                 <button className="ghost" onClick={()=>setShowProjectForm(false)}>Cancel</button>
                 <button className="primary" onClick={createProject}>Create project</button>
@@ -529,35 +1604,265 @@ export default function App() {
         </div>
       )}
 
-      {showWorkflow && (
+      {showWorkflow && (() => {
+        const otherProjects = projects.filter(p => p.id !== activeProject?.id);
+        const selectedCopySourceId = otherProjects.some(p => p.id === copyColumnsFromId)
+          ? copyColumnsFromId
+          : (otherProjects[0]?.id || "");
+        const handleSaveWorkflow = async (forceMigrationReview = false) => {
+          if (!activeProject) return;
+          const clean = normalizeWorkflowStatuses(workflowDraft);
+          if (clean.length === 0) {
+            setErr("Add at least one valid column before saving.");
+            return;
+          }
+          try {
+            const allProjectTasks = await api.listTasks(undefined, undefined, undefined, activeProject.id);
+            const includeOccupied = forceMigrationReview || Boolean(workflowCopiedFromName);
+            const affected = computeColumnMigrations(allProjectTasks, statuses, clean, includeOccupied);
+            if (affected.length > 0) {
+              const initialMap: Record<string, string> = {};
+              for (const item of affected) {
+                initialMap[item.fromKey] = item.suggestedToKey || clean[0].key;
+              }
+              setPendingMigration({
+                projectId: activeProject.id,
+                projectName: activeProject.name,
+                copiedFromName: workflowCopiedFromName || undefined,
+                nextStatuses: clean,
+                items: affected,
+                mapping: initialMap,
+              });
+              return;
+            }
+            await api.setProjectStatuses(activeProject.id, clean);
+            setShowWorkflow(false);
+            showToast("Board columns updated");
+            await refresh(selectedId);
+          } catch (e: any) {
+            setErr(String(e?.message || e));
+          }
+        };
+        return (
         <div className="palette-overlay" onClick={() => setShowWorkflow(false)}>
-          <div className="palette" style={{width:"min(900px,calc(100vw - 24px))"}} onClick={e=>e.stopPropagation()}>
-            <div style={{padding:14, borderBottom:"1px solid var(--border)", fontWeight:600}}>Project workflow / statuses</div>
-            <div style={{padding:14, display:"grid", gap:10}}>
-              <div className="muted" style={{fontSize:12}}>Configure columns/statuses for <strong>{activeProject?.name||"project"}</strong>. These control board columns, filters, and status transitions.</div>
-              <div style={{display:"grid", gap:8, maxHeight:380, overflow:"auto"}}>
+          <div className="modal" style={{width:"min(960px, calc(100vw - 24px))"}} onClick={e=>e.stopPropagation()}>
+            <div style={{padding:"12px 16px", borderBottom:"1px solid var(--border)", display:"flex", justifyContent:"space-between", alignItems:"center", flexShrink:0}}>
+              <div>
+                <strong style={{fontSize:14}}>Board &amp; Workflow Settings</strong>
+                <span className="pill" style={{marginLeft:8}}>{activeProject?.name || "Project"}</span>
+              </div>
+              <div style={{display:"flex", gap:6, alignItems:"center"}}>
+                <button className="ghost" style={{fontSize:11, padding:"3px 8px"}} onClick={()=>{ setRenameValue(activeProject?.name||""); setShowRenameProject(true); }}>Rename board</button>
+                <button className="ghost" style={{fontSize:11, padding:"3px 8px"}} onClick={()=>setShowProjectPaths(true)}>Paths</button>
+                <button className="ghost" style={{fontSize:11, padding:"3px 8px"}} onClick={()=>api.openLogsFolder()} title="Open diagnostics & error logs folder (jefecito.log)">Logs</button>
+                <button className="ghost" style={{fontSize:14, padding:"0 6px", lineHeight:1}} onClick={()=>setShowWorkflow(false)}>×</button>
+              </div>
+            </div>
+            <div style={{padding:"12px 16px", display:"flex", flexDirection:"column", flex:1, minHeight:0, overflow:"hidden"}}>
+              <div style={{fontSize:12, color:"var(--muted)", marginBottom:10, flexShrink:0}}>
+                Configure columns, WIP limits, descriptions, and workflow rules. Reorder columns with the <strong>▲ / ▼</strong> buttons or drag column headers directly on the board. Done &amp; cancelled columns appear in Archive.
+              </div>
+              {otherProjects.length > 0 && (
+                <div className="workflow-copy-bar" style={{flexShrink:0}}>
+                  <div style={{display:"flex", alignItems:"center", gap:8, flexWrap:"wrap", flex:1}}>
+                    <span style={{fontSize:11, fontWeight:600, color:"var(--text)", whiteSpace:"nowrap"}}>Copy columns from project:</span>
+                    <select
+                      value={selectedCopySourceId}
+                      onChange={e => { setCopyColumnsFromId(e.target.value); setCopyColumnsNotice(""); setWorkflowCopiedFromName(""); }}
+                      style={{width:"auto", minWidth:210, fontSize:12, padding:"4px 8px"}}
+                    >
+                      {otherProjects.map(p => (
+                        <option key={p.id} value={p.id}>
+                          {p.name} ({(p.statuses || []).length} columns)
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      className="ghost"
+                      style={{fontSize:11, padding:"4px 10px"}}
+                      onClick={() => {
+                        const src = otherProjects.find(p => p.id === selectedCopySourceId);
+                        if (!src || !src.statuses?.length) return;
+                        const cloned = [...src.statuses]
+                          .sort((a, b) => a.position - b.position)
+                          .map((s, idx) => ({ ...s, description: s.description || "", position: idx }));
+                        setWorkflowDraft(cloned);
+                        setWorkflowCopiedFromName(src.name);
+                        setCopyColumnsNotice(`Loaded ${cloned.length} columns from "${src.name}".`);
+                      }}
+                    >
+                      Copy columns
+                    </button>
+                  </div>
+                  {copyColumnsNotice && (
+                    <div className="workflow-copy-notice" style={{display:"flex", alignItems:"center", justifyContent:"space-between", gap:8, flexWrap:"wrap"}}>
+                      <span>{copyColumnsNotice} Review columns below or continue to map existing tickets.</span>
+                      <button
+                        type="button"
+                        className="primary"
+                        style={{fontSize:11, padding:"4px 10px", flexShrink:0}}
+                        onClick={() => handleSaveWorkflow(true)}
+                      >
+                        Next: Move Tickets →
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+              <div style={{display:"grid", gridTemplateColumns:"56px 110px 140px 1fr 90px 60px 54px 54px 32px", gap:8, marginBottom:8, fontSize:11, color:"var(--muted)", fontWeight:600, flexShrink:0, paddingRight:6}}>
+                <div>Order</div><div>Key</div><div>Label</div><div>Description</div><div>Color</div><div>WIP</div><div>Done</div><div>Cancel</div><div></div>
+              </div>
+              <div style={{flex:1, minHeight:120, overflowY:"auto", display:"flex", flexDirection:"column", gap:6, paddingRight:4}}>
                 {workflowDraft.map((st,i)=>(
-                  <div key={i} style={{display:"grid", gridTemplateColumns:"120px 1fr 110px 90px 90px auto", gap:6, alignItems:"center"}}>
-                    <input value={st.key} onChange={e=>{ const v=[...workflowDraft]; v[i]={...v[i], key:e.target.value.replace(/[^a-z0-9_]/g,"_").toLowerCase()}; setWorkflowDraft(v); }} placeholder="key" />
-                    <input value={st.label} onChange={e=>{ const v=[...workflowDraft]; v[i]={...v[i], label:e.target.value}; setWorkflowDraft(v); }} placeholder="Label" />
-                    <input value={st.color} onChange={e=>{ const v=[...workflowDraft]; v[i]={...v[i], color:e.target.value}; setWorkflowDraft(v); }} placeholder="#color" />
-                    <label style={{fontSize:12}}><input type="checkbox" checked={st.isDone} onChange={e=>{ const v=[...workflowDraft]; v[i]={...v[i], isDone:e.target.checked, isCancelled:e.target.checked?false:v[i].isCancelled}; setWorkflowDraft(v); }} /> done</label>
-                    <label style={{fontSize:12}}><input type="checkbox" checked={st.isCancelled} onChange={e=>{ const v=[...workflowDraft]; v[i]={...v[i], isCancelled:e.target.checked, isDone:e.target.checked?false:v[i].isDone}; setWorkflowDraft(v); }} /> cancelled</label>
-                    <button className="ghost" style={{color:"var(--red)"}} onClick={()=>setWorkflowDraft(workflowDraft.filter((_,j)=>j!==i))}>Remove</button>
+                  <div key={i} style={{display:"grid", gridTemplateColumns:"56px 110px 140px 1fr 90px 60px 54px 54px 32px", gap:8, alignItems:"center"}}>
+                    <div style={{display:"flex", gap:2}}>
+                      <button className="ghost" disabled={i===0} style={{padding:"2px 5px", fontSize:10, lineHeight:1, opacity:i===0?0.3:1}} onClick={()=>{ if(i===0) return; const v=[...workflowDraft]; const [item]=v.splice(i,1); v.splice(i-1,0,item); setWorkflowDraft(v); }} title="Move left/up">▲</button>
+                      <button className="ghost" disabled={i===workflowDraft.length-1} style={{padding:"2px 5px", fontSize:10, lineHeight:1, opacity:i===workflowDraft.length-1?0.3:1}} onClick={()=>{ if(i===workflowDraft.length-1) return; const v=[...workflowDraft]; const [item]=v.splice(i,1); v.splice(i+1,0,item); setWorkflowDraft(v); }} title="Move right/down">▼</button>
+                    </div>
+                    <input value={st.key} onChange={e=>{ const v=[...workflowDraft]; v[i]={...v[i], key:e.target.value.toLowerCase().replace(/[^a-z0-9_]/g,"_")}; setWorkflowDraft(v); }} placeholder="key" style={{fontFamily:"var(--mono)", fontSize:11}} />
+                    <input value={st.label} onChange={e=>{ const v=[...workflowDraft]; v[i]={...v[i], label:e.target.value}; setWorkflowDraft(v); }} placeholder="Label" style={{fontSize:12}} />
+                    <input value={st.description||""} onChange={e=>{ const v=[...workflowDraft]; v[i]={...v[i], description:e.target.value}; setWorkflowDraft(v); }} placeholder="Description for agents/UI" style={{fontSize:11}} />
+                    <div style={{display:"flex", alignItems:"center", gap:4}}>
+                      <span className="status-dot" style={{background:st.color||"#7A7F87", flexShrink:0}} />
+                      <input value={st.color} onChange={e=>{ const v=[...workflowDraft]; v[i]={...v[i], color:e.target.value}; setWorkflowDraft(v); }} placeholder="#hex" style={{fontSize:11, padding:"4px 6px"}} />
+                    </div>
+                    <input type="number" min={0} value={st.wipLimit||0} onChange={e=>{ const v=[...workflowDraft]; v[i]={...v[i], wipLimit:Math.max(0,parseInt(e.target.value||"0",10)||0)}; setWorkflowDraft(v); }} title="WIP limit (0=none)" style={{fontSize:11, padding:"4px 6px"}} />
+                    <label style={{fontSize:11, display:"flex", alignItems:"center", gap:3}}><input type="checkbox" checked={st.isDone} onChange={e=>{ const v=[...workflowDraft]; v[i]={...v[i], isDone:e.target.checked, isCancelled:e.target.checked?false:v[i].isCancelled}; setWorkflowDraft(v); }} /> done</label>
+                    <label style={{fontSize:11, display:"flex", alignItems:"center", gap:3}}><input type="checkbox" checked={st.isCancelled} onChange={e=>{ const v=[...workflowDraft]; v[i]={...v[i], isCancelled:e.target.checked, isDone:e.target.checked?false:v[i].isDone}; setWorkflowDraft(v); }} /> cancel</label>
+                    <button className="ghost" title="Remove column" style={{color:"var(--red)", fontWeight:700, padding:"2px 6px", fontSize:13}} onClick={()=>{ if(!confirm(`Remove column "${st.label}" from workflow draft? Save settings to apply.`)) return; setWorkflowDraft(workflowDraft.filter((_,j)=>j!==i)); }}>×</button>
                   </div>
                 ))}
               </div>
-              <div style={{display:"flex", gap:8, justifyContent:"space-between"}}>
-                <button className="ghost" onClick={()=>setWorkflowDraft([...workflowDraft,{key:`status_${workflowDraft.length+1}`,label:"New Status",color:"#7A7F87",position:workflowDraft.length,isDone:false,isCancelled:false}])}>+ Add status</button>
-                <div style={{display:"flex", gap:8}}>
-                  <button className="ghost" onClick={()=>setShowWorkflow(false)}>Cancel</button>
-                  <button className="primary" onClick={async ()=>{ if(!activeProject) return; const cleaned=workflowDraft.filter(s=>s.key.trim()).map((s,i)=>({...s,position:i,key:s.key.trim(),label:s.label.trim()||s.key.trim(),color:s.color.trim()||"#7A7F87"})); await api.setProjectStatuses(activeProject.id, cleaned); setShowWorkflow(false); await refresh(); }}>Save workflow</button>
-                </div>
+            </div>
+            <div style={{display:"flex", justifyContent:"space-between", alignItems:"center", padding:"12px 16px", borderTop:"1px solid var(--border)", flexShrink:0, background:"var(--panel)"}}>
+              <button className="ghost" onClick={()=>{ const n=workflowDraft.length+1; setWorkflowDraft([...workflowDraft,{key:`status_${n}`,label:`Status ${n}`,color:"#7A7F87",description:"",position:workflowDraft.length,isDone:false,isCancelled:false,wipLimit:0}]); }}>+ Add column</button>
+              <div style={{display:"flex", gap:8}}>
+                <button className="ghost" onClick={()=>setShowWorkflow(false)}>Cancel</button>
+                <button className="primary" onClick={() => handleSaveWorkflow(false)}>
+                  {workflowCopiedFromName ? "Next: Move Tickets →" : "Save settings"}
+                </button>
               </div>
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
+
+      {pendingMigration && (() => {
+        const totalTicketsInView = pendingMigration.items.reduce((sum, item) => sum + item.ticketCount, 0);
+        const movingTicketsCount = pendingMigration.items.reduce((sum, item) => {
+          const target = pendingMigration.mapping[item.fromKey] || pendingMigration.nextStatuses[0]?.key || "";
+          return sum + (target !== item.fromKey ? item.ticketCount : 0);
+        }, 0);
+        return (
+        <div className="palette-overlay" style={{zIndex:70}} onClick={() => setPendingMigration(null)}>
+          <div className="modal" style={{width:"min(740px, calc(100vw - 24px))"}} onClick={e => e.stopPropagation()}>
+            <div style={{padding:"12px 16px", borderBottom:"1px solid var(--border)", display:"flex", justifyContent:"space-between", alignItems:"center", flexShrink:0}}>
+              <div style={{display:"flex", alignItems:"center", gap:8, flexWrap:"wrap"}}>
+                <strong style={{fontSize:14}}>Move Tickets to New Columns</strong>
+                <span className="pill">{pendingMigration.projectName}</span>
+                <span className="pill" style={{color:"#9A3412", borderColor:"#F0C9B5", background:"#FFF4ED", fontWeight:600}}>
+                  {totalTicketsInView} ticket{totalTicketsInView === 1 ? "" : "s"} in {pendingMigration.items.length} column{pendingMigration.items.length === 1 ? "" : "s"}
+                </span>
+              </div>
+              <button className="ghost" style={{fontSize:14, padding:"0 6px", lineHeight:1}} onClick={() => setPendingMigration(null)}>×</button>
+            </div>
+            <div style={{padding:"12px 16px", display:"flex", flexDirection:"column", gap:10, flex:1, minHeight:0, overflow:"hidden"}}>
+              <div style={{fontSize:12, color:"var(--muted)", lineHeight:1.45, flexShrink:0}}>
+                {pendingMigration.copiedFromName
+                  ? `You copied columns from "${pendingMigration.copiedFromName}". Review every column that currently has tickets and choose where each group should live in the new board.`
+                  : "The columns below currently contain tickets and are being removed or re-keyed in your new configuration. Choose which new column each group of tickets should move to before applying."}
+              </div>
+              <div className="migration-header" style={{flexShrink:0}}>
+                <div>Current Column (with tickets)</div>
+                <div />
+                <div>Move Tickets To</div>
+              </div>
+              <div className="migration-list" style={{flex:1, minHeight:0}}>
+                {pendingMigration.items.map(item => (
+                  <div key={item.fromKey} className="migration-row">
+                    <div className="migration-source">
+                      <div style={{display:"flex", alignItems:"center", gap:6, flexWrap:"wrap"}}>
+                        <span className="status-dot" style={{background: item.fromColor, marginRight:0}} />
+                        <strong style={{fontSize:12}}>{item.fromLabel}</strong>
+                        <span className="mono muted" style={{fontSize:10}}>({item.fromKey})</span>
+                        <span className="pill" style={{fontSize:10, fontWeight:600}}>
+                          {item.ticketCount} ticket{item.ticketCount === 1 ? "" : "s"}
+                        </span>
+                        {item.isRemoved ? (
+                          <span className="update-badge tone-warn">REMOVED</span>
+                        ) : (
+                          <span className="update-badge tone-success">KEPT</span>
+                        )}
+                      </div>
+                      <div className="mono muted" style={{fontSize:10, marginTop:3}}>
+                        {item.sampleTicketIds.join(", ")}
+                        {item.ticketCount > item.sampleTicketIds.length ? ` +${item.ticketCount - item.sampleTicketIds.length} more` : ""}
+                      </div>
+                    </div>
+                    <div className="migration-arrow">→</div>
+                    <div>
+                      <select
+                        value={pendingMigration.mapping[item.fromKey] || pendingMigration.nextStatuses[0]?.key || ""}
+                        onChange={e => {
+                          const nextVal = e.target.value;
+                          setPendingMigration(prev => prev ? ({
+                            ...prev,
+                            mapping: { ...prev.mapping, [item.fromKey]: nextVal },
+                          }) : null);
+                        }}
+                        style={{fontSize:12}}
+                      >
+                        {pendingMigration.nextStatuses.map(ns => (
+                          <option key={ns.key} value={ns.key}>
+                            {ns.label} ({ns.key})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div style={{display:"flex", justifyContent:"space-between", alignItems:"center", padding:"12px 16px", borderTop:"1px solid var(--border)", flexShrink:0, background:"var(--panel)"}}>
+              <button type="button" className="ghost" onClick={() => setPendingMigration(null)}>← Back to settings</button>
+              <div style={{display:"flex", gap:8}}>
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={async () => {
+                    try {
+                      await api.migrateProjectStatuses(
+                        pendingMigration.projectId,
+                        pendingMigration.nextStatuses,
+                        pendingMigration.mapping,
+                      );
+                      setPendingMigration(null);
+                      setWorkflowCopiedFromName("");
+                      setShowWorkflow(false);
+                      showToast(
+                        movingTicketsCount > 0
+                          ? `Saved columns & moved ${movingTicketsCount} ticket${movingTicketsCount === 1 ? "" : "s"}`
+                          : "Saved new board columns",
+                      );
+                      await refresh(selectedId);
+                    } catch (e: any) {
+                      setErr(String(e?.message || e));
+                    }
+                  }}
+                >
+                  {movingTicketsCount > 0
+                    ? `Apply & Move ${movingTicketsCount} Ticket${movingTicketsCount === 1 ? "" : "s"}`
+                    : "Apply New Columns"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+        );
+      })()}
+
 
       {showProjectPaths && (
         <div className="palette-overlay" onClick={() => setShowProjectPaths(false)}>
@@ -567,25 +1872,887 @@ export default function App() {
               {(() => { const p = projects.find(x=>x.id===activeProjectId) || projects[0]; if (!p) return <div className="muted">No project.</div>; return (<>
                 <div className="muted" style={{fontSize:12}}><strong>{p.name}</strong> — primary folder used by “Copy ref” when task repo is empty. Moving/changing here updates Jefecito reference only (does not move files on disk).</div>
                 <div style={{display:"flex", gap:8}}>
-                  <input value={newPathInput} onChange={e=>setNewPathInput(e.target.value)} placeholder="Add folder/repo path..." />
+                  <input value={newPathInput} onChange={e=>setNewPathInput(e.target.value)} placeholder="Add folder/repo path..." style={{flex:1}} />
+                  <button className="ghost" onClick={async ()=>{ try{ const { open } = await import("@tauri-apps/plugin-dialog"); const picked = await open({directory:true,multiple:false,title:"Select project folder"}); if(picked) setNewPathInput(String(picked)); }catch(e){ console.error(e); setErr(String(e)); } }}>Browse...</button>
                   <button className="primary" onClick={async ()=>{ if(!newPathInput.trim()) return; await api.addProjectPath(p.id,newPathInput.trim()); setNewPathInput(""); await refresh(); }}>Add</button>
                 </div>
                 <div style={{display:"grid", gap:8, maxHeight:360, overflow:"auto"}}>
                   {p.paths.length===0 && <div className="muted">No paths. Add a folder reference so copied task refs tell coding agents where to work.</div>}
-                  {p.paths.map(path => (
-                    <div key={path} style={{display:"grid", gridTemplateColumns:"1fr auto auto auto auto", gap:6, alignItems:"center"}}>
-                      <input defaultValue={path} onBlur={async e=>{ const v=e.target.value.trim(); if(v && v!==path){ await api.updateProjectPath(p.id,path,v); await refresh(); } }} />
-                      <span className="pill">{p.primaryPath===path?"primary":"path"}</span>
-                      <button className="ghost" onClick={async ()=>{ await api.setPrimaryProjectPath(p.id,path); await refresh(); }}>Set primary</button>
+                  {p.paths.map(path => {
+                    const isPrimary = p.primaryPath === path;
+                    return (
+                    <div key={path} className={`path-row ${isPrimary ? "is-primary" : ""}`} style={{display:"grid", gridTemplateColumns:"minmax(0,1fr) auto auto auto auto auto", gap:6, alignItems:"center"}}>
+                      <div className="mono path-text" title={path} style={{fontSize:12,padding:"2px 4px",whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{path}</div>
+                      {isPrimary ? <span className="primary-badge">★ PRIMARY</span> : <span className="pill">path</span>}
+                      <button className="ghost" onClick={async ()=>{ try{ const { open } = await import("@tauri-apps/plugin-dialog"); const picked = await open({directory:true,multiple:false,title:"Select replacement folder", defaultPath:path}); const np = Array.isArray(picked)?picked[0]:picked; if(np && String(np)!==path){ await api.updateProjectPath(p.id,path,String(np)); await refresh(); } }catch(e){ console.error(e); setErr(String(e)); } }}>Edit</button>
+                      <button className="ghost" disabled={isPrimary} style={isPrimary ? {opacity:0.45, cursor:"default"} : undefined} onClick={async ()=>{ await api.setPrimaryProjectPath(p.id,path); await refresh(); }}>Set primary</button>
                       <button className="ghost" onClick={async ()=>{ await navigator.clipboard?.writeText(path); }}>Copy</button>
-                      <button className="ghost" style={{color:"var(--red)"}} onClick={async ()=>{ await api.removeProjectPath(p.id,path); await refresh(); }}>Remove</button>
+                      <button className="ghost" style={{color:"var(--red)"}} onClick={async ()=>{ if(!confirm(`Remove path from project?
+${path}`)) return; await api.removeProjectPath(p.id,path); await refresh(); }}>Remove</button>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </>); })()}
               <div style={{display:"flex", justifyContent:"flex-end"}}><button className="ghost" onClick={()=>setShowProjectPaths(false)}>Close</button></div>
             </div>
           </div>
+        </div>
+      )}
+
+      {tabContextMenu && (
+        <div
+          className="context-menu"
+          style={{
+            top: Math.min(tabContextMenu.y, window.innerHeight - 240),
+            left: Math.min(tabContextMenu.x, window.innerWidth - 220),
+          }}
+          onClick={e=>e.stopPropagation()}
+        >
+          <div style={{padding:"6px 10px 4px", fontSize:11, fontWeight:700, color:"var(--muted)", textTransform:"uppercase"}}>
+            {projects.find(p=>p.id===tabContextMenu.projectId)?.name || "Project"}
+          </div>
+          <button className="context-menu-item" onClick={()=>{ const pid=tabContextMenu.projectId; setTabContextMenu(null); openProjectConfig(pid); }}>
+            <span className="icon">⚙</span>
+            <span>Configure project...</span>
+          </button>
+          <button className="context-menu-item" onClick={()=>{ const p=projects.find(x=>x.id===tabContextMenu.projectId); setTabContextMenu(null); setRenameValue(p?.name||""); setShowRenameProject(true); }}>
+            <span className="icon">✏</span>
+            <span>Rename project...</span>
+          </button>
+          <button className="context-menu-item" onClick={()=>{ const pid=tabContextMenu.projectId; setTabContextMenu(null); switchProject(pid); setShowProjectPaths(true); }}>
+            <span className="icon">📁</span>
+            <span>Paths &amp; folders...</span>
+          </button>
+          <button className="context-menu-item" onClick={()=>{ const pid=tabContextMenu.projectId; const target=projects.find(x=>x.id===pid); setTabContextMenu(null); switchProject(pid); openBoardSettings(target); }}>
+            <span className="icon">📋</span>
+            <span>Workflow &amp; columns...</span>
+          </button>
+          <div className="context-menu-divider" />
+          <button className="context-menu-item" onClick={()=>{ const pid=tabContextMenu.projectId; setTabContextMenu(null); switchProject(pid); setShowNewTask(true); }}>
+            <span className="icon">➕</span>
+            <span>New task in project</span>
+          </button>
+          <button className="context-menu-item" onClick={()=>{ const pid=tabContextMenu.projectId; const target=projects.find(x=>x.id===pid); setTabContextMenu(null); switchProject(pid); openBulkAdd(target); }}>
+            <span className="icon">📥</span>
+            <span>Bulk add / import tasks...</span>
+          </button>
+        </div>
+      )}
+
+      {showProjectConfig && (() => {
+        const previewPrefix = sanitizePrefix(configProjectPrefix) || "JEF";
+        const sortedPaths = [...configProjectPaths].sort((a, b) => {
+          if (a === configProjectPrimary) return -1;
+          if (b === configProjectPrimary) return 1;
+          return a.localeCompare(b);
+        });
+        const parsedProtected = configProtectedBranches.split(",").map(s => s.trim()).filter(Boolean);
+        return (
+        <div className="palette-overlay" onClick={() => setShowProjectConfig(false)}>
+          <div className="modal" style={{width:"min(820px, calc(100vw - 24px))"}} onClick={e=>e.stopPropagation()}>
+            <div style={{padding:"14px 18px", borderBottom:"1px solid var(--border)", display:"flex", justifyContent:"space-between", alignItems:"center", flexShrink:0}}>
+              <div style={{display:"flex", alignItems:"center", gap:8}}>
+                <strong style={{fontSize:15}}>Configure Project</strong>
+                <span className="pill">{projects.find(p=>p.id===configProjectId)?.name || "Project"}</span>
+                <span className="pill" style={{color:"var(--accent)", borderColor:"#E59F7B", background:"#FFF6F0", fontWeight:600}}>{previewPrefix}-*</span>
+              </div>
+              <button className="ghost" style={{fontSize:14, padding:"2px 8px", lineHeight:1}} onClick={()=>setShowProjectConfig(false)}>×</button>
+            </div>
+            <div style={{padding:18, display:"grid", gap:14, overflowY:"auto"}}>
+              <div style={{display:"grid", gridTemplateColumns:"1fr 240px", gap:12, alignItems:"start"}}>
+                <div className="field">
+                  <label style={{fontWeight:600}}>Project Name</label>
+                  <input
+                    value={configProjectName}
+                    onChange={e=>setConfigProjectName(e.target.value)}
+                    placeholder="Project name..."
+                    style={{fontSize:13}}
+                  />
+                </div>
+
+                <div className="field">
+                  <div style={{display:"flex", justifyContent:"space-between", alignItems:"center"}}>
+                    <label style={{fontWeight:600}}>Ticket ID Prefix</label>
+                    <span className="mono" style={{fontSize:10, color:"var(--accent)", fontWeight:600}}>{previewPrefix}-A1B2C3D4</span>
+                  </div>
+                  <input
+                    className="mono"
+                    value={configProjectPrefix}
+                    onChange={e=>setConfigProjectPrefix(sanitizePrefix(e.target.value))}
+                    placeholder="JEF"
+                    maxLength={8}
+                    style={{fontSize:13, fontWeight:600, letterSpacing:"0.04em"}}
+                  />
+                  <div className="muted" style={{fontSize:10}}>2–8 alphanumeric chars · applies to new tickets</div>
+                </div>
+              </div>
+
+              <div className="field">
+                <div style={{display:"flex", alignItems:"center", justifyContent:"space-between", gap:8}}>
+                  <label style={{fontWeight:600}}>Associated Folders &amp; Repositories</label>
+                  <span className="muted" style={{fontSize:11}}>★ Primary is the default folder for new tickets &amp; agent prompts</span>
+                </div>
+                <div style={{display:"flex", gap:8, marginBottom:8}}>
+                  <input
+                    value={configNewPath}
+                    onChange={e=>setConfigNewPath(e.target.value)}
+                    onKeyDown={e=>{
+                      if (e.key === "Enter") {
+                        const p = configNewPath.trim();
+                        if(p && !configProjectPaths.includes(p)) {
+                          setConfigProjectPaths([...configProjectPaths, p]);
+                          if(!configProjectPrimary.trim()) setConfigProjectPrimary(p);
+                          setConfigNewPath("");
+                        }
+                      }
+                    }}
+                    placeholder="Add folder/repo path..."
+                    style={{flex:1, fontFamily:"var(--mono)", fontSize:12}}
+                  />
+                  <button
+                    type="button"
+                    className="ghost"
+                    style={{flexShrink:0}}
+                    onClick={async ()=>{
+                      try {
+                        const { open } = await import("@tauri-apps/plugin-dialog");
+                        const picked = await open({ directory: true, multiple: false, title: "Select folder to add", defaultPath: configProjectPrimary || undefined });
+                        const np = Array.isArray(picked) ? picked[0] : picked;
+                        if(np) {
+                          const v = String(np);
+                          if (!configProjectPaths.includes(v)) {
+                            setConfigProjectPaths(prev => [...prev, v]);
+                            if (!configProjectPrimary.trim()) setConfigProjectPrimary(v);
+                          }
+                          setConfigNewPath("");
+                        }
+                      } catch(e) { console.error(e); setErr(String(e)); }
+                    }}
+                  >
+                    + Browse...
+                  </button>
+                  <button
+                    type="button"
+                    className="primary"
+                    style={{flexShrink:0}}
+                    onClick={()=>{
+                      const p = configNewPath.trim();
+                      if(p && !configProjectPaths.includes(p)) {
+                        setConfigProjectPaths([...configProjectPaths, p]);
+                        if(!configProjectPrimary.trim()) setConfigProjectPrimary(p);
+                        setConfigNewPath("");
+                      }
+                    }}
+                  >
+                    Add
+                  </button>
+                </div>
+
+                <div style={{maxHeight:185, overflow:"auto", display:"flex", flexDirection:"column", gap:6}}>
+                  {sortedPaths.length === 0 && (
+                    <div className="muted" style={{fontSize:12, padding:8, border:"1px dashed var(--border)", borderRadius:6}}>
+                      No associated folder paths. Click + Browse... or paste a path above.
+                    </div>
+                  )}
+                  {sortedPaths.map(p => {
+                    const isPrimary = configProjectPrimary.trim() === p;
+                    return (
+                    <div key={p} className={`path-row ${isPrimary ? "is-primary" : ""}`}>
+                      <div style={{display:"flex", alignItems:"center", gap:8, minWidth:0, flex:1}}>
+                        {isPrimary && <span className="primary-badge">★ PRIMARY</span>}
+                        <span className="mono path-text" title={p} style={{fontSize:11, overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap"}}>{p}</span>
+                      </div>
+                      <div style={{display:"flex", gap:4, flexShrink:0}}>
+                        <button
+                          type="button"
+                          className="ghost"
+                          style={{
+                            fontSize:11,
+                            padding:"2px 7px",
+                            background: isPrimary ? "#FFFFFF" : undefined,
+                            borderColor: isPrimary ? "#E59F7B" : undefined,
+                            color: isPrimary ? "#7C2D12" : undefined,
+                          }}
+                          title="Change this folder"
+                          onClick={async ()=>{
+                            try {
+                              const { open } = await import("@tauri-apps/plugin-dialog");
+                              const picked = await open({ directory: true, multiple: false, title: "Select replacement folder", defaultPath: p });
+                              const np = Array.isArray(picked) ? picked[0] : picked;
+                              if (np) {
+                                const v = String(np);
+                                setConfigProjectPaths(prev => Array.from(new Set(prev.map(x => (x === p ? v : x)))));
+                                if (isPrimary) setConfigProjectPrimary(v);
+                              }
+                            } catch(e) { console.error(e); setErr(String(e)); }
+                          }}
+                        >
+                          Browse...
+                        </button>
+                        {!isPrimary && (
+                          <button type="button" className="ghost" style={{fontSize:11, padding:"2px 6px"}} onClick={()=>setConfigProjectPrimary(p)}>Set primary</button>
+                        )}
+                        <button
+                          type="button"
+                          className="ghost"
+                          style={{color:"var(--red)", fontSize:11, padding:"2px 6px"}}
+                          onClick={()=>{
+                            const next = configProjectPaths.filter(x=>x!==p);
+                            setConfigProjectPaths(next);
+                            if (isPrimary) setConfigProjectPrimary(next[0] || "");
+                          }}
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="policy-box">
+                <div style={{display:"flex", justifyContent:"space-between", alignItems:"flex-start", gap:8, flexWrap:"wrap"}}>
+                  <div>
+                    <div style={{fontWeight:650, fontSize:12}}>Agent Workflow &amp; Approval Gates (Textual Policy)</div>
+                    <div className="muted" style={{fontSize:11}}>
+                      Guides coding agents on what they can do autonomously vs. where they must stop for your confirmation. Keeps all Kanban columns intact.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="ghost"
+                    style={{fontSize:11, padding:"3px 8px", flexShrink:0}}
+                    title="Write .jefecito/WORKFLOW.md into this project's Primary Working Directory"
+                    onClick={async () => {
+                      if (!configProjectId) return;
+                      try {
+                        await api.setProjectWorkflowPolicy(configProjectId, configWorkflowPolicy, configWorkflowMode, configDevBranch, configProtectedBranches);
+                        const written = await api.exportProjectWorkflowMd(configProjectId);
+                        setExportWorkflowMsg(`Exported to ${written}`);
+                        showToast("Exported .jefecito/WORKFLOW.md");
+                      } catch (e: any) {
+                        setExportWorkflowMsg(`Export failed: ${String(e?.message || e)}`);
+                      }
+                    }}
+                  >
+                    Export .jefecito/WORKFLOW.md
+                  </button>
+                </div>
+
+                <div style={{display:"flex", gap:6, flexWrap:"wrap", alignItems:"center"}}>
+                  <span className="muted" style={{fontSize:10, fontWeight:600, textTransform:"uppercase"}}>Presets:</span>
+                  {Object.entries(WORKFLOW_PRESETS).map(([key, preset]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      className={`preset-pill ${configWorkflowMode === key ? "active" : ""}`}
+                      onClick={() => {
+                        setConfigWorkflowMode(key);
+                        setConfigDevBranch(preset.devBranch);
+                        setConfigProtectedBranches(preset.protectedBranches);
+                        setConfigWorkflowPolicy(preset.policy);
+                      }}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="grid2">
+                  <div className="field">
+                    <label>Autonomous Integration Branch</label>
+                    <input
+                      className="mono"
+                      value={configDevBranch}
+                      onChange={e => { setConfigDevBranch(e.target.value); setConfigWorkflowMode("custom"); }}
+                      placeholder="e.g. dev (leave blank if none)"
+                      style={{fontSize:12}}
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Protected Branches (Human Confirmation Required)</label>
+                    <input
+                      className="mono"
+                      value={configProtectedBranches}
+                      onChange={e => { setConfigProtectedBranches(e.target.value); setConfigWorkflowMode("custom"); }}
+                      placeholder="main, master, prod"
+                      style={{fontSize:12}}
+                    />
+                  </div>
+                </div>
+
+                <div className="field">
+                  <label>Textual Agent Rules (injected into copied prompts &amp; WORKFLOW.md)</label>
+                  <textarea
+                    rows={4}
+                    value={configWorkflowPolicy}
+                    onChange={e => { setConfigWorkflowPolicy(e.target.value); setConfigWorkflowMode("custom"); }}
+                    placeholder="e.g. Agent takes all work autonomously until merge to dev (after tests pass). HARD STOP: require explicit human confirmation before merging to master/prod."
+                    style={{fontSize:12, lineHeight:1.45}}
+                  />
+                </div>
+
+                <div style={{display:"flex", gap:6, flexWrap:"wrap", alignItems:"center"}}>
+                  {configDevBranch.trim() && (
+                    <span className="policy-chip auto">● AUTO: Work &amp; merge → {configDevBranch.trim()}</span>
+                  )}
+                  {parsedProtected.length > 0 && (
+                    <span className="policy-chip gate">◆ HUMAN GATE: Confirm → {parsedProtected.join(", ")}</span>
+                  )}
+                  {exportWorkflowMsg && (
+                    <span className="mono muted" style={{fontSize:10}}>{exportWorkflowMsg}</span>
+                  )}
+                </div>
+              </div>
+
+              <div style={{padding:"10px 12px", background:"#FBFAF7", border:"1px solid var(--border)", borderRadius:6, display:"flex", justifyContent:"space-between", alignItems:"center"}}>
+                <div>
+                  <div style={{fontWeight:600, fontSize:12}}>Board Columns &amp; Statuses</div>
+                  <div className="muted" style={{fontSize:11}}>Configure Kanban columns, WIP limits, and stage labels for this project.</div>
+                </div>
+                <button
+                  type="button"
+                  className="ghost"
+                  onClick={()=>{
+                    setShowProjectConfig(false);
+                    switchProject(configProjectId);
+                    openBoardSettings();
+                  }}
+                >
+                  ⚙ Configure Columns
+                </button>
+              </div>
+
+              <div style={{display:"flex", justifyContent:"flex-end", gap:8, paddingTop:10, borderTop:"1px solid var(--border)"}}>
+                <button type="button" className="ghost" onClick={()=>setShowProjectConfig(false)}>Cancel</button>
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={async ()=>{
+                    if(!configProjectId) return;
+                    const name = configProjectName.trim();
+                    if(name) {
+                      await api.renameProject(configProjectId, name);
+                    }
+                    await api.setProjectPrefix(configProjectId, sanitizePrefix(configProjectPrefix) || "JEF");
+                    await api.setProjectWorkflowPolicy(
+                      configProjectId,
+                      configWorkflowPolicy,
+                      configWorkflowMode,
+                      configDevBranch,
+                      configProtectedBranches
+                    );
+                    const primary = configProjectPrimary.trim();
+                    const desiredPaths = Array.from(new Set([...configProjectPaths, ...(primary ? [primary] : [])]));
+                    const existing = projects.find(x=>x.id===configProjectId)?.paths || [];
+                    for(const p of desiredPaths) {
+                      if(!existing.includes(p)) await api.addProjectPath(configProjectId, p);
+                    }
+                    for(const p of existing) {
+                      if(!desiredPaths.includes(p)) await api.removeProjectPath(configProjectId, p);
+                    }
+                    if(primary) {
+                      await api.setPrimaryProjectPath(configProjectId, primary);
+                    }
+                    setShowProjectConfig(false);
+                    showToast("Project settings saved");
+                    await refresh();
+                  }}
+                >
+                  Save Project Settings
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+        );
+      })()}
+      {showBulkAdd && (() => {
+        const targetProj = activeProject || projects[0];
+        const projStatuses = targetProj?.statuses?.length
+          ? [...targetProj.statuses].sort((a, b) => a.position - b.position)
+          : statuses;
+        const evalSummary = evaluateBulkDrafts(bulkDrafts, bulkExistingTasks);
+        const selectedValidRows = bulkDrafts.filter(d => d.include && evalSummary.rowsById[d.rowId]?.valid);
+        const allValidSelected = bulkDrafts.length > 0 && bulkDrafts.every(d => !evalSummary.rowsById[d.rowId]?.valid || d.include);
+        const handleBulkFile = async (file: File) => {
+          const text = await file.text();
+          const ext = file.name.toLowerCase();
+          const hinted: BulkInputFormat =
+            ext.endsWith(".json") ? "json" : (ext.endsWith(".csv") || ext.endsWith(".tsv")) ? "csv" : "auto";
+          setBulkRawText(text);
+          setBulkFormat(hinted);
+          applyBulkParse(text, hinted, bulkDefaultStatus, bulkDefaultPriority, bulkDefaultRepo, bulkExistingTasks, bulkSkipDuplicates, projStatuses);
+        };
+        const handleCommitBulk = async () => {
+          if (!targetProj || selectedValidRows.length === 0 || bulkSubmitting) return;
+          setBulkSubmitting(true);
+          try {
+            const payload = selectedValidRows.map(d => ({
+              projectId: targetProj.id,
+              title: d.title.trim(),
+              description: d.description.trim(),
+              status: projStatuses.some(s => s.key === d.status) ? d.status : bulkDefaultStatus,
+              priority: d.priority,
+              kind: d.kind || "task",
+              repoPath: d.repoPath.trim() || bulkDefaultRepo,
+              branch: d.branch.trim(),
+              owner: d.owner.trim(),
+              acceptance: d.acceptance.trim(),
+              notes: d.notes.trim(),
+            }));
+            const created = await api.createTasksBulk(payload);
+            setShowBulkAdd(false);
+            setBulkSubmitting(false);
+            if (created.length > 0) {
+              setLastBulkUndo({ ids: created.map(t => t.id), count: created.length });
+              showToast(`Created ${created.length} ticket${created.length === 1 ? "" : "s"} in ${targetProj.name}`, false);
+              await refresh(created[0].id);
+            } else {
+              await refresh(selectedId);
+            }
+          } catch (e: any) {
+            setBulkSubmitting(false);
+            setErr(String(e?.message || e));
+          }
+        };
+        return (
+        <div className="palette-overlay" onClick={() => setShowBulkAdd(false)}>
+          <div
+            className="modal"
+            style={{width:"min(1040px, calc(100vw - 24px))"}}
+            onClick={e => e.stopPropagation()}
+          >
+            <div style={{padding:"12px 16px", borderBottom:"1px solid var(--border)", display:"flex", justifyContent:"space-between", alignItems:"center", flexShrink:0}}>
+              <div style={{display:"flex", alignItems:"center", gap:8, flexWrap:"wrap"}}>
+                <strong style={{fontSize:14}}>Mass Add &amp; Import Tickets</strong>
+                <span className="pill">{targetProj?.name || "Project"}</span>
+                {bulkRawText.trim() && (
+                  <span className="pill" style={{color:"var(--blue)", borderColor:"#C9D7EA", background:"#F3F7FC", fontWeight:600}}>
+                    Detected: {bulkDetectedFormat === "list" ? "Markdown / List" : bulkDetectedFormat.toUpperCase()}
+                  </span>
+                )}
+              </div>
+              <button type="button" className="ghost" style={{fontSize:14, padding:"0 6px", lineHeight:1}} onClick={() => setShowBulkAdd(false)}>×</button>
+            </div>
+
+            <div style={{padding:16, display:"flex", flexDirection:"column", gap:12, overflowY:"auto", minHeight:0}}>
+              <div
+                className={`bulk-dropzone ${bulkDragOver ? "drag-over" : ""}`}
+                onDragOver={e => { e.preventDefault(); setBulkDragOver(true); }}
+                onDragLeave={() => setBulkDragOver(false)}
+                onDrop={async e => {
+                  e.preventDefault();
+                  setBulkDragOver(false);
+                  const file = e.dataTransfer.files?.[0];
+                  if (file) await handleBulkFile(file);
+                }}
+              >
+                <div style={{display:"flex", justifyContent:"space-between", alignItems:"center", gap:8, flexWrap:"wrap", marginBottom:6}}>
+                  <div style={{display:"flex", alignItems:"center", gap:8, flexWrap:"wrap"}}>
+                    <span style={{fontSize:11, fontWeight:600, color:"var(--muted)"}}>Paste list / Markdown / CSV / TSV / JSON or drop a file</span>
+                    <select
+                      value={bulkFormat}
+                      onChange={e => {
+                        const nextFmt = e.target.value as BulkInputFormat;
+                        setBulkFormat(nextFmt);
+                        applyBulkParse(bulkRawText, nextFmt, bulkDefaultStatus, bulkDefaultPriority, bulkDefaultRepo, bulkExistingTasks, bulkSkipDuplicates, projStatuses);
+                      }}
+                      style={{width:"auto", fontSize:11, padding:"3px 7px"}}
+                    >
+                      <option value="auto">Auto-detect</option>
+                      <option value="list">List / Markdown</option>
+                      <option value="csv">CSV / TSV</option>
+                      <option value="json">JSON</option>
+                    </select>
+                  </div>
+                  <div style={{display:"flex", gap:6, alignItems:"center"}}>
+                    <input
+                      ref={bulkFileInputRef}
+                      type="file"
+                      accept=".csv,.tsv,.json,.md,.txt"
+                      style={{display:"none"}}
+                      onChange={async e => {
+                        const file = e.target.files?.[0];
+                        if (file) await handleBulkFile(file);
+                        e.target.value = "";
+                      }}
+                    />
+                    <button type="button" className="ghost" style={{fontSize:11, padding:"3px 8px"}} onClick={() => bulkFileInputRef.current?.click()}>
+                      📂 Import file...
+                    </button>
+                    <button
+                      type="button"
+                      className="ghost"
+                      style={{fontSize:11, padding:"3px 8px"}}
+                      onClick={() => {
+                        const sample = [
+                          "- [ ] [P1] Add OAuth callback retry handling",
+                          "  - Log transient 502 errors with backoff",
+                          "  - AC: Integration tests pass with mocked timeout",
+                          "- [ ] [P2] Export board summary as Markdown",
+                          "- [x] Set up CI workflow baseline (P3)",
+                        ].join("\n");
+                        setBulkRawText(sample);
+                        setBulkFormat("auto");
+                        applyBulkParse(sample, "auto", bulkDefaultStatus, bulkDefaultPriority, bulkDefaultRepo, bulkExistingTasks, bulkSkipDuplicates, projStatuses);
+                      }}
+                    >
+                      Load example
+                    </button>
+                    {(bulkRawText || bulkDrafts.length > 0) && (
+                      <button
+                        type="button"
+                        className="ghost"
+                        style={{fontSize:11, padding:"3px 8px", color:"var(--muted)"}}
+                        onClick={() => {
+                          setBulkRawText("");
+                          setBulkDrafts([]);
+                          setBulkMappedColumns(undefined);
+                          setBulkParseError("");
+                        }}
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <textarea
+                  rows={5}
+                  className="mono"
+                  style={{fontSize:11, whiteSpace:"pre-wrap", background:"var(--panel)"}}
+                  value={bulkRawText}
+                  onChange={e => {
+                    const v = e.target.value;
+                    setBulkRawText(v);
+                    applyBulkParse(v, bulkFormat, bulkDefaultStatus, bulkDefaultPriority, bulkDefaultRepo, bulkExistingTasks, bulkSkipDuplicates, projStatuses);
+                  }}
+                  placeholder={"- [ ] [P1] Implement feature X\n  - Sub-detail goes into description\n  - AC: Acceptance criteria\n- [ ] Fix bug Y\n\nOr paste CSV / spreadsheet rows / JSON array directly..."}
+                />
+                {bulkParseError && (
+                  <div style={{marginTop:6, padding:"5px 8px", borderRadius:5, background:"#FDF1EF", border:"1px solid #E8B4AE", color:"#8A1C13", fontSize:11}}>
+                    {bulkParseError}
+                  </div>
+                )}
+                {bulkMappedColumns && bulkMappedColumns.length > 0 && (
+                  <div style={{display:"flex", gap:5, flexWrap:"wrap", alignItems:"center", marginTop:6}}>
+                    <span className="muted" style={{fontSize:10, fontWeight:600}}>Auto-mapped columns:</span>
+                    {bulkMappedColumns.map((m, i) => (
+                      <span
+                        key={i}
+                        className="pill"
+                        style={m.field
+                          ? {fontSize:10, color:"#137333", borderColor:"#B7DFC2", background:"#E6F4EA"}
+                          : {fontSize:10, color:"#92400E", borderColor:"#F59E0B", background:"#FEF3C7"}}
+                      >
+                        {m.header || `col${i + 1}`} → {m.field || "ignored"}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="bulk-defaults-bar">
+                <div className="field" style={{minWidth:130}}>
+                  <label>Default Status</label>
+                  <select value={bulkDefaultStatus} onChange={e => setBulkDefaultStatus(e.target.value)} style={{fontSize:12, padding:"4px 7px"}}>
+                    {projStatuses.map(s => <option key={s.key} value={s.key}>{s.label}</option>)}
+                  </select>
+                </div>
+                <div className="field" style={{minWidth:90}}>
+                  <label>Default Priority</label>
+                  <select value={bulkDefaultPriority} onChange={e => setBulkDefaultPriority(e.target.value as Priority)} style={{fontSize:12, padding:"4px 7px"}}>
+                    {PRIORITIES.map(p => <option key={p} value={p}>{p}</option>)}
+                  </select>
+                </div>
+                <div className="field" style={{flex:1, minWidth:180}}>
+                  <label>Default Repo / Folder</label>
+                  <input className="mono" value={bulkDefaultRepo} onChange={e => setBulkDefaultRepo(e.target.value)} placeholder={targetProj?.primaryPath || "Optional repo path"} style={{fontSize:11, padding:"5px 7px"}} />
+                </div>
+                <div style={{display:"flex", alignItems:"flex-end", gap:8, flexWrap:"wrap"}}>
+                  <button
+                    type="button"
+                    className="ghost"
+                    style={{fontSize:11, padding:"5px 8px"}}
+                    disabled={bulkDrafts.length === 0}
+                    onClick={() => {
+                      setBulkDrafts(prev => prev.map(d => ({
+                        ...d,
+                        status: bulkDefaultStatus,
+                        priority: bulkDefaultPriority,
+                        repoPath: bulkDefaultRepo,
+                      })));
+                    }}
+                  >
+                    Apply to all rows
+                  </button>
+                  <label style={{display:"flex", alignItems:"center", gap:5, fontSize:11, cursor:"pointer", paddingBottom:5}}>
+                    <input
+                      type="checkbox"
+                      checked={bulkSkipDuplicates}
+                      style={{width:"auto"}}
+                      onChange={e => {
+                        const nextSkip = e.target.checked;
+                        setBulkSkipDuplicates(nextSkip);
+                        setBulkDrafts(prev => {
+                          const ev = evaluateBulkDrafts(prev, bulkExistingTasks);
+                          return prev.map(d => {
+                            const info = ev.rowsById[d.rowId];
+                            if (!info?.isDuplicate) return d;
+                            return { ...d, include: !nextSkip };
+                          });
+                        });
+                      }}
+                    />
+                    <span>Skip duplicates</span>
+                  </label>
+                </div>
+              </div>
+
+              <div style={{display:"flex", justifyContent:"space-between", alignItems:"center", gap:8, flexWrap:"wrap"}}>
+                <div style={{display:"flex", alignItems:"center", gap:6, flexWrap:"wrap"}}>
+                  <strong style={{fontSize:12}}>Staging Preview</strong>
+                  <span className="pill" style={{color:"#137333", borderColor:"#B7DFC2", background:"#E6F4EA", fontWeight:600}}>
+                    {selectedValidRows.length} ready
+                  </span>
+                  {evalSummary.duplicateCount > 0 && (
+                    <span className="pill" style={{color:"#92400E", borderColor:"#F59E0B", background:"#FEF3C7", fontWeight:600}}>
+                      {evalSummary.duplicateCount} duplicate{evalSummary.duplicateCount === 1 ? "" : "s"}
+                    </span>
+                  )}
+                  {evalSummary.invalidCount > 0 && (
+                    <span className="pill" style={{color:"#8A1C13", borderColor:"#E8B4AE", background:"#FDF1EF", fontWeight:600}}>
+                      {evalSummary.invalidCount} invalid
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  className="ghost"
+                  style={{fontSize:11, padding:"3px 9px"}}
+                  onClick={() => {
+                    const empty = createEmptyBulkDraft({
+                      defaultStatus: bulkDefaultStatus,
+                      defaultPriority: bulkDefaultPriority,
+                      defaultRepoPath: bulkDefaultRepo,
+                    });
+                    setBulkDrafts(prev => [...prev, empty]);
+                  }}
+                >
+                  + Add row
+                </button>
+              </div>
+
+              <div className="bulk-staging-wrap">
+                {bulkDrafts.length === 0 ? (
+                  <div className="muted" style={{fontSize:12, padding:"18px 12px", textAlign:"center"}}>
+                    Paste tickets above, import a file, or click <strong>+ Add row</strong> to build a batch. You can edit any row inline before creating.
+                  </div>
+                ) : (
+                  <table className="table bulk-table">
+                    <thead>
+                      <tr>
+                        <th style={{width:30}}>
+                          <input
+                            type="checkbox"
+                            style={{width:"auto"}}
+                            checked={allValidSelected}
+                            onChange={e => {
+                              const checked = e.target.checked;
+                              setBulkDrafts(prev => prev.map(d => ({
+                                ...d,
+                                include: evalSummary.rowsById[d.rowId]?.valid ? checked : false,
+                              })));
+                            }}
+                          />
+                        </th>
+                        <th>Title &amp; Details</th>
+                        <th style={{width:140}}>Status</th>
+                        <th style={{width:76}}>Priority</th>
+                        <th style={{width:86}}>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {bulkDrafts.map(row => {
+                        const info = evalSummary.rowsById[row.rowId];
+                        const isExpanded = bulkExpandedRowId === row.rowId;
+                        const rowInvalid = info && !info.valid;
+                        return (
+                          <tr key={row.rowId} className={rowInvalid ? "bulk-row-invalid" : (!row.include ? "bulk-row-skipped" : "")}>
+                            <td style={{verticalAlign:"middle"}}>
+                              <input
+                                type="checkbox"
+                                style={{width:"auto"}}
+                                checked={row.include}
+                                disabled={rowInvalid}
+                                onChange={e => {
+                                  const checked = e.target.checked;
+                                  setBulkDrafts(prev => prev.map(d => d.rowId === row.rowId ? { ...d, include: checked } : d));
+                                }}
+                              />
+                            </td>
+                            <td>
+                              <input
+                                value={row.title}
+                                placeholder="Ticket title (required)..."
+                                style={{
+                                  fontSize:12,
+                                  padding:"4px 7px",
+                                  borderColor: rowInvalid ? "#B42318" : undefined,
+                                  background: rowInvalid ? "#FFF5F5" : undefined,
+                                }}
+                                onChange={e => {
+                                  const val = e.target.value;
+                                  setBulkDrafts(prev => prev.map(d => d.rowId === row.rowId ? { ...d, title: val, include: val.trim() ? d.include : false } : d));
+                                }}
+                              />
+                              <div style={{display:"flex", gap:5, flexWrap:"wrap", alignItems:"center", marginTop:4}}>
+                                {rowInvalid && <span className="update-badge tone-danger">MISSING TITLE</span>}
+                                {info?.duplicateExistingId && (
+                                  <span className="update-badge tone-warn" title={`Matches existing ticket ${info.duplicateExistingId}`}>
+                                    EXISTS: {info.duplicateExistingId}
+                                  </span>
+                                )}
+                                {info?.duplicateInBatch && (
+                                  <span className="update-badge tone-warn">DUP IN BATCH</span>
+                                )}
+                                {row.warnings.map((w, wi) => (
+                                  <span key={wi} className="update-badge tone-warn">{w}</span>
+                                ))}
+                                {!isExpanded && (row.description || row.acceptance) && (
+                                  <span className="muted" style={{fontSize:10, overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap", maxWidth:360}}>
+                                    {row.description || row.acceptance}
+                                  </span>
+                                )}
+                              </div>
+                              {isExpanded && (
+                                <div style={{display:"grid", gap:6, marginTop:6, padding:8, background:"#FAF8F4", border:"1px solid var(--border)", borderRadius:5}}>
+                                  <div className="field">
+                                    <label>Description</label>
+                                    <textarea
+                                      rows={2}
+                                      value={row.description}
+                                      style={{fontSize:11, padding:"4px 6px"}}
+                                      onChange={e => setBulkDrafts(prev => prev.map(d => d.rowId === row.rowId ? { ...d, description: e.target.value } : d))}
+                                    />
+                                  </div>
+                                  <div className="grid2">
+                                    <div className="field">
+                                      <label>Acceptance criteria</label>
+                                      <input
+                                        value={row.acceptance}
+                                        style={{fontSize:11, padding:"4px 6px"}}
+                                        onChange={e => setBulkDrafts(prev => prev.map(d => d.rowId === row.rowId ? { ...d, acceptance: e.target.value } : d))}
+                                      />
+                                    </div>
+                                    <div className="field">
+                                      <label>Repo / folder</label>
+                                      <input
+                                        className="mono"
+                                        value={row.repoPath}
+                                        style={{fontSize:11, padding:"4px 6px"}}
+                                        onChange={e => setBulkDrafts(prev => prev.map(d => d.rowId === row.rowId ? { ...d, repoPath: e.target.value } : d))}
+                                      />
+                                    </div>
+                                  </div>
+                                </div>
+                              )}
+                            </td>
+                            <td>
+                              <select
+                                value={row.status}
+                                style={{fontSize:11, padding:"4px 6px"}}
+                                onChange={e => setBulkDrafts(prev => prev.map(d => d.rowId === row.rowId ? { ...d, status: e.target.value } : d))}
+                              >
+                                {projStatuses.map(s => <option key={s.key} value={s.key}>{s.label}</option>)}
+                              </select>
+                            </td>
+                            <td>
+                              <select
+                                value={row.priority}
+                                style={{fontSize:11, padding:"4px 6px"}}
+                                onChange={e => setBulkDrafts(prev => prev.map(d => d.rowId === row.rowId ? { ...d, priority: e.target.value as Priority } : d))}
+                              >
+                                {PRIORITIES.map(p => <option key={p} value={p}>{p}</option>)}
+                              </select>
+                            </td>
+                            <td>
+                              <div style={{display:"flex", gap:4}}>
+                                <button
+                                  type="button"
+                                  className="ghost"
+                                  style={{fontSize:10, padding:"3px 6px"}}
+                                  onClick={() => setBulkExpandedRowId(isExpanded ? null : row.rowId)}
+                                >
+                                  {isExpanded ? "Hide" : "Edit"}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="ghost"
+                                  title="Remove row"
+                                  style={{fontSize:12, padding:"2px 6px", color:"var(--red)"}}
+                                  onClick={() => setBulkDrafts(prev => prev.filter(d => d.rowId !== row.rowId))}
+                                >
+                                  ×
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+
+              <div style={{display:"flex", justifyContent:"space-between", alignItems:"center", paddingTop:10, borderTop:"1px solid var(--border)", flexShrink:0}}>
+                <span className="muted" style={{fontSize:11}}>
+                  All selected tickets are created atomically in a single transaction with bulk audit metadata.
+                </span>
+                <div style={{display:"flex", gap:8}}>
+                  <button type="button" className="ghost" onClick={() => setShowBulkAdd(false)}>Cancel</button>
+                  <button
+                    type="button"
+                    className="primary"
+                    disabled={selectedValidRows.length === 0 || bulkSubmitting}
+                    onClick={handleCommitBulk}
+                  >
+                    {bulkSubmitting ? "Creating..." : `Create ${selectedValidRows.length} Ticket${selectedValidRows.length === 1 ? "" : "s"}`}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        );
+      })()}
+
+      {toastMsg && (
+        <div className="toast-banner">
+          <span>{toastMsg}</span>
+          {lastBulkUndo && (
+            <button
+              type="button"
+              className="toast-undo-btn"
+              onClick={async () => {
+                const undo = lastBulkUndo;
+                setLastBulkUndo(null);
+                try {
+                  for (const id of undo.ids) {
+                    await api.deleteTask(id);
+                  }
+                  showToast(`Undid bulk import (${undo.count} ticket${undo.count === 1 ? "" : "s"} removed)`);
+                  await refresh(null);
+                } catch (e: any) {
+                  setErr(String(e?.message || e));
+                }
+              }}
+            >
+              Undo
+            </button>
+          )}
         </div>
       )}
     </div>

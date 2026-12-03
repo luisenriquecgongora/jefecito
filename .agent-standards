@@ -1,1 +1,8 @@
-﻿{"version":"1.4.5","stacks":["node","python","rust"]}
+{
+  "version": "1.4.6",
+  "stacks": [
+    "node",
+    "python",
+    "rust"
+  ]
+}

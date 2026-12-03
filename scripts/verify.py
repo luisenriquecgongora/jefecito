@@ -64,9 +64,6 @@ def tool_tokens(py: str) -> dict[str, list[str] | None]:
     gitleaks = shutil.which("gitleaks")
     return {
         "{py}": [py],
-        "{npm}": [shutil.which("npm") or "npm"],
-        "{npx}": [shutil.which("npx") or "npx"],
-        "{cargo}": [shutil.which("cargo") or "cargo"],
         "{yarn}": [shutil.which("yarn") or "yarn"],
         "{ruff}": ruff_command(py),
         "{gitleaks}": [gitleaks] if gitleaks else None,

@@ -22,7 +22,9 @@ npm run tauri dev
 ```powershell
 cd jefecito
 npm install
-npm run tauri build
+npm run build:app
+# or directly run the automated script:
+.\Build-Jefecito.cmd
 ```
 
 ## CLI

@@ -1,7 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
-use std::io::Read;
 use std::path::PathBuf;
 use std::thread;
 use tiny_http::{Header, Method, Response, Server, StatusCode};
@@ -112,13 +111,67 @@ fn handle(mut req: tiny_http::Request, token: &str) {
         (Method::Get, ["api","projects"]) => match db::list_projects() { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e.to_string()})) },
         (Method::Post, ["api","projects"]) => {
             let body = read_body(&mut req);
-            let input = db::ProjectInput { name: body.get("name").and_then(|v|v.as_str()).unwrap_or("").to_string(), description: body.get("description").and_then(|v|v.as_str()).map(|s|s.to_string()), paths: body.get("paths").and_then(|v|v.as_array()).map(|a|a.iter().filter_map(|x|x.as_str().map(|s|s.to_string())).collect()) };
+            let input = db::ProjectInput {
+                name: body.get("name").and_then(|v|v.as_str()).unwrap_or("").to_string(),
+                description: body.get("description").and_then(|v|v.as_str()).map(|s|s.to_string()),
+                paths: body.get("paths").and_then(|v|v.as_array()).map(|a|a.iter().filter_map(|x|x.as_str().map(|s|s.to_string())).collect()),
+                ticket_prefix: body.get("ticketPrefix").or(body.get("ticket_prefix")).and_then(|v|v.as_str()).map(|s|s.to_string()),
+            };
             match db::create_project(input) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e.to_string()})) }
         }
         (Method::Post, ["api","projects", id, "rename"]) => {
             let body = read_body(&mut req);
             let name = body.get("name").and_then(|v|v.as_str()).unwrap_or("");
             match db::rename_project(id, name) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e.to_string()})) }
+        }
+        (Method::Post, ["api","projects", id, "prefix"]) => {
+            let body = read_body(&mut req);
+            let prefix = body.get("prefix").or(body.get("ticketPrefix")).or(body.get("ticket_prefix")).and_then(|v|v.as_str()).unwrap_or("");
+            match db::set_project_prefix(id, prefix) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e.to_string()})) }
+        }
+        (Method::Post, ["api","projects", id, "workflow-policy"]) => {
+            let body = read_body(&mut req);
+            let policy = body.get("workflowPolicy").or(body.get("workflow_policy")).and_then(|v|v.as_str()).unwrap_or("");
+            let mode = body.get("workflowMode").or(body.get("workflow_mode")).and_then(|v|v.as_str()).unwrap_or("custom");
+            let dev_b = body.get("devBranch").or(body.get("dev_branch")).and_then(|v|v.as_str()).unwrap_or("dev");
+            let prot_b = body.get("protectedBranches").or(body.get("protected_branches")).and_then(|v|v.as_str()).unwrap_or("main,master,prod");
+            match db::set_project_workflow_policy(id, policy, mode, dev_b, prot_b) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e.to_string()})) }
+        }
+        (Method::Get, ["api","gates"]) => {
+            let task_id = query.get("task_id").or(query.get("taskId")).cloned();
+            let project_id = query.get("project_id").or(query.get("projectId")).cloned();
+            let status = query.get("status").cloned();
+            match db::list_task_approvals(task_id, project_id, status) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e.to_string()})) }
+        }
+        (Method::Get, ["api","gates","check"]) => {
+            let task_id = query.get("task_id").or(query.get("taskId")).cloned();
+            let project_id = query.get("project_id").or(query.get("projectId")).cloned();
+            let branch = query.get("branch").cloned().unwrap_or_default();
+            match db::check_gate(project_id, task_id, &branch) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e.to_string()})) }
+        }
+        (Method::Post, ["api","tasks", id, "gates", "request"]) => {
+            let body = read_body(&mut req);
+            let gate = body.get("gateKey").or(body.get("gate_key")).or(body.get("gate")).and_then(|v|v.as_str()).unwrap_or("merge_prod");
+            let branch = body.get("targetBranch").or(body.get("target_branch")).or(body.get("branch")).and_then(|v|v.as_str()).unwrap_or("master");
+            let summary = body.get("summary").or(body.get("note")).and_then(|v|v.as_str()).unwrap_or("");
+            let actor = body.get("actor").and_then(|v|v.as_str()).unwrap_or("agent");
+            let harness = body.get("harness").and_then(|v|v.as_str()).unwrap_or("api");
+            match db::request_task_approval(id, gate, branch, summary, actor, harness) {
+                Ok(Some(v)) => json_resp(200, json!(v)),
+                Ok(None) => not_found(),
+                Err(e) => json_resp(500, json!({"error": e.to_string()})),
+            }
+        }
+        (Method::Post, ["api","gates", id, "decide"]) => {
+            let body = read_body(&mut req);
+            let decision = body.get("decision").and_then(|v|v.as_str()).unwrap_or("rejected");
+            let note = body.get("note").and_then(|v|v.as_str()).unwrap_or("");
+            let actor = body.get("actor").and_then(|v|v.as_str()).unwrap_or("user");
+            match db::decide_task_approval(id, decision, note, actor) {
+                Ok(Some(v)) => json_resp(200, json!(v)),
+                Ok(None) => not_found(),
+                Err(e) => json_resp(500, json!({"error": e.to_string()})),
+            }
         }
         (Method::Post, ["api","projects", id, "statuses"]) => {
             let body = read_body(&mut req);
@@ -143,6 +196,18 @@ fn handle(mut req: tiny_http::Request, token: &str) {
             let input: db::TaskInput = match serde_json::from_value(body) { Ok(v)=>v, Err(e)=>{ let _=req.respond(bad(&e.to_string())); return; } };
             match db::create_task(input, "api", "api") { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e.to_string()})) }
         }
+        (Method::Post, ["api","tasks","bulk"]) => {
+            let body = read_body(&mut req);
+            let list_val = if body.is_array() {
+                body
+            } else if let Some(arr) = body.get("tasks").or(body.get("tickets")) {
+                arr.clone()
+            } else {
+                Value::Null
+            };
+            let inputs: Vec<db::TaskInput> = match serde_json::from_value(list_val) { Ok(v)=>v, Err(e)=>{ let _=req.respond(bad(&e.to_string())); return; } };
+            match db::create_tasks_bulk(inputs, "api", "api") { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e.to_string()})) }
+        }
         (Method::Patch, ["api","tasks", id]) => {
             let body = read_body(&mut req);
             let patch: db::TaskPatch = match serde_json::from_value(body) { Ok(v)=>v, Err(e)=>{ let _=req.respond(bad(&e.to_string())); return; } };
@@ -162,15 +227,10 @@ fn handle(mut req: tiny_http::Request, token: &str) {
             let append = body.get("append").and_then(|v|v.as_bool()).unwrap_or(true);
             let actor = body.get("actor").and_then(|v|v.as_str()).unwrap_or("agent");
             let harness = body.get("harness").and_then(|v|v.as_str()).unwrap_or("api");
-            match db::get_task(id) {
-                Ok(Some(t)) => {
-                    let existing = t.notes;
-                    let new_notes = if append { if existing.is_empty() { note.to_string() } else { format!("{}\n{}", existing, note) } } else { note.to_string() };
-                    let patch = db::TaskPatch { project_id:None,title:None,description:None,status:None,priority:None,kind:None,repo_path:None,branch:None,owner:None,source_harness:None,session_id:None,acceptance:None,notes:Some(new_notes),claimed_by:None,lease_expires_at:None };
-                    match db::update_task(id, patch, actor, harness) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e.to_string()})) }
-                }
-                Ok(None)=>not_found(),
-                Err(e)=>json_resp(500,json!({"error":e.to_string()}))
+            match db::add_task_note(id, note, append, actor, harness) {
+                Ok(Some(v)) => json_resp(200, json!(v)),
+                Ok(None) => not_found(),
+                Err(e) => json_resp(500, json!({"error":e.to_string()})),
             }
         }
         (Method::Get, ["api","stats"]) => {
@@ -189,9 +249,14 @@ pub fn start_server() {
     let token = std::env::var("JEFECITO_API_TOKEN").unwrap_or_else(|_| format!("jef_{}", &uuid::Uuid::new_v4().simple().to_string()[..24]));
     let server = match Server::http(format!("127.0.0.1:{port}")) {
         Ok(s)=>s,
-        Err(e)=>{ eprintln!("Jefecito API server failed to bind: {e}"); return; }
+        Err(e)=>{
+            crate::logger::error("api", &format!("Jefecito API server failed to bind to 127.0.0.1:{port}: {e}"));
+            eprintln!("Jefecito API server failed to bind: {e}");
+            return;
+        }
     };
     write_api_info(port, &token);
+    crate::logger::info("api", &format!("Jefecito API server running on http://127.0.0.1:{port}"));
     println!("Jefecito API listening on http://127.0.0.1:{port}");
     thread::spawn(move || {
         for req in server.incoming_requests() {

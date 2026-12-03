@@ -1,8 +1,25 @@
 ﻿use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension, Result as SqlResult, Row};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
+
+static INITIALIZED_DBS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+
+fn git_cmd(repo_path: &PathBuf) -> std::process::Command {
+    let mut cmd = std::process::Command::new("git");
+    cmd.arg("-C").arg(repo_path);
+    #[cfg(target_os = "windows")]
+    {
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    cmd
+}
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -10,9 +27,11 @@ pub struct ProjectStatus {
     pub key: String,
     pub label: String,
     pub color: String,
+    pub description: String,
     pub position: i64,
     pub is_done: bool,
     pub is_cancelled: bool,
+    pub wip_limit: i64,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -21,12 +40,47 @@ pub struct Project {
     pub id: String,
     pub name: String,
     pub description: String,
+    pub ticket_prefix: String,
+    pub workflow_policy: String,
+    pub workflow_mode: String,
+    pub dev_branch: String,
+    pub protected_branches: String,
     pub created_at: String,
     pub updated_at: String,
     pub last_opened_at: Option<String>,
     pub primary_path: String,
     pub paths: Vec<String>,
     pub statuses: Vec<ProjectStatus>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskApproval {
+    pub id: String,
+    pub task_id: String,
+    pub project_id: String,
+    pub gate_key: String,
+    pub target_branch: String,
+    pub commit_sha: String,
+    pub status: String,
+    pub summary: String,
+    pub diff_stat: String,
+    pub requested_by: String,
+    pub requested_harness: String,
+    pub decided_by: String,
+    pub decision_note: String,
+    pub created_at: String,
+    pub decided_at: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct GateCheckResult {
+    pub allowed: bool,
+    pub requires_approval: bool,
+    pub target_branch: String,
+    pub reason: String,
+    pub approval_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -119,6 +173,7 @@ pub struct ProjectInput {
     pub name: String,
     pub description: Option<String>,
     pub paths: Option<Vec<String>>,
+    pub ticket_prefix: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -160,8 +215,8 @@ pub fn git_history(task_id: &str) -> SqlResult<Vec<GitCommit>> {
     let mut out = vec![];
     for b in branches {
         let fmt = "%H|%h|%an|%aI|%s|%D";
-        let mut cmd = std::process::Command::new("git");
-        cmd.arg("-C").arg(&repo_path).arg("log").arg("--date=iso-strict").arg("--max-count=40").arg(format!("--pretty=format:{fmt}"));
+        let mut cmd = git_cmd(&repo_path);
+        cmd.arg("log").arg("--date=iso-strict").arg("--max-count=40").arg(format!("--pretty=format:{fmt}"));
         // try branch as rev; skip if unknown
         cmd.arg(&b);
         let res = cmd.output();
@@ -197,14 +252,25 @@ pub fn open() -> SqlResult<Connection> {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let conn = Connection::open(path)?;
+    let conn = Connection::open(&path)?;
     conn.execute_batch(
-        "PRAGMA journal_mode=WAL;
-         PRAGMA synchronous=NORMAL;
-         PRAGMA foreign_keys=ON;
+        "PRAGMA foreign_keys=ON;
          PRAGMA busy_timeout=5000;",
     )?;
-    init(&conn)?;
+    let set = INITIALIZED_DBS.get_or_init(|| Mutex::new(HashSet::new()));
+    let needs_init = {
+        let guard = set.lock().unwrap_or_else(|e| e.into_inner());
+        !guard.contains(&path)
+    };
+    if needs_init {
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=NORMAL;",
+        )?;
+        init(&conn)?;
+        let mut guard = set.lock().unwrap_or_else(|e| e.into_inner());
+        guard.insert(path);
+    }
     Ok(conn)
 }
 
@@ -214,6 +280,7 @@ fn init(conn: &Connection) -> SqlResult<()> {
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL,
             description TEXT NOT NULL DEFAULT '',
+            ticket_prefix TEXT NOT NULL DEFAULT 'JEF',
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
             last_opened_at TEXT
@@ -231,6 +298,7 @@ fn init(conn: &Connection) -> SqlResult<()> {
             key TEXT NOT NULL,
             label TEXT NOT NULL,
             color TEXT NOT NULL DEFAULT '#7A7F87',
+            description TEXT NOT NULL DEFAULT '',
             position INTEGER NOT NULL DEFAULT 0,
             is_done INTEGER NOT NULL DEFAULT 0,
             is_cancelled INTEGER NOT NULL DEFAULT 0,
@@ -278,7 +346,26 @@ fn init(conn: &Connection) -> SqlResult<()> {
         CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
         CREATE INDEX IF NOT EXISTS idx_tasks_repo ON tasks(repo_path);
         CREATE INDEX IF NOT EXISTS idx_tasks_updated ON tasks(updated_at DESC);
-        CREATE INDEX IF NOT EXISTS idx_events_task ON task_events(task_id, id DESC);",
+        CREATE INDEX IF NOT EXISTS idx_events_task ON task_events(task_id, id DESC);
+        CREATE TABLE IF NOT EXISTS task_approvals (
+            id TEXT PRIMARY KEY,
+            task_id TEXT NOT NULL,
+            project_id TEXT NOT NULL,
+            gate_key TEXT NOT NULL DEFAULT 'merge_prod',
+            target_branch TEXT NOT NULL DEFAULT '',
+            commit_sha TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'pending',
+            summary TEXT NOT NULL DEFAULT '',
+            diff_stat TEXT NOT NULL DEFAULT '',
+            requested_by TEXT NOT NULL DEFAULT 'agent',
+            requested_harness TEXT NOT NULL DEFAULT 'cli',
+            decided_by TEXT NOT NULL DEFAULT '',
+            decision_note TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            decided_at TEXT,
+            FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_approvals_task ON task_approvals(task_id, status);",
     )?;
     // migration for existing DBs
     let has_project_id: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name='project_id'", [], |r| r.get(0)).unwrap_or(0);
@@ -289,7 +376,34 @@ fn init(conn: &Connection) -> SqlResult<()> {
     if has_primary == 0 {
         conn.execute("ALTER TABLE project_paths ADD COLUMN is_primary INTEGER NOT NULL DEFAULT 0", [])?;
     }
+    let has_project_pos: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('projects') WHERE name='position'", [], |r| r.get(0)).unwrap_or(0);
+    if has_project_pos == 0 {
+        let _ = conn.execute("ALTER TABLE projects ADD COLUMN position INTEGER NOT NULL DEFAULT 0", []);
+    }
+    let has_ticket_prefix: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('projects') WHERE name='ticket_prefix'", [], |r| r.get(0)).unwrap_or(0);
+    if has_ticket_prefix == 0 {
+        let _ = conn.execute("ALTER TABLE projects ADD COLUMN ticket_prefix TEXT NOT NULL DEFAULT 'JEF'", []);
+    }
+    let has_wf_policy: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('projects') WHERE name='workflow_policy'", [], |r| r.get(0)).unwrap_or(0);
+    if has_wf_policy == 0 {
+        let _ = conn.execute("ALTER TABLE projects ADD COLUMN workflow_policy TEXT NOT NULL DEFAULT ''", []);
+    }
+    let has_wf_mode: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('projects') WHERE name='workflow_mode'", [], |r| r.get(0)).unwrap_or(0);
+    if has_wf_mode == 0 {
+        let _ = conn.execute("ALTER TABLE projects ADD COLUMN workflow_mode TEXT NOT NULL DEFAULT 'custom'", []);
+    }
+    let has_dev_branch: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('projects') WHERE name='dev_branch'", [], |r| r.get(0)).unwrap_or(0);
+    if has_dev_branch == 0 {
+        let _ = conn.execute("ALTER TABLE projects ADD COLUMN dev_branch TEXT NOT NULL DEFAULT 'dev'", []);
+    }
+    let has_prot_branches: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('projects') WHERE name='protected_branches'", [], |r| r.get(0)).unwrap_or(0);
+    if has_prot_branches == 0 {
+        let _ = conn.execute("ALTER TABLE projects ADD COLUMN protected_branches TEXT NOT NULL DEFAULT 'main,master,prod'", []);
+    }
     conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id)", [])?;
+    let scols: Vec<String> = conn.prepare("PRAGMA table_info(project_statuses)")?.query_map([], |r| r.get(1))?.collect::<Result<Vec<_>,_>>()?;
+    if !scols.is_empty() && !scols.iter().any(|c| c=="description") { conn.execute("ALTER TABLE project_statuses ADD COLUMN description TEXT NOT NULL DEFAULT ''", [])?; }
+    if !scols.is_empty() && !scols.iter().any(|c| c=="wip_limit") { conn.execute("ALTER TABLE project_statuses ADD COLUMN wip_limit INTEGER NOT NULL DEFAULT 0", [])?; }
     conn.execute("CREATE INDEX IF NOT EXISTS idx_project_paths_primary ON project_paths(project_id, is_primary)", [])?;
     ensure_default_project(conn)?;
     conn.execute("UPDATE project_paths SET is_primary=1 WHERE rowid IN (SELECT MIN(rowid) FROM project_paths GROUP BY project_id HAVING SUM(is_primary)=0)", [])?;
@@ -299,13 +413,13 @@ fn init(conn: &Connection) -> SqlResult<()> {
 
 fn default_statuses() -> Vec<ProjectStatus> {
     vec![
-        ProjectStatus{key:"backlog".into(),label:"Backlog".into(),color:"#9AA3AD".into(),position:0,is_done:false,is_cancelled:false},
-        ProjectStatus{key:"ready".into(),label:"Ready".into(),color:"#2F5DA9".into(),position:1,is_done:false,is_cancelled:false},
-        ProjectStatus{key:"in_progress".into(),label:"In Progress".into(),color:"#C2410C".into(),position:2,is_done:false,is_cancelled:false},
-        ProjectStatus{key:"blocked".into(),label:"Blocked".into(),color:"#B42318".into(),position:3,is_done:false,is_cancelled:false},
-        ProjectStatus{key:"review".into(),label:"Review".into(),color:"#805AD5".into(),position:4,is_done:false,is_cancelled:false},
-        ProjectStatus{key:"done".into(),label:"Done".into(),color:"#2F7A4F".into(),position:5,is_done:true,is_cancelled:false},
-        ProjectStatus{key:"cancelled".into(),label:"Cancelled".into(),color:"#8B949E".into(),position:6,is_done:false,is_cancelled:true},
+        ProjectStatus{key:"backlog".into(),label:"Backlog".into(),color:"#9AA3AD".into(),description:"Untriaged work.".into(),position:0,is_done:false,is_cancelled:false,wip_limit:0},
+        ProjectStatus{key:"ready".into(),label:"To Do".into(),color:"#2F5DA9".into(),description:"To do - ready to be picked up.".into(),position:1,is_done:false,is_cancelled:false,wip_limit:0},
+        ProjectStatus{key:"in_progress".into(),label:"In Progress".into(),color:"#C2410C".into(),description:"Actively being worked on.".into(),position:2,is_done:false,is_cancelled:false,wip_limit:0},
+        ProjectStatus{key:"blocked".into(),label:"Blocked".into(),color:"#B42318".into(),description:"Blocked; needs unblock.".into(),position:3,is_done:false,is_cancelled:false,wip_limit:0},
+        ProjectStatus{key:"review".into(),label:"Review".into(),color:"#805AD5".into(),description:"Waiting for review/verification.".into(),position:4,is_done:false,is_cancelled:false,wip_limit:0},
+        ProjectStatus{key:"done".into(),label:"Done".into(),color:"#2F7A4F".into(),description:"Completed.".into(),position:5,is_done:true,is_cancelled:false,wip_limit:0},
+        ProjectStatus{key:"cancelled".into(),label:"Cancelled".into(),color:"#8B949E".into(),description:"Cancelled/won't do.".into(),position:6,is_done:false,is_cancelled:true,wip_limit:0},
     ]
 }
 
@@ -313,8 +427,8 @@ fn ensure_default_statuses(conn: &Connection, project_id: &str) -> SqlResult<()>
     let count: i64 = conn.query_row("SELECT COUNT(*) FROM project_statuses WHERE project_id=?1", params![project_id], |r| r.get(0)).unwrap_or(0);
     if count > 0 { return Ok(()); }
     for s in default_statuses() {
-        conn.execute("INSERT OR IGNORE INTO project_statuses(project_id,key,label,color,position,is_done,is_cancelled) VALUES(?1,?2,?3,?4,?5,?6,?7)",
-            params![project_id,s.key,s.label,s.color,s.position, if s.is_done{1}else{0}, if s.is_cancelled{1}else{0}])?;
+        conn.execute("INSERT OR IGNORE INTO project_statuses(project_id,key,label,color,description,position,is_done,is_cancelled,wip_limit) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            params![project_id,s.key,s.label,s.color,s.description,s.position, if s.is_done{1}else{0}, if s.is_cancelled{1}else{0}, s.wip_limit])?;
     }
     Ok(())
 }
@@ -328,10 +442,10 @@ fn ensure_default_statuses_all(conn: &Connection) -> SqlResult<()> {
 
 fn project_statuses(conn: &Connection, project_id: &str) -> SqlResult<Vec<ProjectStatus>> {
     ensure_default_statuses(conn, project_id)?;
-    let mut stmt = conn.prepare("SELECT key,label,color,position,is_done,is_cancelled FROM project_statuses WHERE project_id=?1 ORDER BY position, key")?;
+    let mut stmt = conn.prepare("SELECT key,label,color,description,position,is_done,is_cancelled,wip_limit FROM project_statuses WHERE project_id=?1 ORDER BY position, key")?;
     let rows = stmt.query_map(params![project_id], |r| Ok(ProjectStatus{
-        key:r.get(0)?, label:r.get(1)?, color:r.get(2)?, position:r.get(3)?,
-        is_done:r.get::<_,i64>(4)?!=0, is_cancelled:r.get::<_,i64>(5)?!=0,
+        key:r.get(0)?, label:r.get(1)?, color:r.get(2)?, description:r.get::<_,String>(3).unwrap_or_default(), position:r.get(4)?,
+        is_done:r.get::<_,i64>(5)?!=0, is_cancelled:r.get::<_,i64>(6)?!=0, wip_limit:r.get::<_,i64>(7).unwrap_or(0),
     }))?;
     let mut out=vec![]; for r in rows { out.push(r?); } Ok(out)
 }
@@ -505,11 +619,32 @@ fn resolve_project_id(conn: &Connection, requested: Option<String>) -> SqlResult
     ensure_default_project(conn)
 }
 
+fn normalize_ticket_prefix(raw: &str) -> String {
+    let clean: String = raw
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_uppercase())
+        .take(8)
+        .collect();
+    if clean.is_empty() { "JEF".to_string() } else { clean }
+}
+
+fn project_ticket_prefix(conn: &Connection, project_id: &str) -> String {
+    let raw: Option<String> = conn
+        .query_row("SELECT ticket_prefix FROM projects WHERE id=?1", params![project_id], |r| r.get(0))
+        .optional()
+        .ok()
+        .flatten();
+    normalize_ticket_prefix(raw.as_deref().unwrap_or("JEF"))
+}
+
 pub fn create_task(input: TaskInput, actor: &str, harness: &str) -> SqlResult<Task> {
     let conn = open()?;
-    let id = format!("JEF-{}", &uuid::Uuid::new_v4().simple().to_string()[..8].to_uppercase());
     let ts = now();
     let project_id = resolve_project_id(&conn, input.project_id)?;
+    let prefix = project_ticket_prefix(&conn, &project_id);
+    let id = format!("{prefix}-{}", &uuid::Uuid::new_v4().simple().to_string()[..8].to_uppercase());
     let status = normalize_status_for_project(&conn, &project_id, &input.status.unwrap_or_else(|| "backlog".into()))?;
     let started_at = if status == "in_progress" { Some(ts.clone()) } else { None };
     let completed_at = if project_statuses(&conn,&project_id)?.iter().any(|x|x.key==status && x.is_done) { Some(ts.clone()) } else { None };
@@ -541,6 +676,129 @@ pub fn create_task(input: TaskInput, actor: &str, harness: &str) -> SqlResult<Ta
     Ok(get_task(&id)?.unwrap())
 }
 
+pub fn create_tasks_bulk(inputs: Vec<TaskInput>, actor: &str, harness: &str) -> SqlResult<Vec<Task>> {
+    let valid_inputs: Vec<TaskInput> = inputs
+        .into_iter()
+        .filter(|i| !i.title.trim().is_empty())
+        .collect();
+    if valid_inputs.is_empty() {
+        return Ok(vec![]);
+    }
+    let total = valid_inputs.len();
+    let audit_note = if total > 1 {
+        format!("Bulk import (batch of {total})")
+    } else {
+        "Bulk import".to_string()
+    };
+    let mut conn = open()?;
+    let ts = now();
+    let tx = conn.transaction()?;
+    let mut created_ids: Vec<String> = Vec::with_capacity(total);
+    for input in valid_inputs {
+        let project_id = resolve_project_id(&tx, input.project_id)?;
+        let prefix = project_ticket_prefix(&tx, &project_id);
+        let id = format!("{prefix}-{}", &uuid::Uuid::new_v4().simple().to_string()[..8].to_uppercase());
+        let status = normalize_status_for_project(&tx, &project_id, &input.status.unwrap_or_else(|| "backlog".into()))?;
+        let started_at = if status == "in_progress" { Some(ts.clone()) } else { None };
+        let completed_at = if project_statuses(&tx, &project_id)?.iter().any(|x| x.key == status && x.is_done) {
+            Some(ts.clone())
+        } else {
+            None
+        };
+        let repo_path = input.repo_path.unwrap_or_default();
+        if !repo_path.trim().is_empty() {
+            tx.execute(
+                "INSERT OR IGNORE INTO project_paths(project_id,path,created_at) VALUES(?1,?2,?3)",
+                params![project_id, repo_path, ts],
+            )?;
+        }
+        tx.execute(
+            "INSERT INTO tasks (id,project_id,title,description,status,priority,kind,repo_path,branch,owner,source_harness,session_id,acceptance,notes,claimed_by,lease_expires_at,created_at,updated_at,started_at,completed_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,'',NULL,?15,?16,?17,?18)",
+            params![
+                id,
+                project_id,
+                input.title.trim(),
+                input.description.unwrap_or_default(),
+                status,
+                input.priority.unwrap_or_else(|| "P2".into()),
+                input.kind.unwrap_or_else(|| "task".into()),
+                repo_path,
+                input.branch.unwrap_or_default(),
+                input.owner.unwrap_or_default(),
+                input.source_harness.unwrap_or_else(|| harness.into()),
+                input.session_id.unwrap_or_default(),
+                input.acceptance.unwrap_or_default(),
+                input.notes.unwrap_or_default(),
+                ts,
+                ts,
+                started_at,
+                completed_at
+            ],
+        )?;
+        log_event(&tx, &id, "created", None, Some(&status), actor, harness, &audit_note)?;
+        created_ids.push(id);
+    }
+    tx.commit()?;
+    let mut created = Vec::with_capacity(created_ids.len());
+    for id in created_ids {
+        if let Some(t) = get_task(&id)? {
+            created.push(t);
+        }
+    }
+    Ok(created)
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let trimmed = s.trim();
+    if trimmed.chars().count() <= max_chars {
+        trimmed.to_string()
+    } else {
+        let mut out: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}
+
+pub fn add_task_note(id: &str, note: &str, append: bool, actor: &str, harness: &str) -> SqlResult<Option<Task>> {
+    let Some(existing) = get_task(id)? else { return Ok(None); };
+    let trimmed = note.trim();
+    if trimmed.is_empty() {
+        return Ok(Some(existing));
+    }
+    let conn = open()?;
+    let ts = now();
+    let entry = if trimmed.starts_with('[') && trimmed.contains("] ") {
+        trimmed.to_string()
+    } else {
+        format!("[{ts}] {trimmed}")
+    };
+    let new_notes = if append {
+        if existing.notes.trim().is_empty() {
+            entry
+        } else {
+            format!("{}\n{}", existing.notes.trim_end(), entry)
+        }
+    } else {
+        trimmed.to_string()
+    };
+    conn.execute(
+        "UPDATE tasks SET notes=?1, updated_at=?2 WHERE id=?3",
+        params![new_notes, ts, id],
+    )?;
+    log_event(
+        &conn,
+        id,
+        "note",
+        Some(&existing.status),
+        Some(&existing.status),
+        actor,
+        harness,
+        &truncate_chars(trimmed, 1000),
+    )?;
+    Ok(get_task(id)?)
+}
+
 pub fn update_task(id: &str, patch: TaskPatch, actor: &str, harness: &str) -> SqlResult<Option<Task>> {
     let Some(existing) = get_task(id)? else { return Ok(None); };
     let conn = open()?;
@@ -548,15 +806,71 @@ pub fn update_task(id: &str, patch: TaskPatch, actor: &str, harness: &str) -> Sq
     let project_id = patch.project_id.filter(|s| !s.trim().is_empty()).unwrap_or(existing.project_id.clone());
     let status = normalize_status_for_project(&conn, &project_id, &patch.status.unwrap_or_else(|| existing.status.clone()))?;
     let from_status = existing.status.clone();
-    let started_at = if status == "in_progress" && existing.started_at.is_none() { Some(ts.clone()) } else { existing.started_at.clone() };
-    let is_done = project_statuses(&conn,&project_id)?.iter().any(|x|x.key==status && x.is_done);
-    let completed_at = if is_done { Some(ts.clone()) } else { None };
+    let title = patch.title.unwrap_or_else(|| existing.title.clone());
+    let description = patch.description.unwrap_or_else(|| existing.description.clone());
+    let priority = patch.priority.unwrap_or_else(|| existing.priority.clone());
+    let kind = patch.kind.unwrap_or_else(|| existing.kind.clone());
+    let branch = patch.branch.unwrap_or_else(|| existing.branch.clone());
+    let owner = patch.owner.unwrap_or_else(|| existing.owner.clone());
+    let source_harness = patch.source_harness.unwrap_or_else(|| existing.source_harness.clone());
+    let session_id = patch.session_id.unwrap_or_else(|| existing.session_id.clone());
+    let acceptance = patch.acceptance.unwrap_or_else(|| existing.acceptance.clone());
+    let notes = patch.notes.unwrap_or_else(|| existing.notes.clone());
     let claimed_by = patch.claimed_by.unwrap_or_else(|| existing.claimed_by.clone());
     let lease_expires_at = match patch.lease_expires_at {
         Some(v) => v,
         None => existing.lease_expires_at.clone(),
     };
-    let repo_path = patch.repo_path.unwrap_or(existing.repo_path.clone());
+    let repo_path = patch.repo_path.unwrap_or_else(|| existing.repo_path.clone());
+
+    let mut changes: Vec<String> = vec![];
+    if project_id != existing.project_id { changes.push("moved project".to_string()); }
+    if title != existing.title { changes.push("title updated".to_string()); }
+    if description != existing.description { changes.push("description updated".to_string()); }
+    if priority != existing.priority { changes.push(format!("priority: {} -> {}", existing.priority, priority)); }
+    if kind != existing.kind { changes.push(format!("kind: {} -> {}", existing.kind, kind)); }
+    if repo_path != existing.repo_path { changes.push("repo path updated".to_string()); }
+    if branch != existing.branch {
+        if branch.trim().is_empty() {
+            changes.push("branch cleared".to_string());
+        } else {
+            changes.push(format!("branch: {}", truncate_chars(&branch, 80)));
+        }
+    }
+    if owner != existing.owner { changes.push(format!("owner: {}", if owner.trim().is_empty() { "unassigned" } else { owner.trim() })); }
+    if source_harness != existing.source_harness { changes.push(format!("harness: {}", source_harness.trim())); }
+    if session_id != existing.session_id { changes.push("session updated".to_string()); }
+    if acceptance != existing.acceptance { changes.push("acceptance updated".to_string()); }
+    if claimed_by != existing.claimed_by {
+        changes.push(format!("claimed by: {}", if claimed_by.trim().is_empty() { "unassigned" } else { claimed_by.trim() }));
+    }
+    let lease_changed = lease_expires_at != existing.lease_expires_at;
+    let notes_changed = notes != existing.notes;
+    let appended_note = if notes_changed {
+        let old_trim = existing.notes.trim_end();
+        if old_trim.is_empty() {
+            Some(notes.trim().to_string())
+        } else if let Some(rest) = notes.strip_prefix(old_trim) {
+            let trimmed_rest = rest.trim();
+            if !trimmed_rest.is_empty() {
+                Some(trimmed_rest.to_string())
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    if from_status == status && changes.is_empty() && !notes_changed && !lease_changed {
+        return Ok(Some(existing));
+    }
+
+    let started_at = if status == "in_progress" && existing.started_at.is_none() { Some(ts.clone()) } else { existing.started_at.clone() };
+    let is_done = project_statuses(&conn,&project_id)?.iter().any(|x|x.key==status && x.is_done);
+    let completed_at = if is_done { Some(ts.clone()) } else { None };
     if !repo_path.trim().is_empty() {
         conn.execute("INSERT OR IGNORE INTO project_paths(project_id,path,created_at) VALUES(?1,?2,?3)", params![project_id, repo_path, ts])?;
     }
@@ -564,18 +878,18 @@ pub fn update_task(id: &str, patch: TaskPatch, actor: &str, harness: &str) -> Sq
         "UPDATE tasks SET project_id=?1,title=?2,description=?3,status=?4,priority=?5,kind=?6,repo_path=?7,branch=?8,owner=?9,source_harness=?10,session_id=?11,acceptance=?12,notes=?13,claimed_by=?14,lease_expires_at=?15,updated_at=?16,started_at=?17,completed_at=?18 WHERE id=?19",
         params![
             project_id,
-            patch.title.unwrap_or(existing.title),
-            patch.description.unwrap_or(existing.description),
+            title,
+            description,
             status,
-            patch.priority.unwrap_or(existing.priority),
-            patch.kind.unwrap_or(existing.kind),
+            priority,
+            kind,
             repo_path,
-            patch.branch.unwrap_or(existing.branch),
-            patch.owner.unwrap_or(existing.owner),
-            patch.source_harness.unwrap_or(existing.source_harness),
-            patch.session_id.unwrap_or(existing.session_id),
-            patch.acceptance.unwrap_or(existing.acceptance),
-            patch.notes.unwrap_or(existing.notes),
+            branch,
+            owner,
+            source_harness,
+            session_id,
+            acceptance,
+            notes,
             claimed_by,
             lease_expires_at,
             ts,
@@ -585,9 +899,26 @@ pub fn update_task(id: &str, patch: TaskPatch, actor: &str, harness: &str) -> Sq
         ],
     )?;
     if from_status != status {
-        log_event(&conn, id, "status_changed", Some(&from_status), Some(&status), actor, harness, "")?;
+        if notes_changed {
+            changes.push("notes updated".to_string());
+        }
+        let summary = truncate_chars(&changes.join(" · "), 500);
+        log_event(&conn, id, "status_changed", Some(&from_status), Some(&status), actor, harness, &summary)?;
+    } else if notes_changed && changes.is_empty() {
+        if let Some(added) = appended_note {
+            log_event(&conn, id, "note", Some(&from_status), Some(&status), actor, harness, &truncate_chars(&added, 1000))?;
+        } else {
+            log_event(&conn, id, "updated", Some(&from_status), Some(&status), actor, harness, "notes updated")?;
+        }
     } else {
-        log_event(&conn, id, "updated", Some(&from_status), Some(&status), actor, harness, "")?;
+        if notes_changed {
+            changes.push("notes updated".to_string());
+        }
+        if changes.is_empty() && lease_changed {
+            changes.push("lease updated".to_string());
+        }
+        let summary = truncate_chars(&changes.join(" · "), 500);
+        log_event(&conn, id, "updated", Some(&from_status), Some(&status), actor, harness, &summary)?;
     }
     Ok(get_task(id)?)
 }
@@ -654,25 +985,53 @@ pub fn stats(project_id: Option<String>) -> SqlResult<BoardStats> {
 
 pub fn list_projects() -> SqlResult<Vec<Project>> {
     let conn = open()?;
-    let mut stmt = conn.prepare("SELECT * FROM projects ORDER BY COALESCE(last_opened_at, updated_at) DESC, name ASC")?;
+    let mut stmt = conn.prepare("SELECT * FROM projects ORDER BY position ASC, created_at ASC, id ASC")?;
     let rows = stmt.query_map([], |r| {
-        Ok((r.get::<_, String>("id")?, r.get::<_, String>("name")?, r.get::<_, String>("description")?, r.get::<_, String>("created_at")?, r.get::<_, String>("updated_at")?, r.get::<_, Option<String>>("last_opened_at")?))
+        let prefix = normalize_ticket_prefix(&r.get::<_, String>("ticket_prefix").unwrap_or_else(|_| "JEF".into()));
+        let workflow_policy = r.get::<_, String>("workflow_policy").unwrap_or_default();
+        let workflow_mode = r.get::<_, String>("workflow_mode").unwrap_or_else(|_| "custom".into());
+        let dev_branch = r.get::<_, String>("dev_branch").unwrap_or_else(|_| "dev".into());
+        let protected_branches = r.get::<_, String>("protected_branches").unwrap_or_else(|_| "main,master,prod".into());
+        Ok((
+            r.get::<_, String>("id")?,
+            r.get::<_, String>("name")?,
+            r.get::<_, String>("description")?,
+            prefix,
+            workflow_policy,
+            workflow_mode,
+            dev_branch,
+            protected_branches,
+            r.get::<_, String>("created_at")?,
+            r.get::<_, String>("updated_at")?,
+            r.get::<_, Option<String>>("last_opened_at")?,
+        ))
     })?;
     let mut out = vec![];
     for row in rows {
-        let (id,name,description,created_at,updated_at,last_opened_at) = row?;
+        let (id,name,description,ticket_prefix,workflow_policy,workflow_mode,dev_branch,protected_branches,created_at,updated_at,last_opened_at) = row?;
         let (primary_path, paths) = project_paths(&conn, &id)?;
         let statuses = project_statuses(&conn, &id)?;
-        out.push(Project { id, name, description, created_at, updated_at, last_opened_at, primary_path, paths, statuses });
+        out.push(Project { id, name, description, ticket_prefix, workflow_policy, workflow_mode, dev_branch, protected_branches, created_at, updated_at, last_opened_at, primary_path, paths, statuses });
     }
     Ok(out)
+}
+
+pub fn reorder_projects(project_ids: &[String]) -> SqlResult<Vec<Project>> {
+    let mut conn = open()?;
+    let tx = conn.transaction()?;
+    for (i, id) in project_ids.iter().enumerate() {
+        tx.execute("UPDATE projects SET position=?1 WHERE id=?2", params![i as i64, id])?;
+    }
+    tx.commit()?;
+    list_projects()
 }
 
 pub fn create_project(input: ProjectInput) -> SqlResult<Project> {
     let conn = open()?;
     let ts = now();
     let id = format!("PRJ-{}", &uuid::Uuid::new_v4().simple().to_string()[..8].to_uppercase());
-    conn.execute("INSERT INTO projects(id,name,description,created_at,updated_at,last_opened_at) VALUES(?1,?2,?3,?4,?5,?6)", params![id, input.name.trim(), input.description.unwrap_or_default(), ts, ts, ts])?;
+    let prefix = normalize_ticket_prefix(input.ticket_prefix.as_deref().unwrap_or("JEF"));
+    conn.execute("INSERT INTO projects(id,name,description,ticket_prefix,created_at,updated_at,last_opened_at) VALUES(?1,?2,?3,?4,?5,?6,?7)", params![id, input.name.trim(), input.description.unwrap_or_default(), prefix, ts, ts, ts])?;
     ensure_default_statuses(&conn, &id)?;
     if let Some(paths) = input.paths {
         let mut first = true;
@@ -690,17 +1049,76 @@ pub fn create_project(input: ProjectInput) -> SqlResult<Project> {
 }
 
 pub fn set_project_statuses(project_id: &str, statuses: Vec<ProjectStatus>) -> SqlResult<Option<Project>> {
-    let conn = open()?;
+    set_project_statuses_with_migration(project_id, statuses, std::collections::HashMap::new(), "user", "ui")
+}
+
+pub fn set_project_statuses_with_migration(
+    project_id: &str,
+    statuses: Vec<ProjectStatus>,
+    migrations: std::collections::HashMap<String, String>,
+    actor: &str,
+    harness: &str,
+) -> SqlResult<Option<Project>> {
+    let mut conn = open()?;
     let exists: i64 = conn.query_row("SELECT COUNT(*) FROM projects WHERE id=?1", params![project_id], |r| r.get(0)).unwrap_or(0);
     if exists == 0 { return Ok(None); }
-    conn.execute("DELETE FROM project_statuses WHERE project_id=?1", params![project_id])?;
+    let ts = now();
+    let tx = conn.transaction()?;
+    tx.execute("DELETE FROM project_statuses WHERE project_id=?1", params![project_id])?;
     for (i, s) in statuses.iter().enumerate() {
         let key = s.key.trim();
         if key.is_empty() { continue; }
-        conn.execute("INSERT OR REPLACE INTO project_statuses(project_id,key,label,color,position,is_done,is_cancelled) VALUES(?1,?2,?3,?4,?5,?6,?7)",
-            params![project_id, key, s.label.trim(), s.color.trim(), i as i64, if s.is_done {1} else {0}, if s.is_cancelled {1} else {0}])?;
+        tx.execute(
+            "INSERT OR REPLACE INTO project_statuses(project_id,key,label,color,description,position,is_done,is_cancelled,wip_limit) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            params![project_id, key, s.label.trim(), s.color.trim(), s.description.trim(), i as i64, if s.is_done {1} else {0}, if s.is_cancelled {1} else {0}, if s.wip_limit < 0 { 0 } else { s.wip_limit }],
+        )?;
     }
-    ensure_default_statuses(&conn, project_id)?;
+    ensure_default_statuses(&tx, project_id)?;
+    let saved_statuses = project_statuses(&tx, project_id)?;
+    if !migrations.is_empty() && !saved_statuses.is_empty() {
+        let fallback_key = saved_statuses[0].key.clone();
+        for (from_key, raw_to_key) in migrations {
+            let from_trimmed = from_key.trim();
+            if from_trimmed.is_empty() { continue; }
+            let target = saved_statuses
+                .iter()
+                .find(|s| s.key == raw_to_key.trim())
+                .map(|s| s.key.clone())
+                .unwrap_or_else(|| fallback_key.clone());
+            if from_trimmed == target { continue; }
+            let target_is_done = saved_statuses.iter().any(|s| s.key == target && s.is_done);
+            let task_rows: Vec<(String, Option<String>)> = {
+                let mut stmt = tx.prepare("SELECT id, started_at FROM tasks WHERE project_id=?1 AND status=?2")?;
+                let mapped = stmt.query_map(params![project_id, from_trimmed], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                let mut v = vec![];
+                for row in mapped { v.push(row?); }
+                v
+            };
+            for (tid, existing_started) in task_rows {
+                let started_at = if target == "in_progress" && existing_started.is_none() {
+                    Some(ts.clone())
+                } else {
+                    existing_started
+                };
+                let completed_at = if target_is_done { Some(ts.clone()) } else { None };
+                tx.execute(
+                    "UPDATE tasks SET status=?1, updated_at=?2, started_at=?3, completed_at=?4 WHERE id=?5",
+                    params![target, ts, started_at, completed_at, tid],
+                )?;
+                log_event(
+                    &tx,
+                    &tid,
+                    "status_changed",
+                    Some(from_trimmed),
+                    Some(&target),
+                    actor,
+                    harness,
+                    "Migrated via board column settings",
+                )?;
+            }
+        }
+    }
+    tx.commit()?;
     Ok(list_projects()?.into_iter().find(|p| p.id == project_id))
 }
 
@@ -709,7 +1127,7 @@ pub fn open_project(id: &str) -> SqlResult<Option<Project>> {
     let exists: i64 = conn.query_row("SELECT COUNT(*) FROM projects WHERE id=?1", params![id], |r| r.get(0)).unwrap_or(0);
     if exists == 0 { return Ok(None); }
     let ts = now();
-    conn.execute("UPDATE projects SET last_opened_at=?1, updated_at=?1 WHERE id=?2", params![ts, id])?;
+    conn.execute("UPDATE projects SET last_opened_at=?1 WHERE id=?2", params![ts, id])?;
     set_state(&conn, "active_project_id", id)?;
     Ok(list_projects()?.into_iter().find(|p| p.id == id))
 }
@@ -722,6 +1140,16 @@ pub fn rename_project(id: &str, name: &str) -> SqlResult<Option<Project>> {
     if name.is_empty() { return Ok(list_projects()?.into_iter().find(|p| p.id == id)); }
     let ts = now();
     conn.execute("UPDATE projects SET name=?1, updated_at=?2 WHERE id=?3", params![name, ts, id])?;
+    Ok(list_projects()?.into_iter().find(|p| p.id == id))
+}
+
+pub fn set_project_prefix(id: &str, prefix: &str) -> SqlResult<Option<Project>> {
+    let conn = open()?;
+    let exists: i64 = conn.query_row("SELECT COUNT(*) FROM projects WHERE id=?1", params![id], |r| r.get(0)).unwrap_or(0);
+    if exists == 0 { return Ok(None); }
+    let clean = normalize_ticket_prefix(prefix);
+    let ts = now();
+    conn.execute("UPDATE projects SET ticket_prefix=?1, updated_at=?2 WHERE id=?3", params![clean, ts, id])?;
     Ok(list_projects()?.into_iter().find(|p| p.id == id))
 }
 
@@ -749,7 +1177,11 @@ pub fn remove_project_path(project_id: &str, path: &str) -> SqlResult<Option<Pro
 pub fn set_primary_project_path(project_id: &str, path: &str) -> SqlResult<Option<Project>> {
     let conn = open()?;
     let ts = now();
-    conn.execute("UPDATE project_paths SET is_primary=CASE WHEN path=?2 THEN 1 ELSE 0 END WHERE project_id=?1", params![project_id, path.trim()])?;
+    let trimmed = path.trim();
+    if !trimmed.is_empty() {
+        conn.execute("INSERT OR IGNORE INTO project_paths(project_id,path,created_at,is_primary) VALUES(?1,?2,?3,1)", params![project_id, trimmed, ts])?;
+        conn.execute("UPDATE project_paths SET is_primary=CASE WHEN path=?2 THEN 1 ELSE 0 END WHERE project_id=?1", params![project_id, trimmed])?;
+    }
     ensure_primary_path(&conn, project_id)?;
     conn.execute("UPDATE projects SET updated_at=?1 WHERE id=?2", params![ts, project_id])?;
     Ok(list_projects()?.into_iter().find(|p| p.id == project_id))
@@ -790,7 +1222,7 @@ pub fn set_active_project(id: &str) -> SqlResult<Option<String>> {
     let exists: i64 = conn.query_row("SELECT COUNT(*) FROM projects WHERE id=?1", params![id], |r| r.get(0)).unwrap_or(0);
     if exists == 0 { return Ok(None); }
     let ts = now();
-    conn.execute("UPDATE projects SET last_opened_at=?1, updated_at=?1 WHERE id=?2", params![ts, id])?;
+    conn.execute("UPDATE projects SET last_opened_at=?1 WHERE id=?2", params![ts, id])?;
     set_state(&conn, "active_project_id", id)?;
     Ok(Some(id.into()))
 }
@@ -802,4 +1234,551 @@ pub fn list_events(task_id: &str) -> SqlResult<Vec<TaskEvent>> {
     let mut out = vec![];
     for r in rows { out.push(r?); }
     Ok(out)
+}
+
+fn normalize_branch_list(raw: &str) -> String {
+    let mut seen = HashSet::new();
+    let mut out = vec![];
+    for part in raw.split(|c: char| c == ',' || c == ';' || c == '\n') {
+        let b = part.trim();
+        if !b.is_empty() && seen.insert(b.to_lowercase()) {
+            out.push(b.to_string());
+        }
+    }
+    out.join(",")
+}
+
+pub fn set_project_workflow_policy(
+    id: &str,
+    workflow_policy: &str,
+    workflow_mode: &str,
+    dev_branch: &str,
+    protected_branches: &str,
+) -> SqlResult<Option<Project>> {
+    let conn = open()?;
+    let exists: i64 = conn.query_row("SELECT COUNT(*) FROM projects WHERE id=?1", params![id], |r| r.get(0)).unwrap_or(0);
+    if exists == 0 { return Ok(None); }
+    let ts = now();
+    let mode = if workflow_mode.trim().is_empty() { "custom" } else { workflow_mode.trim() };
+    let dev_b = dev_branch.trim();
+    let prot_b = normalize_branch_list(protected_branches);
+    conn.execute(
+        "UPDATE projects SET workflow_policy=?1, workflow_mode=?2, dev_branch=?3, protected_branches=?4, updated_at=?5 WHERE id=?6",
+        params![workflow_policy.trim(), mode, dev_b, prot_b, ts, id],
+    )?;
+    Ok(list_projects()?.into_iter().find(|p| p.id == id))
+}
+
+pub fn export_project_workflow_md(id: &str) -> Result<String, String> {
+    let projects = list_projects().map_err(|e| e.to_string())?;
+    let Some(p) = projects.into_iter().find(|x| x.id == id) else {
+        return Err("Project not found".into());
+    };
+    let primary = p.primary_path.trim();
+    if primary.is_empty() {
+        return Err("Project has no primary working directory set".into());
+    }
+    let dir = PathBuf::from(primary).join(".jefecito");
+    fs::create_dir_all(&dir).map_err(|e| format!("Failed to create .jefecito dir: {e}"))?;
+    let target = dir.join("WORKFLOW.md");
+    let prot_yaml = p
+        .protected_branches
+        .split(',')
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("\"{s}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let policy_body = if p.workflow_policy.trim().is_empty() {
+        format!(
+            "- Work autonomously on feature branches (`feat/{prefix}-<id>-<slug>`).\n- Integrate verified work into `{dev}`.\n- **HARD STOP**: Request explicit human confirmation in Jefecito (`jefecito gate request <TICKET_ID> --gate merge_prod --branch <branch>`) before merging or pushing to protected branches ([{prot}]).",
+            prefix = p.ticket_prefix,
+            dev = if p.dev_branch.trim().is_empty() { "dev" } else { p.dev_branch.trim() },
+            prot = p.protected_branches
+        )
+    } else {
+        p.workflow_policy.clone()
+    };
+    let content = format!(
+        "---\nproject: \"{}\"\nticket_prefix: \"{}\"\nworkflow_mode: \"{}\"\ndev_branch: \"{}\"\nprotected_branches: [{}]\n---\n\n# {} — Agent Workflow & Autonomy Policy\n\n{}\n\n## Jefecito Approval Gate Commands\n- Request human confirmation before protected merge:\n  `jefecito gate request <TICKET_ID> --gate merge_prod --branch <target_branch> --summary \"summary + verification\"`\n- Check gate status before merging/pushing:\n  `jefecito gate check <TICKET_ID> --branch <target_branch>`\n",
+        p.name, p.ticket_prefix, p.workflow_mode, p.dev_branch, prot_yaml, p.name, policy_body
+    );
+    fs::write(&target, content).map_err(|e| format!("Failed to write WORKFLOW.md: {e}"))?;
+    Ok(target.to_string_lossy().to_string())
+}
+
+fn row_to_approval(row: &Row<'_>) -> SqlResult<TaskApproval> {
+    Ok(TaskApproval {
+        id: row.get("id")?,
+        task_id: row.get("task_id")?,
+        project_id: row.get("project_id")?,
+        gate_key: row.get("gate_key")?,
+        target_branch: row.get("target_branch")?,
+        commit_sha: row.get("commit_sha")?,
+        status: row.get("status")?,
+        summary: row.get("summary")?,
+        diff_stat: row.get("diff_stat")?,
+        requested_by: row.get("requested_by")?,
+        requested_harness: row.get("requested_harness")?,
+        decided_by: row.get("decided_by")?,
+        decision_note: row.get("decision_note")?,
+        created_at: row.get("created_at")?,
+        decided_at: row.get("decided_at")?,
+    })
+}
+
+fn collect_git_snapshot(repo_path: &str, target_branch: &str) -> (String, String) {
+    let trimmed = repo_path.trim();
+    if trimmed.is_empty() { return (String::new(), String::new()); }
+    let pb = PathBuf::from(trimmed);
+    if !pb.exists() { return (String::new(), String::new()); }
+    let sha = git_cmd(&pb)
+        .args(["rev-parse", "--short", "HEAD"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    let mut stat = String::new();
+    if !target_branch.trim().is_empty() {
+        let range = format!("{}..HEAD", target_branch.trim());
+        if let Ok(o) = git_cmd(&pb).args(["diff", "--stat", &range]).output() {
+            if o.status.success() {
+                stat = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            }
+        }
+    }
+    if stat.is_empty() {
+        if let Ok(o) = git_cmd(&pb).args(["show", "--stat", "--oneline", "-1"]).output() {
+            if o.status.success() {
+                stat = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            }
+        }
+    }
+    if stat.len() > 2000 { stat.truncate(2000); }
+    (sha, stat)
+}
+
+pub fn request_task_approval(
+    task_id: &str,
+    gate_key: &str,
+    target_branch: &str,
+    summary: &str,
+    actor: &str,
+    harness: &str,
+) -> SqlResult<Option<TaskApproval>> {
+    let Some(task) = get_task(task_id)? else { return Ok(None); };
+    let conn = open()?;
+    let id = format!("APR-{}", &uuid::Uuid::new_v4().simple().to_string()[..8].to_uppercase());
+    let ts = now();
+    let gate = if gate_key.trim().is_empty() { "merge_prod" } else { gate_key.trim() };
+    let branch = target_branch.trim();
+    let (commit_sha, diff_stat) = collect_git_snapshot(&task.repo_path, branch);
+    conn.execute(
+        "INSERT INTO task_approvals (id,task_id,project_id,gate_key,target_branch,commit_sha,status,summary,diff_stat,requested_by,requested_harness,decided_by,decision_note,created_at,decided_at)
+         VALUES (?1,?2,?3,?4,?5,?6,'pending',?7,?8,?9,?10,'','',?11,NULL)",
+        params![id, task.id, task.project_id, gate, branch, commit_sha, summary.trim(), diff_stat, actor, harness, ts],
+    )?;
+    log_event(
+        &conn,
+        &task.id,
+        "gate_requested",
+        Some(&task.status),
+        Some(&task.status),
+        actor,
+        harness,
+        &format!("gate={gate} branch={branch} sha={commit_sha} {}", summary.trim()),
+    )?;
+    conn.query_row("SELECT * FROM task_approvals WHERE id=?1", params![id], row_to_approval).optional()
+}
+
+pub fn list_task_approvals(
+    task_id: Option<String>,
+    project_id: Option<String>,
+    status: Option<String>,
+) -> SqlResult<Vec<TaskApproval>> {
+    let conn = open()?;
+    let mut sql = String::from("SELECT * FROM task_approvals WHERE 1=1");
+    let mut p: Vec<Box<dyn rusqlite::ToSql>> = vec![];
+    if let Some(tid) = task_id.filter(|s| !s.trim().is_empty()) {
+        sql.push_str(" AND task_id = ?");
+        p.push(Box::new(tid));
+    }
+    if let Some(pid) = project_id.filter(|s| !s.trim().is_empty() && s != "all") {
+        sql.push_str(" AND project_id = ?");
+        p.push(Box::new(pid));
+    }
+    if let Some(st) = status.filter(|s| !s.trim().is_empty() && s != "all") {
+        sql.push_str(" AND status = ?");
+        p.push(Box::new(st));
+    }
+    sql.push_str(" ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, created_at DESC LIMIT 200");
+    let mut stmt = conn.prepare(&sql)?;
+    let refs: Vec<&dyn rusqlite::ToSql> = p.iter().map(|b| b.as_ref()).collect();
+    let rows = stmt.query_map(refs.as_slice(), row_to_approval)?;
+    let mut out = vec![];
+    for r in rows { out.push(r?); }
+    Ok(out)
+}
+
+pub fn decide_task_approval(
+    approval_id: &str,
+    decision: &str,
+    note: &str,
+    actor: &str,
+) -> SqlResult<Option<TaskApproval>> {
+    let conn = open()?;
+    let Some(existing) = conn
+        .query_row("SELECT * FROM task_approvals WHERE id=?1", params![approval_id], row_to_approval)
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    let status = match decision.trim().to_lowercase().as_str() {
+        "approve" | "approved" => "approved",
+        _ => "rejected",
+    };
+    let ts = now();
+    conn.execute(
+        "UPDATE task_approvals SET status=?1, decided_by=?2, decision_note=?3, decided_at=?4 WHERE id=?5",
+        params![status, actor, note.trim(), ts, approval_id],
+    )?;
+    log_event(
+        &conn,
+        &existing.task_id,
+        if status == "approved" { "gate_approved" } else { "gate_rejected" },
+        None,
+        None,
+        actor,
+        "ui",
+        &format!("gate={} branch={} {}", existing.gate_key, existing.target_branch, note.trim()),
+    )?;
+    conn.query_row("SELECT * FROM task_approvals WHERE id=?1", params![approval_id], row_to_approval).optional()
+}
+
+pub fn check_gate(project_id: Option<String>, task_id: Option<String>, target_branch: &str) -> SqlResult<GateCheckResult> {
+    let conn = open()?;
+    let branch = target_branch.trim();
+    let pid = if let Some(ref tid) = task_id {
+        conn.query_row("SELECT project_id FROM tasks WHERE id=?1", params![tid], |r| r.get::<_, String>(0))
+            .optional()?
+            .unwrap_or_default()
+    } else {
+        project_id.unwrap_or_default()
+    };
+    let protected_raw: String = if !pid.is_empty() {
+        conn.query_row("SELECT protected_branches FROM projects WHERE id=?1", params![pid], |r| r.get(0))
+            .optional()?
+            .unwrap_or_else(|| "main,master,prod".into())
+    } else {
+        "main,master,prod".into()
+    };
+    let is_protected = protected_raw
+        .split(',')
+        .map(|s| s.trim().to_lowercase())
+        .any(|b| !b.is_empty() && b == branch.to_lowercase());
+    if !is_protected {
+        return Ok(GateCheckResult {
+            allowed: true,
+            requires_approval: false,
+            target_branch: branch.to_string(),
+            reason: format!("Branch '{branch}' is inside the autonomous integration zone."),
+            approval_id: None,
+        });
+    }
+    let approved_id: Option<String> = if let Some(ref tid) = task_id {
+        conn.query_row(
+            "SELECT id FROM task_approvals WHERE task_id=?1 AND status='approved' AND (target_branch='' OR LOWER(target_branch)=LOWER(?2)) ORDER BY decided_at DESC LIMIT 1",
+            params![tid, branch],
+            |r| r.get(0),
+        ).optional()?
+    } else if !pid.is_empty() {
+        conn.query_row(
+            "SELECT id FROM task_approvals WHERE project_id=?1 AND status='approved' AND (target_branch='' OR LOWER(target_branch)=LOWER(?2)) ORDER BY decided_at DESC LIMIT 1",
+            params![pid, branch],
+            |r| r.get(0),
+        ).optional()?
+    } else {
+        None
+    };
+    if let Some(aid) = approved_id {
+        Ok(GateCheckResult {
+            allowed: true,
+            requires_approval: true,
+            target_branch: branch.to_string(),
+            reason: format!("Approved for protected branch '{branch}' (gate {aid})."),
+            approval_id: Some(aid),
+        })
+    } else {
+        Ok(GateCheckResult {
+            allowed: false,
+            requires_approval: true,
+            target_branch: branch.to_string(),
+            reason: format!("Blocked by Jefecito workflow policy: protected branch '{branch}' requires explicit human confirmation in Jefecito."),
+            approval_id: None,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    fn with_temp_db<F: FnOnce()>(name: &str, f: F) {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let db_file = std::env::temp_dir().join(format!(
+            "jefecito_test_{}_{}.db",
+            name,
+            uuid::Uuid::new_v4().simple()
+        ));
+        let prev = std::env::var("JEFECITO_DB").ok();
+        std::env::set_var("JEFECITO_DB", &db_file);
+        f();
+        match prev {
+            Some(v) => std::env::set_var("JEFECITO_DB", v),
+            None => std::env::remove_var("JEFECITO_DB"),
+        }
+        let _ = fs::remove_file(&db_file);
+        let _ = fs::remove_file(db_file.with_extension("db-wal"));
+        let _ = fs::remove_file(db_file.with_extension("db-shm"));
+    }
+
+    fn empty_patch() -> TaskPatch {
+        TaskPatch {
+            project_id: None,
+            title: None,
+            description: None,
+            status: None,
+            priority: None,
+            kind: None,
+            repo_path: None,
+            branch: None,
+            owner: None,
+            source_harness: None,
+            session_id: None,
+            acceptance: None,
+            notes: None,
+            claimed_by: None,
+            lease_expires_at: None,
+        }
+    }
+
+    #[test]
+    fn add_task_note_appends_timestamped_entry_and_logs_note_event() {
+        with_temp_db("note_event", || {
+            let task = create_task(
+                TaskInput {
+                    project_id: None,
+                    title: "Verify note logging".into(),
+                    description: None,
+                    status: Some("in_progress".into()),
+                    priority: Some("P1".into()),
+                    kind: None,
+                    repo_path: None,
+                    branch: None,
+                    owner: None,
+                    source_harness: None,
+                    session_id: None,
+                    acceptance: None,
+                    notes: None,
+                },
+                "tester",
+                "test",
+            )
+            .expect("create task");
+
+            let updated = add_task_note(&task.id, "Implemented parser + unit tests", true, "agent", "cli")
+                .expect("add note")
+                .expect("task exists");
+            assert!(updated.notes.contains("Implemented parser + unit tests"));
+            assert!(updated.notes.starts_with('['));
+
+            let events = list_events(&task.id).expect("list events");
+            let latest = events.first().expect("latest event");
+            assert_eq!(latest.event_type, "note");
+            assert_eq!(latest.actor, "agent");
+            assert_eq!(latest.harness, "cli");
+            assert_eq!(latest.note, "Implemented parser + unit tests");
+        });
+    }
+
+    #[test]
+    fn update_task_logs_field_diff_and_skips_noop_blur() {
+        with_temp_db("update_diff", || {
+            let task = create_task(
+                TaskInput {
+                    project_id: None,
+                    title: "Initial title".into(),
+                    description: None,
+                    status: Some("ready".into()),
+                    priority: Some("P2".into()),
+                    kind: None,
+                    repo_path: None,
+                    branch: None,
+                    owner: None,
+                    source_harness: None,
+                    session_id: None,
+                    acceptance: None,
+                    notes: None,
+                },
+                "user",
+                "ui",
+            )
+            .expect("create task");
+
+            let before_count = list_events(&task.id).expect("events").len();
+            // No-op update (same title) should not log a phantom event
+            let mut noop = empty_patch();
+            noop.title = Some("Initial title".into());
+            update_task(&task.id, noop, "user", "ui").expect("noop update");
+            assert_eq!(list_events(&task.id).expect("events").len(), before_count);
+
+            // Priority + branch update should log a readable diff summary
+            let mut patch = empty_patch();
+            patch.priority = Some("P0".into());
+            patch.branch = Some("feat/JEF-123-updates".into());
+            update_task(&task.id, patch, "user", "ui").expect("real update");
+
+            let events = list_events(&task.id).expect("events");
+            assert_eq!(events.len(), before_count + 1);
+            assert_eq!(events[0].event_type, "updated");
+            assert!(events[0].note.contains("priority: P2 -> P0"));
+            assert!(events[0].note.contains("branch: feat/JEF-123-updates"));
+        });
+    }
+
+    #[test]
+    fn migrate_project_statuses_moves_tickets_and_logs_events() {
+        with_temp_db("migrate_statuses", || {
+            let proj = create_project(ProjectInput {
+                name: "Migration Project".into(),
+                description: None,
+                paths: None,
+                ticket_prefix: Some("MIG".into()),
+            })
+            .expect("create project");
+
+            let t1 = create_task(
+                TaskInput {
+                    project_id: Some(proj.id.clone()),
+                    title: "Move from blocked".into(),
+                    description: None,
+                    status: Some("blocked".into()),
+                    priority: Some("P1".into()),
+                    kind: None,
+                    repo_path: None,
+                    branch: None,
+                    owner: None,
+                    source_harness: None,
+                    session_id: None,
+                    acceptance: None,
+                    notes: None,
+                },
+                "user",
+                "ui",
+            )
+            .expect("create task 1");
+
+            let new_statuses = vec![
+                ProjectStatus { key: "todo".into(), label: "To Do".into(), color: "#2F5DA9".into(), description: "".into(), position: 0, is_done: false, is_cancelled: false, wip_limit: 0 },
+                ProjectStatus { key: "doing".into(), label: "Doing".into(), color: "#C2410C".into(), description: "".into(), position: 1, is_done: false, is_cancelled: false, wip_limit: 0 },
+                ProjectStatus { key: "done".into(), label: "Done".into(), color: "#2F7A4F".into(), description: "".into(), position: 2, is_done: true, is_cancelled: false, wip_limit: 0 },
+            ];
+            let mut migrations = std::collections::HashMap::new();
+            migrations.insert("blocked".to_string(), "doing".to_string());
+
+            let updated_proj = set_project_statuses_with_migration(&proj.id, new_statuses, migrations, "user", "ui")
+                .expect("migrate")
+                .expect("project exists");
+            assert_eq!(updated_proj.statuses.len(), 3);
+
+            let reloaded = get_task(&t1.id).expect("get task").expect("exists");
+            assert_eq!(reloaded.status, "doing");
+
+            let events = list_events(&t1.id).expect("events");
+            assert_eq!(events[0].event_type, "status_changed");
+            assert_eq!(events[0].from_status.as_deref(), Some("blocked"));
+            assert_eq!(events[0].to_status.as_deref(), Some("doing"));
+            assert!(events[0].note.contains("Migrated via board column settings"));
+        });
+    }
+
+    #[test]
+    fn create_tasks_bulk_inserts_atomically_and_logs_audit_note() {
+        with_temp_db("bulk_create", || {
+            let proj = create_project(ProjectInput {
+                name: "Bulk Project".into(),
+                description: None,
+                paths: None,
+                ticket_prefix: Some("BLK".into()),
+            })
+            .expect("create project");
+
+            let created = create_tasks_bulk(
+                vec![
+                    TaskInput {
+                        project_id: Some(proj.id.clone()),
+                        title: "First bulk ticket".into(),
+                        description: Some("Details 1".into()),
+                        status: Some("ready".into()),
+                        priority: Some("P1".into()),
+                        kind: None,
+                        repo_path: None,
+                        branch: None,
+                        owner: None,
+                        source_harness: None,
+                        session_id: None,
+                        acceptance: None,
+                        notes: None,
+                    },
+                    TaskInput {
+                        project_id: Some(proj.id.clone()),
+                        title: "   ".into(), // blank should be skipped safely
+                        description: None,
+                        status: Some("ready".into()),
+                        priority: None,
+                        kind: None,
+                        repo_path: None,
+                        branch: None,
+                        owner: None,
+                        source_harness: None,
+                        session_id: None,
+                        acceptance: None,
+                        notes: None,
+                    },
+                    TaskInput {
+                        project_id: Some(proj.id.clone()),
+                        title: "Second bulk ticket".into(),
+                        description: None,
+                        status: Some("done".into()),
+                        priority: Some("P2".into()),
+                        kind: None,
+                        repo_path: None,
+                        branch: None,
+                        owner: None,
+                        source_harness: None,
+                        session_id: None,
+                        acceptance: None,
+                        notes: None,
+                    },
+                ],
+                "user",
+                "ui",
+            )
+            .expect("bulk create");
+
+            assert_eq!(created.len(), 2);
+            assert!(created[0].id.starts_with("BLK-"));
+            assert_eq!(created[0].priority, "P1");
+            assert_eq!(created[1].status, "done");
+            assert!(created[1].completed_at.is_some());
+
+            let events = list_events(&created[0].id).expect("events");
+            assert_eq!(events[0].event_type, "created");
+            assert!(events[0].note.contains("Bulk import (batch of 2)"));
+        });
+    }
 }

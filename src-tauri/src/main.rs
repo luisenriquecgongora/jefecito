@@ -2,70 +2,105 @@
 
 mod api;
 mod db;
+mod logger;
 
-use db::{BoardStats, Project, ProjectInput, Task, TaskEvent, TaskInput, TaskPatch};
+use db::{BoardStats, GateCheckResult, Project, ProjectInput, Task, TaskApproval, TaskEvent, TaskInput, TaskPatch};
 use serde::Serialize;
-use tauri::{Emitter, menu::{MenuBuilder, SubmenuBuilder}};
+use tauri::{Emitter, Manager, menu::{MenuBuilder, SubmenuBuilder}};
 
 #[derive(Serialize)]
 struct ApiError { message: String }
 impl From<rusqlite::Error> for ApiError {
     fn from(e: rusqlite::Error) -> Self { ApiError { message: e.to_string() } }
 }
+impl From<String> for ApiError {
+    fn from(message: String) -> Self { ApiError { message } }
+}
 
-#[tauri::command]
-fn list_tasks(status: Option<String>, repo: Option<String>, q: Option<String>, project_id: Option<String>) -> Result<Vec<Task>, ApiError> {
-    db::list_tasks(status, repo, q, project_id).map_err(Into::into)
+async fn run_blocking<T, F>(f: F) -> Result<T, ApiError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, ApiError> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| ApiError { message: e.to_string() })?
 }
 
 #[tauri::command]
-fn get_task(id: String) -> Result<Option<Task>, ApiError> {
-    db::get_task(&id).map_err(Into::into)
+async fn list_tasks(status: Option<String>, repo: Option<String>, q: Option<String>, project_id: Option<String>) -> Result<Vec<Task>, ApiError> {
+    run_blocking(move || db::list_tasks(status, repo, q, project_id).map_err(Into::into)).await
 }
 
 #[tauri::command]
-fn create_task(input: TaskInput) -> Result<Task, ApiError> {
-    db::create_task(input, "user", "ui").map_err(Into::into)
+async fn get_task(id: String) -> Result<Option<Task>, ApiError> {
+    run_blocking(move || db::get_task(&id).map_err(Into::into)).await
 }
 
 #[tauri::command]
-fn update_task(id: String, patch: TaskPatch) -> Result<Option<Task>, ApiError> {
-    db::update_task(&id, patch, "user", "ui").map_err(Into::into)
+async fn create_task(input: TaskInput) -> Result<Task, ApiError> {
+    run_blocking(move || db::create_task(input, "user", "ui").map_err(Into::into)).await
 }
 
 #[tauri::command]
-fn delete_task(id: String) -> Result<bool, ApiError> {
-    db::delete_task(&id).map_err(Into::into)
+async fn create_tasks_bulk(inputs: Vec<TaskInput>) -> Result<Vec<Task>, ApiError> {
+    run_blocking(move || db::create_tasks_bulk(inputs, "user", "ui").map_err(Into::into)).await
 }
 
 #[tauri::command]
-fn claim_task(id: String, actor: Option<String>, harness: Option<String>, session_id: Option<String>, lease_minutes: Option<i64>) -> Result<Option<Task>, ApiError> {
-    db::claim_task(
-        &id,
-        &actor.unwrap_or_else(|| "user".into()),
-        &harness.unwrap_or_else(|| "ui".into()),
-        &session_id.unwrap_or_else(|| "".into()),
-        lease_minutes.unwrap_or(60),
-    ).map_err(Into::into)
+async fn update_task(id: String, patch: TaskPatch) -> Result<Option<Task>, ApiError> {
+    run_blocking(move || db::update_task(&id, patch, "user", "ui").map_err(Into::into)).await
 }
 
 #[tauri::command]
-fn next_task(repo: Option<String>, project_id: Option<String>) -> Result<Option<Task>, ApiError> {
-    db::next_task(repo, project_id).map_err(Into::into)
+async fn add_task_note(id: String, note: String, append: Option<bool>, actor: Option<String>, harness: Option<String>) -> Result<Option<Task>, ApiError> {
+    run_blocking(move || {
+        db::add_task_note(
+            &id,
+            &note,
+            append.unwrap_or(true),
+            &actor.unwrap_or_else(|| "user".into()),
+            &harness.unwrap_or_else(|| "ui".into()),
+        ).map_err(Into::into)
+    }).await
 }
 
 #[tauri::command]
-fn board_stats(project_id: Option<String>) -> Result<BoardStats, ApiError> {
-    db::stats(project_id).map_err(Into::into)
+async fn delete_task(id: String) -> Result<bool, ApiError> {
+    run_blocking(move || db::delete_task(&id).map_err(Into::into)).await
 }
 
 #[tauri::command]
-fn list_events(task_id: String) -> Result<Vec<TaskEvent>, ApiError> {
-    db::list_events(&task_id).map_err(Into::into)
+async fn claim_task(id: String, actor: Option<String>, harness: Option<String>, session_id: Option<String>, lease_minutes: Option<i64>) -> Result<Option<Task>, ApiError> {
+    run_blocking(move || {
+        db::claim_task(
+            &id,
+            &actor.unwrap_or_else(|| "user".into()),
+            &harness.unwrap_or_else(|| "ui".into()),
+            &session_id.unwrap_or_else(|| "".into()),
+            lease_minutes.unwrap_or(60),
+        ).map_err(Into::into)
+    }).await
 }
+
 #[tauri::command]
-fn git_history(task_id: String) -> Result<Vec<db::GitCommit>, ApiError> {
-    db::git_history(&task_id).map_err(Into::into)
+async fn next_task(repo: Option<String>, project_id: Option<String>) -> Result<Option<Task>, ApiError> {
+    run_blocking(move || db::next_task(repo, project_id).map_err(Into::into)).await
+}
+
+#[tauri::command]
+async fn board_stats(project_id: Option<String>) -> Result<BoardStats, ApiError> {
+    run_blocking(move || db::stats(project_id).map_err(Into::into)).await
+}
+
+#[tauri::command]
+async fn list_events(task_id: String) -> Result<Vec<TaskEvent>, ApiError> {
+    run_blocking(move || db::list_events(&task_id).map_err(Into::into)).await
+}
+
+#[tauri::command]
+async fn git_history(task_id: String) -> Result<Vec<db::GitCommit>, ApiError> {
+    run_blocking(move || db::git_history(&task_id).map_err(Into::into)).await
 }
 
 #[tauri::command]
@@ -74,37 +109,168 @@ fn db_info() -> Result<String, ApiError> {
 }
 
 #[tauri::command]
-fn list_projects() -> Result<Vec<Project>, ApiError> { db::list_projects().map_err(Into::into) }
+async fn list_projects() -> Result<Vec<Project>, ApiError> {
+    run_blocking(|| db::list_projects().map_err(Into::into)).await
+}
 #[tauri::command]
-fn create_project(input: ProjectInput) -> Result<Project, ApiError> { db::create_project(input).map_err(Into::into) }
+async fn create_project(input: ProjectInput) -> Result<Project, ApiError> {
+    run_blocking(move || db::create_project(input).map_err(Into::into)).await
+}
 #[tauri::command]
-fn open_project(id: String) -> Result<Option<Project>, ApiError> { db::open_project(&id).map_err(Into::into) }
+async fn open_project(id: String) -> Result<Option<Project>, ApiError> {
+    run_blocking(move || db::open_project(&id).map_err(Into::into)).await
+}
 #[tauri::command]
-fn rename_project(id: String, name: String) -> Result<Option<Project>, ApiError> { db::rename_project(&id, &name).map_err(Into::into) }
+async fn rename_project(id: String, name: String) -> Result<Option<Project>, ApiError> {
+    run_blocking(move || db::rename_project(&id, &name).map_err(Into::into)).await
+}
 #[tauri::command]
-fn set_project_statuses(project_id: String, statuses: Vec<db::ProjectStatus>) -> Result<Option<Project>, ApiError> { db::set_project_statuses(&project_id, statuses).map_err(Into::into) }
+async fn set_project_prefix(id: String, prefix: String) -> Result<Option<Project>, ApiError> {
+    run_blocking(move || db::set_project_prefix(&id, &prefix).map_err(Into::into)).await
+}
 #[tauri::command]
-fn add_project_path(project_id: String, path: String) -> Result<Option<Project>, ApiError> { db::add_project_path(&project_id, &path).map_err(Into::into) }
+async fn set_project_workflow_policy(
+    id: String,
+    workflow_policy: String,
+    workflow_mode: String,
+    dev_branch: String,
+    protected_branches: String,
+) -> Result<Option<Project>, ApiError> {
+    run_blocking(move || db::set_project_workflow_policy(&id, &workflow_policy, &workflow_mode, &dev_branch, &protected_branches).map_err(Into::into)).await
+}
 #[tauri::command]
-fn remove_project_path(project_id: String, path: String) -> Result<Option<Project>, ApiError> { db::remove_project_path(&project_id, &path).map_err(Into::into) }
+async fn export_project_workflow_md(id: String) -> Result<String, ApiError> {
+    run_blocking(move || db::export_project_workflow_md(&id).map_err(Into::into)).await
+}
 #[tauri::command]
-fn set_primary_project_path(project_id: String, path: String) -> Result<Option<Project>, ApiError> { db::set_primary_project_path(&project_id, &path).map_err(Into::into) }
+async fn request_task_approval(
+    task_id: String,
+    gate_key: String,
+    target_branch: String,
+    summary: String,
+    actor: Option<String>,
+    harness: Option<String>,
+) -> Result<Option<TaskApproval>, ApiError> {
+    run_blocking(move || {
+        db::request_task_approval(
+            &task_id,
+            &gate_key,
+            &target_branch,
+            &summary,
+            &actor.unwrap_or_else(|| "user".into()),
+            &harness.unwrap_or_else(|| "ui".into()),
+        ).map_err(Into::into)
+    }).await
+}
 #[tauri::command]
-fn update_project_path(project_id: String, old_path: String, new_path: String) -> Result<Option<Project>, ApiError> { db::update_project_path(&project_id, &old_path, &new_path).map_err(Into::into) }
+async fn list_task_approvals(task_id: Option<String>, project_id: Option<String>, status: Option<String>) -> Result<Vec<TaskApproval>, ApiError> {
+    run_blocking(move || db::list_task_approvals(task_id, project_id, status).map_err(Into::into)).await
+}
 #[tauri::command]
-fn get_active_project() -> Result<Option<String>, ApiError> { db::get_active_project_id().map_err(Into::into) }
+async fn decide_task_approval(approval_id: String, decision: String, note: Option<String>, actor: Option<String>) -> Result<Option<TaskApproval>, ApiError> {
+    run_blocking(move || {
+        db::decide_task_approval(
+            &approval_id,
+            &decision,
+            &note.unwrap_or_default(),
+            &actor.unwrap_or_else(|| "user".into()),
+        ).map_err(Into::into)
+    }).await
+}
 #[tauri::command]
-fn set_active_project(id: String) -> Result<Option<String>, ApiError> { db::set_active_project(&id).map_err(Into::into) }
+async fn check_gate(project_id: Option<String>, task_id: Option<String>, target_branch: String) -> Result<GateCheckResult, ApiError> {
+    run_blocking(move || db::check_gate(project_id, task_id, &target_branch).map_err(Into::into)).await
+}
+#[tauri::command]
+async fn set_project_statuses(project_id: String, statuses: Vec<db::ProjectStatus>) -> Result<Option<Project>, ApiError> {
+    run_blocking(move || db::set_project_statuses(&project_id, statuses).map_err(Into::into)).await
+}
+#[tauri::command]
+async fn migrate_project_statuses(
+    project_id: String,
+    statuses: Vec<db::ProjectStatus>,
+    migrations: std::collections::HashMap<String, String>,
+) -> Result<Option<Project>, ApiError> {
+    run_blocking(move || db::set_project_statuses_with_migration(&project_id, statuses, migrations, "user", "ui").map_err(Into::into)).await
+}
+#[tauri::command]
+async fn add_project_path(project_id: String, path: String) -> Result<Option<Project>, ApiError> {
+    run_blocking(move || db::add_project_path(&project_id, &path).map_err(Into::into)).await
+}
+#[tauri::command]
+async fn remove_project_path(project_id: String, path: String) -> Result<Option<Project>, ApiError> {
+    run_blocking(move || db::remove_project_path(&project_id, &path).map_err(Into::into)).await
+}
+#[tauri::command]
+async fn set_primary_project_path(project_id: String, path: String) -> Result<Option<Project>, ApiError> {
+    run_blocking(move || db::set_primary_project_path(&project_id, &path).map_err(Into::into)).await
+}
+#[tauri::command]
+async fn update_project_path(project_id: String, old_path: String, new_path: String) -> Result<Option<Project>, ApiError> {
+    run_blocking(move || db::update_project_path(&project_id, &old_path, &new_path).map_err(Into::into)).await
+}
+#[tauri::command]
+async fn get_active_project() -> Result<Option<String>, ApiError> {
+    run_blocking(|| db::get_active_project_id().map_err(Into::into)).await
+}
+#[tauri::command]
+async fn set_active_project(id: String) -> Result<Option<String>, ApiError> {
+    run_blocking(move || db::set_active_project(&id).map_err(Into::into)).await
+}
+#[tauri::command]
+async fn reorder_projects(project_ids: Vec<String>) -> Result<Vec<Project>, ApiError> {
+    run_blocking(move || db::reorder_projects(&project_ids).map_err(Into::into)).await
+}
+
+#[tauri::command]
+fn log_from_ui(level: String, message: String, context: Option<String>) {
+    let ctx = context.map(|c| format!(" ({c})")).unwrap_or_default();
+    logger::log(&level.to_uppercase(), "ui", &format!("{message}{ctx}"));
+}
+
+#[tauri::command]
+fn open_logs_folder() -> Result<(), ApiError> {
+    let path = logger::log_path();
+    let folder = path.parent().unwrap_or(&path);
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("explorer").arg(folder).spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(folder).spawn();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(folder).spawn();
+    }
+    Ok(())
+}
 
 fn main() {
-    api::start_server();
+    logger::init();
+    logger::info("lifecycle", "Initializing Tauri application...");
+
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            logger::info("lifecycle", "Second instance launch detected; focusing primary window");
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.show();
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            logger::info("lifecycle", "Tauri setup hook started, launching API server...");
+            api::start_server();
             let file = SubmenuBuilder::new(app, "File")
                 .text("new_project", "New Project...")
                 .text("open_project_dialog", "Open/Switch Project...")
                 .text("rename_project", "Rename Project...")
                 .text("project_paths", "Project Paths / Location...")
+                .separator()
+                .text("open_logs", "Open Logs Folder...")
                 .separator()
                 .text("reload", "Reload")
                 .separator()
@@ -125,15 +291,25 @@ fn main() {
             app.set_menu(menu)?;
             app.on_menu_event(move |app_handle, event| {
                 let id = event.id().0.as_str();
-                let _ = app_handle.emit("menu-action", id);
+                if id == "open_logs" {
+                    let _ = open_logs_folder();
+                } else {
+                    let _ = app_handle.emit("menu-action", id);
+                }
             });
+            logger::info("lifecycle", "Tauri window setup complete");
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            logger::info("window", &format!("Window {:?} event: {:?}", window.label(), event));
         })
         .invoke_handler(tauri::generate_handler![
             list_tasks,
             get_task,
             create_task,
+            create_tasks_bulk,
             update_task,
+            add_task_note,
             delete_task,
             claim_task,
             next_task,
@@ -145,14 +321,41 @@ fn main() {
             create_project,
             open_project,
             rename_project,
+            set_project_prefix,
+            set_project_workflow_policy,
+            export_project_workflow_md,
+            request_task_approval,
+            list_task_approvals,
+            decide_task_approval,
+            check_gate,
             set_project_statuses,
+            migrate_project_statuses,
             add_project_path,
             remove_project_path,
             set_primary_project_path,
             update_project_path,
             get_active_project,
-            set_active_project
+            set_active_project,
+            reorder_projects,
+            log_from_ui,
+            open_logs_folder
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Jefecito");
+        .build(tauri::generate_context!())
+        .expect("error while building Jefecito app")
+        .run(|_app_handle, event| {
+            match event {
+                tauri::RunEvent::ExitRequested { code, .. } => {
+                    logger::info("lifecycle", &format!("RunEvent::ExitRequested (code: {code:?})"));
+                }
+                tauri::RunEvent::Exit => {
+                    logger::info("lifecycle", "RunEvent::Exit - application shutting down");
+                }
+                tauri::RunEvent::Ready => {
+                    logger::info("lifecycle", "RunEvent::Ready - main event loop running");
+                }
+                _ => {}
+            }
+        });
+
+    logger::info("lifecycle", "Tauri main event loop finished");
 }

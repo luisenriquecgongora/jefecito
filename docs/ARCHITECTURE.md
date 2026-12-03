@@ -43,7 +43,7 @@ flowchart LR
 
 | Part | Folder | What it does | Talks to |
 | :--- | :--- | :--- | :--- |
-| Desktop UI | `src/` | Command board, project workflow config, task detail, git history view | Tauri commands |
+| Desktop UI | `src/` | Command board, project workflow config, tabbed task detail (`Details`, `Latest Updates`, `Git & Log`), continuation/handoff prompt builder (`src/ticketUpdates.ts`) | Tauri commands |
 | Tauri backend | `src-tauri/src/main.rs` | Native app, commands, menu, API startup | DB layer, API |
 | HTTP API | `src-tauri/src/api.rs` | Local token-protected API for CLI/agents | DB layer, `api.json` |
 | DB layer | `src-tauri/src/db.rs` | Schema/migrations, projects/status workflows, tasks/events, git history | SQLite, local git |
@@ -53,7 +53,7 @@ flowchart LR
 
 | To change... | Look in | Notes |
 | :--- | :--- | :--- |
-| Board/detail UX | `src/App.tsx`, `src/styles.css` | Keep status rendering dynamic from project workflow. |
+| Board/detail UX, continuation prompts, bulk import & column migration | `src/App.tsx`, `src/ticketUpdates.ts`, `src/bulkImport.ts`, `src/workflowMigration.ts`, `src/styles.css` | Keep status rendering dynamic per project; keep Latest Updates & continuation prompt unified; support multi-format bulk import with staging preview & dedup; migrate affected tickets before removing/re-keying columns. |
 | Task/project workflow behavior | `src-tauri/src/db.rs`, `src-tauri/src/main.rs` | Update migrations/defaults carefully; DB is user-local. |
 | Local API contract | `src-tauri/src/api.rs`, `cli/jefecito.py`, `src/api.ts` | Keep Tauri/API/CLI behavior aligned. |
 | Git/branch history | `src-tauri/src/db.rs`, `src/App.tsx` | Degrade gracefully when repoPath is missing/invalid. |

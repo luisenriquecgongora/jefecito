@@ -121,6 +121,18 @@ async fn project_graph(project_id: String, repo: Option<String>, limit: Option<u
     run_blocking(move || workspace::project_graph(&project_id, repo, limit, all_branches.unwrap_or(false)).map_err(Into::into)).await
 }
 #[tauri::command]
+async fn sync_deployments(project_id: String) -> Result<deploy::SyncReport, ApiError> {
+    run_blocking(move || deploy::sync_github(&project_id).map_err(Into::into)).await
+}
+#[tauri::command]
+async fn mark_deployed(project_id: String, repo: String, environment: String, rev: String, note: Option<String>) -> Result<db::Deployment, ApiError> {
+    run_blocking(move || deploy::mark_deployed(&project_id, &repo, &environment, &rev, "manual", "user", &note.unwrap_or_default()).map_err(Into::into)).await
+}
+#[tauri::command]
+async fn list_deployments(project_id: String, repo: Option<String>, environment: Option<String>, limit: Option<usize>) -> Result<Vec<db::Deployment>, ApiError> {
+    run_blocking(move || db::list_deployments(&project_id, repo, environment, limit.unwrap_or(100)).map_err(Into::into)).await
+}
+#[tauri::command]
 async fn project_matrix(project_id: String) -> Result<workspace::PromotionMatrix, ApiError> {
     run_blocking(move || workspace::project_matrix(&project_id).map_err(Into::into)).await
 }
@@ -346,6 +358,9 @@ fn main() {
             project_repos,
             ticket_trace,
             project_matrix,
+            sync_deployments,
+            mark_deployed,
+            list_deployments,
             project_graph,
             set_task_parent,
             list_children,

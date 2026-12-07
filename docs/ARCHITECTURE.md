@@ -52,7 +52,7 @@ flowchart LR
 | HTTP API | `src-tauri/src/api.rs` | Local token-protected API for CLI/agents | DB layer, `api.json` |
 | DB layer | `src-tauri/src/db.rs` | Schema/migrations, projects/status workflows, tasks/events, git history | SQLite, local git |
 | CLI | `cli/` | Harness-agnostic task operations | HTTP API or SQLite |
-| Workspace layer | `src-tauri/src/workspace.rs` | Finds a project's repos (from a `*.repos` manifest in a project path or its parent, else git project paths; worktrees grouped by git common dir) and traces a ticket ID across them: branches, commits, and which promotion stages (`dev`, `master`, ...) contain it | Local git, manifest file |
+| Workspace layer | `src-tauri/src/workspace.rs` | Finds a project's repos (from a `*.repos` manifest in a project path or its parent, else git project paths; worktrees grouped by git common dir) and traces a ticket ID across them: branches, commits, and which promotion stages (`dev`, `master`, ...) contain it. Also builds the project's promotion matrix (every ticket × stage) with one `git log` per stage per repo | Local git, manifest file |
 
 ## Where to change what
 
@@ -63,3 +63,4 @@ flowchart LR
 | Local API contract | `src-tauri/src/api.rs`, `cli/jefecito.py`, `src/api.ts` | Keep Tauri/API/CLI behavior aligned. |
 | Git/branch history | `src-tauri/src/db.rs`, `src/App.tsx` | Degrade gracefully when repoPath is missing/invalid. |
 | Cross-repo ticket trace, project repos | `src-tauri/src/workspace.rs`, `src/TicketTracePanel.tsx`, `src/ticketTrace.ts` | The manifest is read, never written. Repos are matched by ticket ID, not `task.repoPath`. Stage refs prefer `origin/<stage>`, so run a fetch for fresh results. |
+| Promotion matrix (Graph view) | `src-tauri/src/workspace.rs` (`project_matrix`), `src/PromotionMatrix.tsx`, `src/matrixState.ts` | A cell is full only when every repo that touches the ticket *and* has that stage branch contains it; otherwise ◐. Ticket IDs are `PREFIX-` + 8 hex digits, prefixes from the project plus the manifest's `ticketPrefixes`. No prod column until deployments are tracked. |

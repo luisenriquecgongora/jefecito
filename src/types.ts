@@ -134,6 +134,31 @@ export interface TicketTrace {
   warnings: string[];
 }
 
+export interface MatrixCell {
+  stage: string;
+  /** Repos whose stage branch contains a commit mentioning the ticket. */
+  presentIn: string[];
+  /** Repos that touch the ticket and have this stage branch. */
+  expectedIn: string[];
+}
+
+export interface MatrixRow {
+  taskId: string;
+  branchIn: string[];
+  cells: MatrixCell[];
+  lastSeen: string;
+}
+
+export interface PromotionMatrix {
+  projectId: string;
+  manifestPath?: string | null;
+  prefixes: string[];
+  stages: string[];
+  scannedRepos: number;
+  rows: MatrixRow[];
+  warnings: string[];
+}
+
 export type CopyMode = "ref" | "prompt" | "continuation" | "handoff" | "coordinator";
 
 export type DetailTab = "details" | "updates" | "git";

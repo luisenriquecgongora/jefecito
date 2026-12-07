@@ -42,6 +42,7 @@ export const api = {
     invoke<import("./types").Project | null>("migrate_project_statuses", { projectId, statuses, migrations }),
   gitHistory: (taskId: string) => invoke<GitCommit[]>("git_history", { taskId }),
   projectRepos: (projectId: string) => invoke<import("./types").ProjectRepos>("project_repos", { projectId }),
+  projectMatrix: (projectId: string) => invoke<import("./types").PromotionMatrix>("project_matrix", { projectId }),
   ticketTrace: (taskId: string) => invoke<import("./types").TicketTrace>("ticket_trace", { taskId }),
   logFromUi: (level: string, message: string, context?: string) => invoke<void>("log_from_ui", { level, message, context }),
   openLogsFolder: () => invoke<void>("open_logs_folder"),

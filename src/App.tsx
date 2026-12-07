@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
 import { BoardStats, CopyMode, DetailTab, GitCommit, PRIORITIES, Priority, Project, ProjectStatus, Task, TaskApproval, TaskEvent } from "./types";
 import { TicketTracePanel } from "./TicketTracePanel";
+import { PromotionMatrix } from "./PromotionMatrix";
 import { buildLatestUpdates, COPY_MODE_INFO, copyModeTooltip, formatRelativeTime, formatTaskCopyText, isCommitLinkedToTask } from "./ticketUpdates";
 import { ColumnMigrationItem, computeColumnMigrations, normalizeWorkflowStatuses } from "./workflowMigration";
 import { buildNewTaskInput, EMPTY_STORED_DRAFT, hasDraftText, NEW_TASK_CREATE_MORE_KEY, NEW_TASK_DRAFT_KEY, parseStoredDraft } from "./newTask";
@@ -80,7 +81,7 @@ export default function App() {
   const [activeProjectId, setActiveProjectId] = useState<string>("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [events, setEvents] = useState<TaskEvent[]>([]);
-  const [view, setView] = useState<"board"|"list"|"now"|"inbox"|"archive">("board");
+  const [view, setView] = useState<"board"|"list"|"graph"|"now"|"inbox"|"archive">("board");
   const [q, setQ] = useState("");
   const [repoFilter, setRepoFilter] = useState("all");
   const [dbPath, setDbPath] = useState("");
@@ -315,6 +316,7 @@ export default function App() {
       else if (a === "reload") menuRef.current.refresh();
       else if (a === "view_board") menuRef.current.setView("board");
       else if (a === "view_list") menuRef.current.setView("list");
+      else if (a === "view_graph") menuRef.current.setView("graph");
       else if (a === "view_now") menuRef.current.setView("now");
       else if (a === "view_inbox") menuRef.current.setView("inbox");
       else if (a === "view_archive") menuRef.current.setView("archive");
@@ -591,6 +593,7 @@ export default function App() {
     { name: "Open logs folder", hint: "jefecito.log / diagnostics", run: () => api.openLogsFolder() },
     { name: "View: Board", hint: "kanban", run: () => setView("board") },
     { name: "View: List", hint: "table", run: () => setView("list") },
+    { name: "View: Graph", hint: "ticket x stage across repos", run: () => setView("graph") },
     { name: "View: Now", hint: "active", run: () => setView("now") },
     { name: "View: Inbox", hint: "backlog+ready", run: () => setView("inbox") },
     { name: "View: Archive", hint: "done/cancelled", run: () => setView("archive") },
@@ -730,7 +733,7 @@ export default function App() {
         <main className="main">
           <div className="main-head">
             <div className="main-head-left">
-              <strong style={{fontSize:14}}>{({now:"Now",inbox:"Inbox",board:"Board",list:"List",archive:"Archive"} as any)[view]}</strong>
+              <strong style={{fontSize:14}}>{({now:"Now",inbox:"Inbox",board:"Board",list:"List",graph:"Graph",archive:"Archive"} as any)[view]}</strong>
               <span className="pill">{visible.length} tasks</span>
               <span className="pill">{activeProject?.name || "Project"}</span>
               {repoFilter !== "all" && <span className="pill">{relRepo(repoFilter)}</span>}
@@ -738,12 +741,16 @@ export default function App() {
             <div className="kbar">
               <button className="ghost" onClick={() => setView("board")}>Board</button>
               <button className="ghost" onClick={() => setView("list")}>List</button>
+              <button className="ghost" onClick={() => setView("graph")} title="Which tickets are on a branch, in dev, in master... across the project's repos">Graph</button>
               <button className="ghost" onClick={() => openBoardSettings()} title="Configure board columns, WIP limits & workflow">⚙ Settings</button>
               <button className="ghost" onClick={() => { setPaletteOpen(true); setPaletteQ(""); }}>Ctrl+K</button>
             </div>
           </div>
           <div className="content">
-            {(() => {
+            {view === "graph" ? (activeProject
+              ? <PromotionMatrix projectId={activeProject.id} tasks={tasks} query={q} statusMeta={smap} onOpen={selectTask} />
+              : <div className="empty">Open a project to see its promotion graph.</div>
+            ) : (() => {
               const orphan = visible.filter(t => !smap[t.status]);
               const cols = (view === "board" ? boardStatuses : view === "now" ? statuses.filter(s=>!s.isDone&&!s.isCancelled).map(s=>s.key) : view === "inbox" ? ["backlog","ready"].filter(k=>smap[k]) : doneKeys) as string[];
               const renderCols = orphan.length ? [...cols, "__orphan__"] : cols;

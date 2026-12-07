@@ -11,7 +11,7 @@ use std::os::windows::process::CommandExt;
 
 static INITIALIZED_DBS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
 
-fn git_cmd(repo_path: &PathBuf) -> std::process::Command {
+pub(crate) fn git_cmd(repo_path: &PathBuf) -> std::process::Command {
     let mut cmd = std::process::Command::new("git");
     cmd.arg("-C").arg(repo_path);
     #[cfg(target_os = "windows")]

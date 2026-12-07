@@ -1,6 +1,6 @@
 ﻿#!/usr/bin/env python3
 """Jefecito CLI - harness-agnostic task command board interface."""
-import argparse, json, os, sqlite3, sys, uuid, urllib.request, urllib.error
+import argparse, json, os, sqlite3, subprocess, sys, uuid, urllib.request, urllib.error
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -132,6 +132,16 @@ def init(conn):
     if "position" not in tcols:
         conn.execute("ALTER TABLE tasks ADD COLUMN position INTEGER NOT NULL DEFAULT 0")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_id)")
+    conn.executescript("""
+    CREATE TABLE IF NOT EXISTS deployments (
+        id TEXT PRIMARY KEY, project_id TEXT NOT NULL, repo TEXT NOT NULL, environment TEXT NOT NULL,
+        commit_sha TEXT NOT NULL, deployed_at TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'manual',
+        external_id TEXT NOT NULL DEFAULT '', actor TEXT NOT NULL DEFAULT '', url TEXT NOT NULL DEFAULT '',
+        note TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_deploy_lookup ON deployments(project_id, repo, environment, deployed_at DESC);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_deploy_external ON deployments(source, external_id) WHERE external_id <> '';
+    """)
     ensure_default_project(conn)
     ensure_default_statuses_all(conn)
     conn.commit()
@@ -452,6 +462,55 @@ def cmd_project_repos(args):
         stale = f"  stale: {', '.join(r['staleBranches'])}" if r.get("staleBranches") else ""
         print(f"  {r['name']:<20} {' -> '.join(r.get('stages', [])) or '-':<16} worktrees:{len(r.get('worktrees', []))}{stale}{state}")
 
+def repo_dir(conn, pid, repo):
+    """Folder of a project repo by name: a project path with that name, or a sibling of one (manifest layout)."""
+    for r in conn.execute("SELECT path FROM project_paths WHERE project_id=?", (pid,)).fetchall():
+        p = Path(r["path"])
+        for cand in (p, p.parent / repo):
+            if cand.name == repo and (cand / ".git").exists(): return cand
+    return None
+
+def cmd_deploy(args):
+    """Deployments: mark (manual/script), list, sync (GitHub, needs the app)."""
+    pid_arg = urllib.request.quote(args.project)
+    if args.deploy_cmd == "sync":
+        res = api_request("POST", f"/api/projects/{pid_arg}/deployments/sync", {}, timeout=120)
+        if res is None: print(json.dumps(NEEDS_APP)); return
+        print(json.dumps(res, ensure_ascii=False)); return
+    if args.deploy_cmd == "list":
+        qs = f"limit={args.limit}" + (f"&repo={urllib.request.quote(args.repo)}" if args.repo else "") + (f"&env={urllib.request.quote(args.env)}" if args.env else "")
+        res = api_request("GET", f"/api/projects/{pid_arg}/deployments?{qs}")
+        if res is None:
+            conn = connect(); pid = resolve_project(conn, args.project)
+            sql = "SELECT * FROM deployments WHERE project_id=?"; p = [pid]
+            if args.repo: sql += " AND repo=?"; p.append(args.repo)
+            if args.env: sql += " AND environment=?"; p.append(args.env.strip().lower())
+            res = [{"repo": r["repo"], "environment": r["environment"], "commitSha": r["commit_sha"], "deployedAt": r["deployed_at"], "source": r["source"], "note": r["note"]}
+                   for r in conn.execute(sql + " ORDER BY deployed_at DESC LIMIT ?", p + [args.limit]).fetchall()]
+        if args.format == "json": print(json.dumps(res, ensure_ascii=False)); return
+        for d in res: print(f"{d['deployedAt'][:16]}  {d['environment']:<8} {d['repo']:<20} {d['commitSha'][:8]}  {d['source']:<7} {d.get('note','')}")
+        return
+    # mark
+    body = {"repo": args.repo, "environment": args.env, "rev": args.rev, "note": args.note or "", "actor": args.actor, "source": args.source}
+    res = api_request("POST", f"/api/projects/{pid_arg}/deployments", body, timeout=30)
+    if res is not None:
+        print(json.dumps(res, ensure_ascii=False)); return
+    conn = connect()
+    pid = resolve_project(conn, args.project)
+    if not pid: print(json.dumps({"error": f"project {args.project} not found"}), file=sys.stderr); sys.exit(2)
+    d = repo_dir(conn, pid, args.repo)
+    if not d: print(json.dumps({"error": f"repo {args.repo} not found among project paths"}), file=sys.stderr); sys.exit(2)
+    sha = None
+    for cand in (args.rev, f"origin/{args.rev}"):
+        out = subprocess.run(["git", "-C", str(d), "rev-parse", "-q", "--verify", f"{cand}^{{commit}}"], capture_output=True, text=True)
+        if out.returncode == 0: sha = out.stdout.strip(); break
+    if not sha: print(json.dumps({"error": f"{args.rev} is not a commit in {args.repo}"}), file=sys.stderr); sys.exit(2)
+    did = "DEP-" + uuid.uuid4().hex[:8].upper(); ts = now()
+    conn.execute("INSERT INTO deployments(id,project_id,repo,environment,commit_sha,deployed_at,source,external_id,actor,url,note,created_at) VALUES(?,?,?,?,?,?,?,'',?,'',?,?)",
+                 (did, pid, args.repo, (args.env or "prod").strip().lower(), sha, ts, args.source, args.actor, args.note or "", ts))
+    conn.commit()
+    print(json.dumps({"id": did, "projectId": pid, "repo": args.repo, "environment": (args.env or "prod").strip().lower(), "commitSha": sha, "deployedAt": ts, "source": args.source}, ensure_ascii=False))
+
 def cmd_project_graph(args):
     """One repo's history (stage + ticket branches) with ticket IDs per commit."""
     qs = f"limit={args.limit}" + (f"&repo={urllib.request.quote(args.repo)}" if args.repo else "") + ("&all=1" if args.all else "")
@@ -655,6 +714,10 @@ def main():
     prg=prsub.add_parser("graph", help="one repo's commit history with ticket IDs (needs the app running)"); prg.add_argument("id"); prg.add_argument("--repo"); prg.add_argument("--limit", type=int, default=100); prg.add_argument("--all", action="store_true", help="every branch, not only stage and ticket branches"); prg.add_argument("--format", choices=["json","text"], default="text"); prg.set_defaults(fn=cmd_project_graph)
     prm=prsub.add_parser("matrix", help="ticket x stage across repos (needs the app running)"); prm.add_argument("id"); prm.add_argument("--limit", type=int, default=50); prm.add_argument("--format", choices=["json","text"], default="text"); prm.set_defaults(fn=cmd_project_matrix)
     tr=sub.add_parser("trace", help="where a ticket's work is across repos and stages (needs the app running)"); tr.add_argument("id"); tr.add_argument("--format", choices=["json","text"], default="text"); tr.set_defaults(fn=cmd_trace)
+    dp=sub.add_parser("deploy", help="deployments: what is live per repo and environment"); dpsub=dp.add_subparsers(dest="deploy_cmd", required=True)
+    dpm=dpsub.add_parser("mark", help="record a deployment (manual or from a deploy script)"); dpm.add_argument("project"); dpm.add_argument("--repo", required=True); dpm.add_argument("--env", default="prod"); dpm.add_argument("--rev", default="HEAD", help="ref or SHA that was deployed"); dpm.add_argument("--note"); dpm.add_argument("--source", default="manual", choices=["manual","api"]); common(dpm); dpm.set_defaults(fn=cmd_deploy)
+    dpl=dpsub.add_parser("list"); dpl.add_argument("project"); dpl.add_argument("--repo"); dpl.add_argument("--env"); dpl.add_argument("--limit", type=int, default=20); dpl.add_argument("--format", choices=["json","text"], default="text"); dpl.set_defaults(fn=cmd_deploy)
+    dps=dpsub.add_parser("sync", help="import GitHub Deployments (Vercel, Render...) via gh (needs the app running)"); dps.add_argument("project"); dps.set_defaults(fn=cmd_deploy)
     gt=sub.add_parser("gate"); gtsub=gt.add_subparsers(dest="gate_cmd", required=True)
     gtr=gtsub.add_parser("request"); gtr.add_argument("id"); gtr.add_argument("--gate", default="merge_prod"); gtr.add_argument("--branch", default="master"); gtr.add_argument("--summary", default=""); common(gtr); gtr.set_defaults(fn=cmd_gate)
     gtc=gtsub.add_parser("check"); gtc.add_argument("id"); gtc.add_argument("--branch", required=True); gtc.set_defaults(fn=cmd_gate)

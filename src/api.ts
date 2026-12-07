@@ -47,6 +47,9 @@ export const api = {
   projectMatrix: (projectId: string) => invoke<import("./types").PromotionMatrix>("project_matrix", { projectId }),
   projectGraph: (projectId: string, repo?: string, limit?: number, allBranches?: boolean) =>
     invoke<import("./types").RepoGraph>("project_graph", { projectId, repo, limit, allBranches }),
+  syncDeployments: (projectId: string) => invoke<import("./types").DeploySyncReport>("sync_deployments", { projectId }),
+  markDeployed: (projectId: string, repo: string, environment: string, rev: string, note?: string) =>
+    invoke<import("./types").Deployment>("mark_deployed", { projectId, repo, environment, rev, note }),
   ticketTrace: (taskId: string) => invoke<import("./types").TicketTrace>("ticket_trace", { taskId }),
   logFromUi: (level: string, message: string, context?: string) => invoke<void>("log_from_ui", { level, message, context }),
   openLogsFolder: () => invoke<void>("open_logs_folder"),

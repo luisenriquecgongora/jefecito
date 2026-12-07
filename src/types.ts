@@ -156,11 +156,39 @@ export interface MatrixRow {
   lastSeen: string;
 }
 
+export interface Deployment {
+  id: string;
+  projectId: string;
+  repo: string;
+  environment: string;
+  commitSha: string;
+  deployedAt: string;
+  /** "github" (synced), "api" (a script) or "manual". */
+  source: string;
+  externalId: string;
+  actor: string;
+  url: string;
+  note: string;
+  createdAt: string;
+}
+
+export interface DeploySyncReport {
+  projectId: string;
+  checked: string[];
+  added: number;
+  matched: number;
+  warnings: string[];
+}
+
 export interface PromotionMatrix {
   projectId: string;
   manifestPath?: string | null;
   prefixes: string[];
   stages: string[];
+  /** Columns that come from deployments (e.g. "prod"), listed after the branch stages. */
+  environments: string[];
+  /** Latest deployment per repo and environment. */
+  deployments: Deployment[];
   scannedRepos: number;
   rows: MatrixRow[];
   warnings: string[];
@@ -185,6 +213,8 @@ export interface RepoGraph {
   refsWalked: number;
   commits: GraphCommit[];
   truncated: boolean;
+  /** Recent deployments of this repo, newest first. */
+  deployments: Deployment[];
   warnings: string[];
 }
 

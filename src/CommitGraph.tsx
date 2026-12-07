@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api } from "./api";
 import type { RepoGraph, Task } from "./types";
 import { highlightSet, layoutGraph } from "./graphLayout";
+import { deploymentsByCommit } from "./deployState";
 
 const ROW_H = 24;
 const LANE_W = 14;
@@ -29,6 +30,18 @@ export function CommitGraph({ projectId, onOpen }: { projectId: string; onOpen: 
   const [focus, setFocus] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [markFor, setMarkFor] = useState<{ hash: string; short: string } | null>(null);
+  const [markEnv, setMarkEnv] = useState("prod");
+  const [markNote, setMarkNote] = useState("");
+  const [markMsg, setMarkMsg] = useState("");
+
+  const markDeployed = () => {
+    if (!markFor || !graph) return;
+    setMarkMsg("");
+    api.markDeployed(projectId, graph.repo, markEnv, markFor.hash, markNote)
+      .then(d => { setMarkMsg(`Recorded: ${graph.repo} ${d.environment} = ${d.commitSha.slice(0, 8)}`); setMarkFor(null); setMarkNote(""); load(); })
+      .catch(e => setMarkMsg(String(e?.message || e)));
+  };
 
   const load = () => {
     setLoading(true);
@@ -64,6 +77,8 @@ export function CommitGraph({ projectId, onOpen }: { projectId: string; onOpen: 
     return m;
   }, [graph]);
 
+  const deploysAt = useMemo(() => deploymentsByCommit(graph?.deployments || [], (graph?.commits || []).map(c => c.hash)), [graph]);
+
   const commits = graph?.commits || [];
   const svgW = layout.width * LANE_W + 8;
   const x = (col: number) => 4 + col * LANE_W + LANE_W / 2;
@@ -95,6 +110,17 @@ export function CommitGraph({ projectId, onOpen }: { projectId: string; onOpen: 
         )}
       </div>
       {error && <div style={{ fontSize: 12, color: "var(--red)", marginBottom: 6 }}>{error}</div>}
+      {markFor && graph && (
+        <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", fontSize: 12, marginBottom: 8, padding: 6, border: "1px solid #dc2626", borderRadius: "var(--radius)" }}>
+          <span>🚀 Mark <span className="mono">{graph.repo} {markFor.short}</span> as deployed to</span>
+          <input value={markEnv} onChange={e => setMarkEnv(e.target.value)} style={{ width: 90 }} list="jef-envs" />
+          <datalist id="jef-envs"><option value="prod" /><option value="staging" /></datalist>
+          <input value={markNote} onChange={e => setMarkNote(e.target.value)} placeholder="note (optional): version, release..." style={{ flex: 1, minWidth: 160 }} />
+          <button className="primary" onClick={markDeployed} disabled={!markEnv.trim()}>Record</button>
+          <button className="ghost" onClick={() => setMarkFor(null)}>Cancel</button>
+        </div>
+      )}
+      {markMsg && <div className="muted" style={{ fontSize: 11, marginBottom: 6 }}>{markMsg}</div>}
       {graph?.warnings.map(w => <div key={w} style={{ fontSize: 11, color: "var(--accent)", marginBottom: 4 }}>⚠ {w}</div>)}
       {!graph && loading && <div className="muted" style={{ fontSize: 12 }}>Reading history...</div>}
       {graph && commits.length > 0 && (
@@ -142,8 +168,22 @@ export function CommitGraph({ projectId, onOpen }: { projectId: string; onOpen: 
                     onClick={() => byId.has(t) && onOpen(t)}
                   >{t}</button>
                 ))}
+                {(deploysAt.get(c.hash) || []).map((d, k) => (
+                  <span
+                    key={k}
+                    className="pill"
+                    style={{ flex: "none", fontSize: 10, borderColor: "#dc2626", color: "#dc2626", fontWeight: d.live ? 700 : 400, opacity: d.live ? 1 : 0.6 }}
+                    title={`${d.live ? "Live in" : "Was deployed to"} ${d.env} · ${d.at} · ${d.source}`}
+                  >🚀 {d.env}{d.live ? "" : ` ${fmtDay(d.at)}`}</span>
+                ))}
                 <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{c.subject}</span>
                 <span className="muted" style={{ marginLeft: "auto", flex: "none", paddingLeft: 8 }}>{c.author} · {fmtDay(c.date)}</span>
+                <button
+                  className="ghost"
+                  style={{ flex: "none", padding: "0 4px", fontSize: 11, opacity: 0.5 }}
+                  title="Mark this commit as deployed (e.g. to prod)"
+                  onClick={() => { setMarkFor({ hash: c.hash, short: c.shortHash }); setMarkMsg(""); }}
+                >🚀</button>
               </div>
             ))}
             {graph.truncated && <div className="muted" style={{ fontSize: 11, padding: 4 }}>Older history not loaded; raise the limit to see more.</div>}

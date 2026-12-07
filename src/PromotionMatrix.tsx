@@ -46,6 +46,20 @@ export function PromotionMatrix({ projectId, tasks, query, statusMeta, onOpen }:
   const [hideDone, setHideDone] = useState(false);
   const [onlyPartial, setOnlyPartial] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [syncing, setSyncing] = useState(false);
+  const [syncMsg, setSyncMsg] = useState("");
+
+  const sync = () => {
+    setSyncing(true);
+    setSyncMsg("");
+    api.syncDeployments(projectId)
+      .then(r => {
+        setSyncMsg(`GitHub: ${r.added} new deployment(s) from ${r.checked.join(", ") || "no repo"}` + (r.warnings.length ? ` · ${r.warnings.length} warning(s): ${r.warnings.join("; ")}` : ""));
+        load();
+      })
+      .catch(e => setSyncMsg(String(e?.message || e)))
+      .finally(() => setSyncing(false));
+  };
 
   const load = () => {
     setLoading(true);
@@ -141,6 +155,7 @@ export function PromotionMatrix({ projectId, tasks, query, statusMeta, onOpen }:
     <div style={{ padding: 4 }}>
       <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap", marginBottom: 8, fontSize: 12 }}>
         <button className="ghost" onClick={load} disabled={loading}>{loading ? "Scanning..." : "Refresh"}</button>
+        <button className="ghost" onClick={sync} disabled={syncing} title="Import successful GitHub Deployments (Vercel, Render...) through the gh CLI">{syncing ? "Syncing..." : "🚀 Sync deployments"}</button>
         <label><input type="checkbox" checked={hideDone} onChange={e => setHideDone(e.target.checked)} /> Hide fully promoted</label>
         <label><input type="checkbox" checked={onlyPartial} onChange={e => setOnlyPartial(e.target.checked)} /> Only half-promoted ({partialCount})</label>
         {matrix && (
@@ -152,6 +167,12 @@ export function PromotionMatrix({ projectId, tasks, query, statusMeta, onOpen }:
       <div className="muted" style={{ fontSize: 11, marginBottom: 8 }}>
         ● in every repo that touches the ticket · ◐ only in some (half-promoted) · ○ not yet · · stage not used. Epics roll up: ● only when every child is. Matched by ticket ID in branch names and commit messages.
       </div>
+      {syncMsg && <div style={{ fontSize: 11, marginBottom: 6 }} className="muted">{syncMsg}</div>}
+      {matrix && matrix.environments.length === 0 && (
+        <div className="muted" style={{ fontSize: 11, marginBottom: 6 }}>
+          No deployments recorded yet, so there is no prod column. Use 🚀 Sync deployments (GitHub), "Mark deployed" in the Commit graph, or <span className="mono">jefecito deploy mark</span> from a deploy script.
+        </div>
+      )}
       {error && <div style={{ fontSize: 12, color: "var(--red)", marginBottom: 6 }}>{error}</div>}
       {matrix?.warnings.map(w => <div key={w} style={{ fontSize: 11, color: "var(--accent)", marginBottom: 4 }}>⚠ {w}</div>)}
       {!matrix && loading && <div className="muted" style={{ fontSize: 12 }}>Scanning the project's repos...</div>}
@@ -166,7 +187,13 @@ export function PromotionMatrix({ projectId, tasks, query, statusMeta, onOpen }:
               <th style={TD}>Title</th>
               <th style={TD}>Status</th>
               <th style={TDC}>branch</th>
-              {matrix.stages.map(s => <th key={s} style={TDC}>{s}</th>)}
+              {matrix.stages.map(s => {
+                if (!matrix.environments.includes(s)) return <th key={s} style={TDC}>{s}</th>;
+                const env = s.replace(/^deployed:/, "");
+                const live = matrix.deployments.filter(d => d.environment === env);
+                const tip = live.map(d => `${d.repo}: ${d.commitSha.slice(0, 8)} · ${fmtDay(d.deployedAt)} · ${d.source}`).join("\n") || "no deployments";
+                return <th key={s} style={{ ...TDC, color: "#dc2626" }} title={`Deployed (${env}), latest per repo:\n${tip}`}>🚀 {env}</th>;
+              })}
               <th style={TD}>Last commit</th>
             </tr>
           </thead>

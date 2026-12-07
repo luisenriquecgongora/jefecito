@@ -216,25 +216,25 @@ mod tests {
 
     #[test]
     fn environment_mapping_uses_rules_or_production_names() {
-        assert_eq!(map_environment("Production – academy", &[]), Some("prod".into()));
+        assert_eq!(map_environment("Production – web", &[]), Some("prod".into()));
         assert_eq!(map_environment("production", &[]), Some("prod".into()));
-        assert_eq!(map_environment("Preview – academy", &[]), None);
-        assert_eq!(map_environment("master - plaato-agents", &[]), None, "unknown names need a rule");
+        assert_eq!(map_environment("Preview – web", &[]), None);
+        assert_eq!(map_environment("master - my-service", &[]), None, "unknown names need a rule");
         let rules = vec![("prod".to_string(), vec!["master - *".to_string()]), ("Staging".to_string(), vec!["dev*".to_string()])];
-        assert_eq!(map_environment("master - plaato-agents", &rules), Some("prod".into()));
-        assert_eq!(map_environment("Dev - plaato-agents", &rules), Some("staging".into()));
+        assert_eq!(map_environment("master - my-service", &rules), Some("prod".into()));
+        assert_eq!(map_environment("Dev - my-service", &rules), Some("staging".into()));
         assert_eq!(map_environment("Production – x", &rules), None, "rules replace the default");
-        assert!(glob_match("*academy*", "Production – academy site"));
+        assert!(glob_match("*web*", "Production – web site"));
     }
 
     #[test]
     fn parse_keeps_successful_mapped_deployments() {
         let resp = json!({"data":{"repository":{"deployments":{"nodes":[
-            {"databaseId":1,"environment":"Production – academy","commitOid":"aaaaaaaa11111111","createdAt":"2026-12-01T00:00:00Z","creator":{"login":"vercel[bot]"},"latestStatus":{"state":"INACTIVE","environmentUrl":"https://a"}},
-            {"databaseId":2,"environment":"Production – academy","commitOid":"bbbbbbbb22222222","createdAt":"2026-12-02T00:00:00Z","creator":{"login":"vercel[bot]"},"latestStatus":{"state":"SUCCESS","environmentUrl":"https://b"}},
-            {"databaseId":3,"environment":"Production – academy","commitOid":"cccccccc33333333","createdAt":"2026-12-03T00:00:00Z","creator":{"login":"vercel[bot]"},"latestStatus":{"state":"FAILURE"}},
-            {"databaseId":4,"environment":"Preview – academy","commitOid":"dddddddd44444444","createdAt":"2026-12-03T00:00:00Z","creator":{"login":"vercel[bot]"},"latestStatus":{"state":"SUCCESS"}},
-            {"databaseId":5,"environment":"Production – academy","commitOid":"eeeeeeee55555555","createdAt":"2026-12-04T00:00:00Z","creator":null,"latestStatus":null}
+            {"databaseId":1,"environment":"Production – web","commitOid":"aaaaaaaa11111111","createdAt":"2026-12-01T00:00:00Z","creator":{"login":"vercel[bot]"},"latestStatus":{"state":"INACTIVE","environmentUrl":"https://a"}},
+            {"databaseId":2,"environment":"Production – web","commitOid":"bbbbbbbb22222222","createdAt":"2026-12-02T00:00:00Z","creator":{"login":"vercel[bot]"},"latestStatus":{"state":"SUCCESS","environmentUrl":"https://b"}},
+            {"databaseId":3,"environment":"Production – web","commitOid":"cccccccc33333333","createdAt":"2026-12-03T00:00:00Z","creator":{"login":"vercel[bot]"},"latestStatus":{"state":"FAILURE"}},
+            {"databaseId":4,"environment":"Preview – web","commitOid":"dddddddd44444444","createdAt":"2026-12-03T00:00:00Z","creator":{"login":"vercel[bot]"},"latestStatus":{"state":"SUCCESS"}},
+            {"databaseId":5,"environment":"Production – web","commitOid":"eeeeeeee55555555","createdAt":"2026-12-04T00:00:00Z","creator":null,"latestStatus":null}
         ]}}}});
         let got = parse_github_deployments("P", "web", "o/web", &resp, &[]);
         assert_eq!(got.iter().map(|d| d.commit_sha.as_str()).collect::<Vec<_>>(), vec!["aaaaaaaa11111111", "bbbbbbbb22222222"]);

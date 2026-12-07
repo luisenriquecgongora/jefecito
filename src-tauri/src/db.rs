@@ -2231,9 +2231,9 @@ mod tests {
     #[test]
     fn epic_children_progress_order_and_detach_on_delete() {
         with_temp_db("epic_progress", || {
-            let epic = new_task("Karaoke system", "epic", "backlog", None);
-            let a = new_task("Stem separation", "task", "ready", Some(&epic.id));
-            let b = new_task("Lyrics alignment", "task", "done", Some(&epic.id));
+            let epic = new_task("Checkout redesign", "epic", "backlog", None);
+            let a = new_task("API endpoints", "task", "ready", Some(&epic.id));
+            let b = new_task("Data migration", "task", "done", Some(&epic.id));
             let c = new_task("Dropped idea", "task", "cancelled", Some(&epic.id));
             assert_eq!(a.parent_id.as_deref(), Some(epic.id.as_str()));
             let kids: Vec<String> = list_children(&epic.id).unwrap().into_iter().map(|t| t.id).collect();

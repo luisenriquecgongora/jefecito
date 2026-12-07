@@ -3,7 +3,7 @@
 //!
 //! Source of truth, in order:
 //! 1. A vcstool-style `*.repos` manifest (JSON form) found in a project path or
-//!    its parent folder, e.g. `takient/plaatoos.repos`.
+//!    its parent folder, e.g. `product/product.repos`.
 //! 2. Otherwise, the project paths that are git repos.
 //!
 //! Worktrees are grouped with their repo by `git rev-parse --git-common-dir`.
@@ -814,7 +814,7 @@ mod tests {
         let p = vec!["PLA".to_string(), "JEF".to_string()];
         let ids = extract_ticket_ids("feat: [PLA-1234abcd] x\nRef: jef-00FF00FF\nPLA-1234ABCD again XPLA-AAAAAAAA PLA-12345 PLA-1234ABCDE", &p);
         assert_eq!(ids, vec!["PLA-1234ABCD", "JEF-00FF00FF"]);
-        assert!(extract_ticket_ids("feat/PLA-DEADBEEF-karaoke", &p) == vec!["PLA-DEADBEEF"]);
+        assert!(extract_ticket_ids("feat/PLA-DEADBEEF-checkout", &p) == vec!["PLA-DEADBEEF"]);
     }
 
     #[test]

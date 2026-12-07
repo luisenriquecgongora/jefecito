@@ -342,6 +342,11 @@ pub struct PromotionMatrix {
     pub prefixes: Vec<String>,
     /// Column order: union of repo stages, manifest order first.
     pub stages: Vec<String>,
+    /// Columns (also in `stages`, after the branch stages) that come from
+    /// deployments rather than branches, e.g. "prod".
+    pub environments: Vec<String>,
+    /// What is live: latest deployment per repo and environment.
+    pub deployments: Vec<db::Deployment>,
     pub scanned_repos: usize,
     pub rows: Vec<MatrixRow>,
     pub warnings: Vec<String>,
@@ -394,14 +399,24 @@ struct RepoScan {
     stages_present: Vec<String>,
     branch_tickets: HashSet<String>,
     last_seen: std::collections::HashMap<String, String>,
+    /// Deployed commits that could not be read locally.
+    missing: Vec<String>,
 }
 
 /// One `git log` per stage plus one ref listing: cost does not grow with the number of tickets.
-fn scan_repo(repo: &WorkspaceRepo, prefixes: &[String]) -> RepoScan {
+/// `deployed` adds environment columns as (column name, deployed commit SHA).
+fn scan_repo(repo: &WorkspaceRepo, prefixes: &[String], deployed: &[(String, String)]) -> RepoScan {
     let path = Path::new(&repo.path);
     let mut scan = RepoScan::default();
-    let stage_refs: Vec<(String, String)> =
+    let mut stage_refs: Vec<(String, String)> =
         repo.stages.iter().filter_map(|s| stage_ref(path, s).map(|r| (s.clone(), r))).collect();
+    for (env, sha) in deployed {
+        if git_out(path, &["cat-file", "-e", &format!("{sha}^{{commit}}")]).is_some() {
+            stage_refs.push((env.clone(), sha.clone()));
+        } else {
+            scan.missing.push(format!("{}: deployed {env} commit {} is not in the local clone; fetch it", repo.name, &sha[..sha.len().min(8)]));
+        }
+    }
     let stage_ref_names: HashSet<&str> = stage_refs.iter().map(|(_, r)| r.as_str()).chain(repo.stages.iter().map(String::as_str)).collect();
     for b in git_out(path, &["for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes"]).unwrap_or_default().lines() {
         if stage_ref_names.contains(b) {
@@ -433,12 +448,8 @@ fn scan_repo(repo: &WorkspaceRepo, prefixes: &[String]) -> RepoScan {
 
 /// Ticket × stage across repos. A ticket appears when a stage branch has a commit
 /// mentioning it, or a branch is named after it.
-pub fn matrix_for_repos(project_id: &str, repos: &[WorkspaceRepo], prefixes: &[String]) -> PromotionMatrix {
+pub fn matrix_for_repos(project_id: &str, repos: &[WorkspaceRepo], prefixes: &[String], deployments: &[db::Deployment]) -> PromotionMatrix {
     let present: Vec<&WorkspaceRepo> = repos.iter().filter(|r| r.present).collect();
-    let scans: Vec<(String, RepoScan)> = std::thread::scope(|s| {
-        let handles: Vec<_> = present.iter().map(|r| s.spawn(move || (r.name.clone(), scan_repo(r, prefixes)))).collect();
-        handles.into_iter().filter_map(|h| h.join().ok()).collect()
-    });
     let mut stages: Vec<String> = vec![];
     for r in &present {
         for st in &r.stages {
@@ -447,6 +458,33 @@ pub fn matrix_for_repos(project_id: &str, repos: &[WorkspaceRepo], prefixes: &[S
             }
         }
     }
+    // Environment columns follow the branch stages; a name clash with a branch gets a prefix.
+    let env_col = |env: &str| if stages.iter().any(|s| s == env) { format!("deployed:{env}") } else { env.to_string() };
+    let mut environments: Vec<String> = vec![];
+    for d in deployments {
+        let col = env_col(&d.environment);
+        if !environments.contains(&col) {
+            environments.push(col);
+        }
+    }
+    environments.sort();
+    if let Some(i) = environments.iter().position(|e| e == "prod") {
+        let prod = environments.remove(i);
+        environments.push(prod); // prod last: it is the end of the promotion chain
+    }
+    let per_repo: Vec<Vec<(String, String)>> = present
+        .iter()
+        .map(|r| deployments.iter().filter(|d| d.repo == r.name).map(|d| (env_col(&d.environment), d.commit_sha.clone())).collect())
+        .collect();
+    let scans: Vec<(String, RepoScan)> = std::thread::scope(|s| {
+        let handles: Vec<_> = present
+            .iter()
+            .zip(per_repo.iter())
+            .map(|(r, dep)| s.spawn(move || (r.name.clone(), scan_repo(r, prefixes, dep))))
+            .collect();
+        handles.into_iter().filter_map(|h| h.join().ok()).collect()
+    });
+    stages.extend(environments.iter().cloned());
     let mut ids: Vec<String> = vec![];
     for (_, sc) in &scans {
         for id in sc.in_stage.keys().chain(sc.branch_tickets.iter()) {
@@ -485,8 +523,11 @@ pub fn matrix_for_repos(project_id: &str, repos: &[WorkspaceRepo], prefixes: &[S
         project_id: project_id.to_string(),
         prefixes: prefixes.to_vec(),
         stages,
+        environments,
+        deployments: deployments.to_vec(),
         scanned_repos: present.len(),
         rows,
+        warnings: scans.iter().flat_map(|(_, sc)| sc.missing.clone()).collect(),
         ..Default::default()
     }
 }
@@ -527,6 +568,8 @@ pub struct RepoGraph {
     pub commits: Vec<GraphCommit>,
     /// True when `limit` cut the history.
     pub truncated: bool,
+    /// Recent deployments of this repo (newest first), to mark commits.
+    pub deployments: Vec<db::Deployment>,
     pub warnings: Vec<String>,
 }
 
@@ -614,6 +657,7 @@ pub fn project_graph(project_id: &str, repo: Option<String>, limit: Option<usize
     }
     let mut g = graph_for_repo(&p.id, chosen, &prefixes, limit.unwrap_or(300).clamp(20, 5000), all_branches);
     g.repos = names;
+    g.deployments = db::list_deployments(&g.project_id, Some(g.repo.clone()), None, 50).map_err(|e| e.to_string())?;
     if let Some(w) = wanted.filter(|w| *w != chosen.name) {
         g.warnings.push(format!("repo {w} not found; showing {}", chosen.name));
     }
@@ -632,9 +676,10 @@ pub fn project_matrix(project_id: &str) -> Result<PromotionMatrix, String> {
             prefixes.push(x);
         }
     }
-    let mut m = matrix_for_repos(&p.id, &repos.repos, &prefixes);
+    let deployments = db::latest_deployments(&p.id).map_err(|e| e.to_string())?;
+    let mut m = matrix_for_repos(&p.id, &repos.repos, &prefixes, &deployments);
     m.manifest_path = repos.manifest_path;
-    m.warnings = repos.warnings;
+    m.warnings.splice(0..0, repos.warnings);
     Ok(m)
 }
 
@@ -778,7 +823,7 @@ mod tests {
         commit(&root.join("b"), "b2.txt", "feat(b): [PLA-1234ABCD] b side");
         commit(&root.join("b"), "b3.txt", "chore: [JEF-00000001] other project ticket");
         let res = repos_for_paths("P", &paths(&root, &["a", "b"]), "dev", "master");
-        let m = matrix_for_repos("P", &res.repos, &["PLA".to_string()]);
+        let m = matrix_for_repos("P", &res.repos, &["PLA".to_string()], &[]);
         assert_eq!(m.stages, vec!["dev", "master"]);
         assert_eq!(m.scanned_repos, 2);
         assert_eq!(m.rows.len(), 1, "JEF prefix is not scanned");
@@ -822,6 +867,29 @@ mod tests {
         let cut = graph_for_repo("P", repo, &pre, 2, false);
         assert_eq!(cut.commits.len(), 2);
         assert!(cut.truncated);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn matrix_adds_deployment_columns_after_branch_stages() {
+        let root = fixture(true);
+        let res = repos_for_paths("P", &paths(&root, &["a", "b"]), "dev", "master");
+        let dev_tip = git_out(&root.join("a"), &["rev-parse", "dev"]).unwrap();
+        let dep = |repo: &str, env: &str, sha: &str| db::Deployment {
+            id: "D".into(), project_id: "P".into(), repo: repo.into(), environment: env.into(), commit_sha: sha.into(),
+            deployed_at: "2026-12-07T00:00:00Z".into(), source: "manual".into(), external_id: String::new(),
+            actor: String::new(), url: String::new(), note: String::new(), created_at: String::new(),
+        };
+        let deps = vec![dep("a", "prod", &dev_tip), dep("a", "staging", &dev_tip), dep("b", "prod", "0123456789abcdef0123456789abcdef01234567")];
+        let m = matrix_for_repos("P", &res.repos, &["PLA".to_string()], &deps);
+        assert_eq!(m.stages, vec!["dev", "master", "staging", "prod"], "environments after branches, prod last");
+        assert_eq!(m.environments, vec!["staging", "prod"]);
+        let row = m.rows.iter().find(|r| r.task_id == "PLA-1234ABCD").unwrap();
+        let prod = row.cells.iter().find(|c| c.stage == "prod").unwrap();
+        assert_eq!((prod.present_in.clone(), prod.expected_in.clone()), (vec!["a".to_string()], vec!["a".to_string()]), "a deployed its dev tip");
+        let master = row.cells.iter().find(|c| c.stage == "master").unwrap();
+        assert!(master.present_in.is_empty(), "deployed before reaching master is still visible per column");
+        assert!(m.warnings.iter().any(|w| w.contains("b: deployed prod commit 01234567")), "unknown SHA is reported");
         let _ = fs::remove_dir_all(&root);
     }
 

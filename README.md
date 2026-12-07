@@ -38,5 +38,15 @@ python cli/jefecito.py done JEF-ABC123 --actor codex --harness opencode --note "
 python cli/jefecito.py stats
 ```
 
+## Plans
+Each ticket has a **Plan** tab: one Markdown document (proposal, analysis, design) rendered in the task detail panel. Tables, lists, code and http(s) links are supported; raw HTML is always escaped. Edit it in the UI, or attach one from a terminal:
+```powershell
+python cli/jefecito.py plan JEF-ABC123 --file plan.md     # replace the plan with a file ('-' reads stdin)
+python cli/jefecito.py plan JEF-ABC123 --set "# Plan"      # replace with inline text
+python cli/jefecito.py plan JEF-ABC123 --raw               # print the plan's Markdown
+python cli/jefecito.py plan JEF-ABC123 --clear
+```
+Stored in the `task_plans` table (one row per ticket); local API: `GET/POST /api/tasks/<id>/plan` with `{"content": "..."}`.
+
 ## Agent convention
 Ask any harness: "use `jefecito next --repo <path> --format json`, then `claim/start`, then `done` with note".

@@ -124,6 +124,12 @@ def init(conn):
         FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE
     );
     CREATE INDEX IF NOT EXISTS idx_approvals_task ON task_approvals(task_id, status);
+    CREATE TABLE IF NOT EXISTS task_plans (
+        task_id TEXT PRIMARY KEY, content TEXT NOT NULL DEFAULT '',
+        updated_by TEXT NOT NULL DEFAULT '', updated_harness TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE
+    );
     """)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id)")
     ensure_default_project(conn)
@@ -341,6 +347,51 @@ def cmd_note(args):
     r2 = conn.execute("SELECT * FROM tasks WHERE id=?", (args.id,)).fetchone()
     print(json.dumps(row(r2), ensure_ascii=False))
 
+def plan_row(r):
+    return {"taskId": r["task_id"], "content": r["content"], "updatedBy": r["updated_by"],
+            "updatedHarness": r["updated_harness"], "updatedAt": r["updated_at"]}
+
+def read_plan_input(args):
+    """Return the new plan text from --file (use '-' for stdin) or --set, or None to just read."""
+    if args.file is not None:
+        if args.file == "-":
+            import sys
+            return sys.stdin.read()
+        return Path(args.file).read_text(encoding="utf-8-sig")
+    if args.set is not None:
+        return args.set
+    if args.clear:
+        return ""
+    return None
+
+def cmd_plan(args):
+    content = read_plan_input(args)
+    qid = urllib.request.quote(args.id)
+    if content is None:
+        api = api_request("GET", f"/api/tasks/{qid}/plan")
+        if api is not None:
+            print(api["content"] if args.raw else json.dumps(api, ensure_ascii=False)); return
+        conn = connect()
+        r = conn.execute("SELECT * FROM task_plans WHERE task_id=?", (args.id,)).fetchone()
+        if not r: print("" if args.raw else "null"); return
+        print(r["content"] if args.raw else json.dumps(plan_row(r), ensure_ascii=False)); return
+    api = api_request("POST", f"/api/tasks/{qid}/plan", {"content": content, "actor": args.actor, "harness": args.harness})
+    if api is not None: print(json.dumps(api, ensure_ascii=False)); return
+    conn = connect()
+    t = conn.execute("SELECT * FROM tasks WHERE id=?", (args.id,)).fetchone()
+    if not t: print(json.dumps({"error":"not_found"})); return
+    ts = now()
+    conn.execute("""INSERT INTO task_plans(task_id,content,updated_by,updated_harness,updated_at) VALUES(?,?,?,?,?)
+                 ON CONFLICT(task_id) DO UPDATE SET content=excluded.content, updated_by=excluded.updated_by,
+                 updated_harness=excluded.updated_harness, updated_at=excluded.updated_at""",
+                 (args.id, content, args.actor, args.harness, ts))
+    conn.execute("UPDATE tasks SET updated_at=? WHERE id=?", (ts, args.id))
+    note = "plan cleared" if not content.strip() else f"plan updated ({len(content)} chars)"
+    log_event(conn, args.id, "plan", t["status"], t["status"], args.actor, args.harness, note)
+    conn.commit()
+    r = conn.execute("SELECT * FROM task_plans WHERE task_id=?", (args.id,)).fetchone()
+    print(json.dumps(plan_row(r), ensure_ascii=False))
+
 def cmd_stats(args):
     conn = connect()
     proj=getattr(args,"project",None)
@@ -471,6 +522,9 @@ def main():
     n=sub.add_parser("next"); n.add_argument("--project"); n.add_argument("--repo"); n.add_argument("--format", choices=["json","text"], default="text"); n.set_defaults(fn=cmd_next)
     s=sub.add_parser("show"); s.add_argument("id"); s.set_defaults(fn=cmd_show)
     no=sub.add_parser("note"); no.add_argument("id"); no.add_argument("--note", required=True); no.add_argument("--append", action="store_true"); common(no); no.set_defaults(fn=cmd_note)
+    pl=sub.add_parser("plan", help="show or replace a ticket's Markdown plan (Plan tab)"); pl.add_argument("id")
+    plg=pl.add_mutually_exclusive_group(); plg.add_argument("--file", help="Markdown file to store as the plan ('-' reads stdin)"); plg.add_argument("--set", help="plan text to store"); plg.add_argument("--clear", action="store_true", help="empty the plan")
+    pl.add_argument("--raw", action="store_true", help="when reading, print only the Markdown"); common(pl); pl.set_defaults(fn=cmd_plan)
     c=sub.add_parser("claim"); c.add_argument("id"); c.add_argument("--lease", type=int, default=60); common(c); c.set_defaults(fn=cmd_claim)
     for name,status in [("start","in_progress"),("block","blocked"),("review","review"),("done","done"),("cancel","cancelled"),("ready","ready")]:
         sp=sub.add_parser(name); sp.add_argument("id"); sp.add_argument("--note"); common(sp); sp.set_defaults(fn=lambda a,st=status: cmd_set_status(a,st))

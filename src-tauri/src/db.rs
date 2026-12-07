@@ -108,6 +108,17 @@ pub struct Task {
     pub completed_at: Option<String>,
 }
 
+/// A ticket's plan or proposal: one Markdown document per task, shown in the Plan tab.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskPlan {
+    pub task_id: String,
+    pub content: String,
+    pub updated_by: String,
+    pub updated_harness: String,
+    pub updated_at: String,
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskEvent {
@@ -365,7 +376,15 @@ fn init(conn: &Connection) -> SqlResult<()> {
             decided_at TEXT,
             FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE
         );
-        CREATE INDEX IF NOT EXISTS idx_approvals_task ON task_approvals(task_id, status);",
+        CREATE INDEX IF NOT EXISTS idx_approvals_task ON task_approvals(task_id, status);
+        CREATE TABLE IF NOT EXISTS task_plans (
+            task_id TEXT PRIMARY KEY,
+            content TEXT NOT NULL DEFAULT '',
+            updated_by TEXT NOT NULL DEFAULT '',
+            updated_harness TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE
+        );",
     )?;
     // migration for existing DBs
     let has_project_id: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name='project_id'", [], |r| r.get(0)).unwrap_or(0);
@@ -758,6 +777,42 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
         out.push('…');
         out
     }
+}
+
+pub fn get_task_plan(task_id: &str) -> SqlResult<Option<TaskPlan>> {
+    let conn = open()?;
+    conn.query_row(
+        "SELECT task_id, content, updated_by, updated_harness, updated_at FROM task_plans WHERE task_id=?1",
+        params![task_id],
+        |r| Ok(TaskPlan {
+            task_id: r.get(0)?,
+            content: r.get(1)?,
+            updated_by: r.get(2)?,
+            updated_harness: r.get(3)?,
+            updated_at: r.get(4)?,
+        }),
+    ).optional()
+}
+
+/// Replace a ticket's plan. Returns None when the ticket does not exist.
+pub fn set_task_plan(task_id: &str, content: &str, actor: &str, harness: &str) -> SqlResult<Option<TaskPlan>> {
+    let Some(task) = get_task(task_id)? else { return Ok(None); };
+    let conn = open()?;
+    let ts = now();
+    conn.execute(
+        "INSERT INTO task_plans (task_id, content, updated_by, updated_harness, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(task_id) DO UPDATE SET content=excluded.content, updated_by=excluded.updated_by,
+             updated_harness=excluded.updated_harness, updated_at=excluded.updated_at",
+        params![task_id, content, actor, harness, ts],
+    )?;
+    conn.execute("UPDATE tasks SET updated_at=?1 WHERE id=?2", params![ts, task_id])?;
+    let note = if content.trim().is_empty() {
+        "plan cleared".to_string()
+    } else {
+        format!("plan updated ({} chars)", content.chars().count())
+    };
+    log_event(&conn, task_id, "plan", Some(&task.status), Some(&task.status), actor, harness, &note)?;
+    get_task_plan(task_id)
 }
 
 pub fn add_task_note(id: &str, note: &str, append: bool, actor: &str, harness: &str) -> SqlResult<Option<Task>> {
@@ -1602,6 +1657,53 @@ mod tests {
             assert_eq!(latest.actor, "agent");
             assert_eq!(latest.harness, "cli");
             assert_eq!(latest.note, "Implemented parser + unit tests");
+        });
+    }
+
+    #[test]
+    fn set_task_plan_upserts_logs_event_and_ignores_missing_task() {
+        with_temp_db("task_plan", || {
+            let task = create_task(
+                TaskInput {
+                    project_id: None,
+                    title: "Plan holder".into(),
+                    description: None,
+                    status: Some("ready".into()),
+                    priority: None,
+                    kind: None,
+                    repo_path: None,
+                    branch: None,
+                    owner: None,
+                    source_harness: None,
+                    session_id: None,
+                    acceptance: None,
+                    notes: None,
+                },
+                "user",
+                "ui",
+            )
+            .expect("create task");
+
+            assert!(get_task_plan(&task.id).expect("read empty").is_none());
+
+            let first = set_task_plan(&task.id, "# Plan\n\n- step one", "agent", "cli")
+                .expect("set plan")
+                .expect("task exists");
+            assert_eq!(first.content, "# Plan\n\n- step one");
+            assert_eq!(first.updated_by, "agent");
+
+            let second = set_task_plan(&task.id, "# Plan v2", "user", "ui")
+                .expect("replace plan")
+                .expect("task exists");
+            assert_eq!(second.content, "# Plan v2");
+            assert_eq!(second.updated_harness, "ui");
+
+            let events = list_events(&task.id).expect("list events");
+            let latest = events.first().expect("latest event");
+            assert_eq!(latest.event_type, "plan");
+            assert_eq!(latest.note, "plan updated (9 chars)");
+
+            assert!(set_task_plan("NOPE-1", "x", "agent", "cli").expect("missing ok").is_none());
         });
     }
 

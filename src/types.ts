@@ -92,6 +92,48 @@ export interface GitCommit {
   branch: string;
 }
 
+export interface WorkspaceRepo {
+  name: string;
+  path: string;
+  url: string;
+  role: string;
+  stages: string[];
+  staleBranches: string[];
+  source: "manifest" | "project-path" | string;
+  present: boolean;
+  worktrees: string[];
+}
+
+export interface ProjectRepos {
+  projectId: string;
+  manifestPath?: string | null;
+  repos: WorkspaceRepo[];
+  warnings: string[];
+}
+
+export interface StagePresence {
+  stage: string;
+  gitRef?: string | null;
+  present: boolean;
+  commitCount: number;
+}
+
+export interface TicketRepoTrace {
+  repo: string;
+  path: string;
+  branches: string[];
+  commits: GitCommit[];
+  stages: StagePresence[];
+}
+
+export interface TicketTrace {
+  taskId: string;
+  manifestPath?: string | null;
+  scannedRepos: number;
+  repos: TicketRepoTrace[];
+  warnings: string[];
+}
+
 export type CopyMode = "ref" | "prompt" | "continuation" | "handoff" | "coordinator";
 
 export type DetailTab = "details" | "updates" | "git";

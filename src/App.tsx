@@ -2,6 +2,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
 import { BoardStats, CopyMode, DetailTab, GitCommit, PRIORITIES, Priority, Project, ProjectStatus, Task, TaskApproval, TaskEvent } from "./types";
+import { TicketTracePanel } from "./TicketTracePanel";
 import { buildLatestUpdates, COPY_MODE_INFO, copyModeTooltip, formatRelativeTime, formatTaskCopyText, isCommitLinkedToTask } from "./ticketUpdates";
 import { ColumnMigrationItem, computeColumnMigrations, normalizeWorkflowStatuses } from "./workflowMigration";
 import { buildNewTaskInput, EMPTY_STORED_DRAFT, hasDraftText, NEW_TASK_CREATE_MORE_KEY, NEW_TASK_DRAFT_KEY, parseStoredDraft } from "./newTask";
@@ -1327,6 +1328,7 @@ export default function App() {
 
             {detailTab === "git" && (
               <>
+                <TicketTracePanel taskId={selected.id} />
                 <div>
                   <div className="section-title" style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
                     <span>Branch &amp; commit history</span>

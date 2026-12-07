@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   computeColumnMigrations,
+  moveWorkflowStatus,
   normalizeWorkflowStatuses,
   suggestTargetStatusKey,
 } from "../src/workflowMigration.ts";
@@ -150,4 +151,24 @@ test("computeColumnMigrations includeAllOccupied includes kept columns that have
     ],
   );
   assert.equal(items.some(i => i.fromKey === "ready"), false);
+});
+
+test("moveWorkflowStatus moves a column down, before the target row", () => {
+  assert.deepEqual(moveWorkflowStatus(["a", "b", "c", "d"], 0, 3), ["b", "c", "a", "d"]);
+});
+
+test("moveWorkflowStatus moves a column up, before the target row", () => {
+  assert.deepEqual(moveWorkflowStatus(["a", "b", "c", "d"], 3, 1), ["a", "d", "b", "c"]);
+});
+
+test("moveWorkflowStatus moves a column to the end", () => {
+  assert.deepEqual(moveWorkflowStatus(["a", "b", "c"], 0, 3), ["b", "c", "a"]);
+});
+
+test("moveWorkflowStatus leaves order unchanged for no-op and out-of-range moves", () => {
+  const list = ["a", "b", "c"];
+  assert.deepEqual(moveWorkflowStatus(list, 1, 1), list);
+  assert.deepEqual(moveWorkflowStatus(list, 1, 2), list);
+  assert.deepEqual(moveWorkflowStatus(list, 5, 0), list);
+  assert.notStrictEqual(moveWorkflowStatus(list, 1, 1), list);
 });

@@ -67,6 +67,13 @@ export interface Task {
   updatedAt: string;
   startedAt?: string | null;
   completedAt?: string | null;
+  /** Parent ticket (epic); null for top-level tickets. */
+  parentId?: string | null;
+  /** Order among siblings. */
+  position?: number;
+  /** Children not cancelled, and how many of them are done (calculated). */
+  childCount?: number;
+  childDone?: number;
 }
 
 export interface TaskEvent {
@@ -90,6 +97,125 @@ export interface GitCommit {
   subject: string;
   refs: string;
   branch: string;
+}
+
+export interface WorkspaceRepo {
+  name: string;
+  path: string;
+  url: string;
+  role: string;
+  stages: string[];
+  staleBranches: string[];
+  source: "manifest" | "project-path" | string;
+  present: boolean;
+  worktrees: string[];
+}
+
+export interface ProjectRepos {
+  projectId: string;
+  manifestPath?: string | null;
+  repos: WorkspaceRepo[];
+  warnings: string[];
+}
+
+export interface StagePresence {
+  stage: string;
+  gitRef?: string | null;
+  present: boolean;
+  commitCount: number;
+}
+
+export interface TicketRepoTrace {
+  repo: string;
+  path: string;
+  branches: string[];
+  commits: GitCommit[];
+  stages: StagePresence[];
+}
+
+export interface TicketTrace {
+  taskId: string;
+  manifestPath?: string | null;
+  scannedRepos: number;
+  repos: TicketRepoTrace[];
+  warnings: string[];
+}
+
+export interface MatrixCell {
+  stage: string;
+  /** Repos whose stage branch contains a commit mentioning the ticket. */
+  presentIn: string[];
+  /** Repos that touch the ticket and have this stage branch. */
+  expectedIn: string[];
+}
+
+export interface MatrixRow {
+  taskId: string;
+  branchIn: string[];
+  cells: MatrixCell[];
+  lastSeen: string;
+}
+
+export interface Deployment {
+  id: string;
+  projectId: string;
+  repo: string;
+  environment: string;
+  commitSha: string;
+  deployedAt: string;
+  /** "github" (synced), "api" (a script) or "manual". */
+  source: string;
+  externalId: string;
+  actor: string;
+  url: string;
+  note: string;
+  createdAt: string;
+}
+
+export interface DeploySyncReport {
+  projectId: string;
+  checked: string[];
+  added: number;
+  matched: number;
+  warnings: string[];
+}
+
+export interface PromotionMatrix {
+  projectId: string;
+  manifestPath?: string | null;
+  prefixes: string[];
+  stages: string[];
+  /** Columns that come from deployments (e.g. "prod"), listed after the branch stages. */
+  environments: string[];
+  /** Latest deployment per repo and environment. */
+  deployments: Deployment[];
+  scannedRepos: number;
+  rows: MatrixRow[];
+  warnings: string[];
+}
+
+export interface GraphCommit {
+  hash: string;
+  shortHash: string;
+  parents: string[];
+  author: string;
+  date: string;
+  subject: string;
+  refs: string[];
+  tickets: string[];
+}
+
+export interface RepoGraph {
+  projectId: string;
+  repo: string;
+  repos: string[];
+  stages: { stage: string; gitRef: string }[];
+  refsWalked: number;
+  commits: GraphCommit[];
+  truncated: boolean;
+  /** Recent deployments of this repo, newest first. */
+  deployments: Deployment[];
+  warnings: string[];
 }
 
 export type CopyMode = "ref" | "prompt" | "continuation" | "handoff" | "coordinator";

@@ -1,6 +1,6 @@
 ﻿#!/usr/bin/env python3
 """Jefecito CLI - harness-agnostic task command board interface."""
-import argparse, json, os, sqlite3, uuid, urllib.request, urllib.error
+import argparse, json, os, sqlite3, subprocess, sys, uuid, urllib.request, urllib.error
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -34,7 +34,7 @@ def api_info():
         return url.rstrip("/"), token
     return None, None
 
-def api_request(method, path, body=None):
+def api_request(method, path, body=None, timeout=3):
     url, token = api_info()
     if not url: return None
     data = json.dumps(body).encode("utf-8") if body is not None else None
@@ -42,7 +42,7 @@ def api_request(method, path, body=None):
     req.add_header("Authorization", f"Bearer {token}")
     req.add_header("Content-Type", "application/json")
     try:
-        with urllib.request.urlopen(req, timeout=3) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             raw = r.read().decode("utf-8")
             return json.loads(raw) if raw else None
     except Exception:
@@ -132,6 +132,22 @@ def init(conn):
     );
     """)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id)")
+    tcols=[r[1] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()]
+    if "parent_id" not in tcols:
+        conn.execute("ALTER TABLE tasks ADD COLUMN parent_id TEXT")
+    if "position" not in tcols:
+        conn.execute("ALTER TABLE tasks ADD COLUMN position INTEGER NOT NULL DEFAULT 0")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_id)")
+    conn.executescript("""
+    CREATE TABLE IF NOT EXISTS deployments (
+        id TEXT PRIMARY KEY, project_id TEXT NOT NULL, repo TEXT NOT NULL, environment TEXT NOT NULL,
+        commit_sha TEXT NOT NULL, deployed_at TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'manual',
+        external_id TEXT NOT NULL DEFAULT '', actor TEXT NOT NULL DEFAULT '', url TEXT NOT NULL DEFAULT '',
+        note TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_deploy_lookup ON deployments(project_id, repo, environment, deployed_at DESC);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_deploy_external ON deployments(source, external_id) WHERE external_id <> '';
+    """)
     ensure_default_project(conn)
     ensure_default_statuses_all(conn)
     conn.commit()
@@ -201,6 +217,50 @@ def log_event(conn, task_id, etype, from_s, to_s, actor, harness, note=""):
     conn.execute("""INSERT INTO task_events(task_id,event_type,from_status,to_status,actor,harness,note,created_at)
                  VALUES(?,?,?,?,?,?,?,?)""", (task_id,etype,from_s,to_s,actor,harness,note,now()))
 
+MAX_TASK_DEPTH = 3  # epic > task > subtask; same rule as db.rs
+
+def ancestors(conn, tid):
+    out, cur = [], tid
+    while len(out) < 64:
+        r = conn.execute("SELECT parent_id FROM tasks WHERE id=?", (cur,)).fetchone()
+        p = r["parent_id"] if r else None
+        if not p or p in out or p == tid: break
+        out.append(p); cur = p
+    return out
+
+def subtree_height(conn, tid):
+    level, height, seen = [tid], 0, set()
+    while level and height < 64:
+        height += 1
+        nxt = []
+        for n in level:
+            for r in conn.execute("SELECT id FROM tasks WHERE parent_id=?", (n,)).fetchall():
+                if r["id"] not in seen: seen.add(r["id"]); nxt.append(r["id"])
+        level = nxt
+    return height
+
+def check_parent(conn, child, child_project, parent):
+    """Same rules as db.rs check_parent; returns an error message or None."""
+    r = conn.execute("SELECT project_id FROM tasks WHERE id=?", (parent,)).fetchone()
+    if not r: return f"parent {parent} not found"
+    if r["project_id"] != child_project: return f"parent {parent} is in another project"
+    chain = ancestors(conn, parent)
+    if child and (child == parent or child in chain): return f"{child} cannot be under {parent}: that would make a cycle"
+    if len(chain) + 1 + (subtree_height(conn, child) if child else 1) > MAX_TASK_DEPTH:
+        return f"too deep: at most {MAX_TASK_DEPTH} levels (epic > task > subtask)"
+    return None
+
+def next_child_position(conn, parent):
+    return conn.execute("SELECT COALESCE(MAX(position)+1,0) FROM tasks WHERE parent_id=?", (parent,)).fetchone()[0]
+
+def child_progress(conn, tid):
+    """(done, total) over children, cancelled excluded."""
+    total = done = 0
+    for r in conn.execute("SELECT c.status, c.project_id, COALESCE(s.is_done,0) d, COALESCE(s.is_cancelled,0) x FROM tasks c LEFT JOIN project_statuses s ON s.project_id=c.project_id AND s.key=c.status WHERE c.parent_id=?", (tid,)).fetchall():
+        if r["x"]: continue
+        total += 1; done += 1 if r["d"] else 0
+    return done, total
+
 def resolve_project(conn, arg):
     if arg and arg != "all":
         r=conn.execute("SELECT id FROM projects WHERE id=? OR LOWER(name)=LOWER(?)", (arg,arg)).fetchone()
@@ -221,6 +281,12 @@ def cmd_add(args):
     ts = now()
     pid = resolve_project(conn, getattr(args,"project",None))
     if not pid: pid = ensure_default_project(conn)
+    parent = (getattr(args,"parent",None) or "").strip().upper() or None
+    if parent:
+        r = conn.execute("SELECT project_id FROM tasks WHERE id=?", (parent,)).fetchone()
+        if r and not getattr(args,"project",None): pid = r["project_id"]
+        err = check_parent(conn, None, pid, parent)
+        if err: print(json.dumps({"error": err}), file=sys.stderr); sys.exit(2)
     prefix = project_prefix(conn, pid)
     tid = f"{prefix}-" + uuid.uuid4().hex[:8].upper()
     status = norm_status(conn,pid,args.status)
@@ -230,12 +296,21 @@ def cmd_add(args):
     conn.execute("""INSERT INTO tasks(id,project_id,title,description,status,priority,kind,repo_path,branch,owner,source_harness,session_id,acceptance,notes,claimed_by,lease_expires_at,created_at,updated_at,started_at,completed_at)
                  VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'',NULL,?,?,?,?)""",
                  (tid,pid,args.title,args.description or "",status,args.priority,args.kind,repo,args.branch or "",args.owner or "",args.harness,args.session or "",args.acceptance or "",args.notes or "",ts,ts, ts if status=="in_progress" else None, ts if any(x["key"]==status and x["is_done"] for x in project_statuses(conn,pid)) else None))
-    log_event(conn, tid, "created", None, status, args.actor, args.harness)
+    if parent:
+        conn.execute("UPDATE tasks SET parent_id=?, position=? WHERE id=?", (parent, next_child_position(conn, parent), tid))
+    log_event(conn, tid, "created", None, status, args.actor, args.harness, f"parent: {parent}" if parent else "")
     conn.commit()
     t = conn.execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchone()
     print(json.dumps(row(t), ensure_ascii=False))
 
 def cmd_list(args):
+    if getattr(args,"parent",None):
+        conn = connect()
+        rows = [row(r) for r in conn.execute("SELECT * FROM tasks WHERE parent_id=? ORDER BY position, created_at", (args.parent.strip().upper(),)).fetchall()]
+        if args.format == "json": print(json.dumps(rows, ensure_ascii=False))
+        else:
+            for r in rows: print(f"{r['id']}	{r['status']:<11}	{r['priority']}	{r.get('project_id','')}	{r['title']}")
+        return
     q = {"status":args.status,"repo":args.repo,"q":args.q,"project_id":getattr(args,"project",None)}
     qs = "&".join([f"{k}={urllib.request.quote(str(v))}" for k,v in q.items() if v])
     api = api_request("GET", "/api/tasks?" + qs)
@@ -262,16 +337,22 @@ def cmd_list(args):
         for r in rows: print(f"{r['id']}	{r['status']:<11}	{r['priority']}	{r.get('project_id','')}	{r['title']}")
 
 def cmd_next(args):
+    """Next leaf ticket: epics and tickets with children are skipped; --epic scopes to one epic."""
     conn = connect()
     proj = getattr(args,"project",None)
+    epic = (getattr(args,"epic",None) or "").strip().upper() or None
+    if epic:
+        er = conn.execute("SELECT project_id FROM tasks WHERE id=?", (epic,)).fetchone()
+        if not er: print(json.dumps({"error": f"epic {epic} not found"}), file=sys.stderr); sys.exit(2)
+        proj = er["project_id"]
     for st in ("ready","backlog"):
-        sql = "SELECT * FROM tasks WHERE status=?"; p=[st]
+        sql = "SELECT * FROM tasks t WHERE status=? AND kind<>'epic' AND NOT EXISTS (SELECT 1 FROM tasks c WHERE c.parent_id=t.id)"; p=[st]
         if proj != "all":
             pid = resolve_project(conn, proj)
             if pid: sql += " AND project_id=?"; p.append(pid)
         if args.repo: sql += " AND repo_path=?"; p.append(args.repo)
-        sql += " ORDER BY CASE priority WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 WHEN 'P2' THEN 2 ELSE 3 END, updated_at ASC LIMIT 1"
-        r = conn.execute(sql,p).fetchone()
+        sql += " ORDER BY CASE priority WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 WHEN 'P2' THEN 2 ELSE 3 END, updated_at ASC"
+        r = next((x for x in conn.execute(sql,p).fetchall() if not epic or epic in ancestors(conn, x["id"])), None)
         if r:
             if args.format == "json": print(json.dumps(row(r), ensure_ascii=False))
             else: print(f"{r['id']}\t{r['status']}\t{r['priority']}\t{r['title']}")
@@ -406,6 +487,151 @@ def cmd_stats(args):
     out["total"] = total
     print(json.dumps(out, ensure_ascii=False))
 
+NEEDS_APP = {"error": "needs_running_app", "hint": "repo tracing runs in the Jefecito app; start it, then retry"}
+
+def cmd_trace(args):
+    """Where a ticket's work lives across the project's repos, and which stages it reached."""
+    res = api_request("GET", f"/api/tasks/{urllib.request.quote(args.id)}/trace", timeout=60)
+    if res is None: print(json.dumps(NEEDS_APP)); return
+    if args.format == "json": print(json.dumps(res, ensure_ascii=False)); return
+    print(f"{res.get('taskId')}: found in {len(res.get('repos', []))} of {res.get('scannedRepos', 0)} repos")
+    for w in res.get("warnings", []): print(f"  warning: {w}")
+    for r in res.get("repos", []):
+        stages = "  ".join(f"{s['stage']}:{s['commitCount'] if s['present'] else '-'}" if s.get("gitRef") else f"{s['stage']}:n/a" for s in r.get("stages", [])) or "no stages"
+        print(f"  {r['repo']:<20} {stages:<28} commits:{len(r.get('commits', []))}  branches: {', '.join(r.get('branches', [])) or '-'}")
+
+def cmd_project_repos(args):
+    """Repos that make up a project (manifest first, then git project paths)."""
+    res = api_request("GET", f"/api/projects/{urllib.request.quote(args.id)}/repos", timeout=60)
+    if res is None: print(json.dumps(NEEDS_APP)); return
+    if args.format == "json": print(json.dumps(res, ensure_ascii=False)); return
+    src = os.path.basename(res["manifestPath"]) if res.get("manifestPath") else "project paths"
+    print(f"{res.get('projectId')}: {len(res.get('repos', []))} repos from {src}")
+    for w in res.get("warnings", []): print(f"  warning: {w}")
+    for r in res.get("repos", []):
+        state = "" if r.get("present") else "  (not cloned)"
+        stale = f"  stale: {', '.join(r['staleBranches'])}" if r.get("staleBranches") else ""
+        print(f"  {r['name']:<20} {' -> '.join(r.get('stages', [])) or '-':<16} worktrees:{len(r.get('worktrees', []))}{stale}{state}")
+
+def repo_dir(conn, pid, repo):
+    """Folder of a project repo by name: a project path with that name, or a sibling of one (manifest layout)."""
+    for r in conn.execute("SELECT path FROM project_paths WHERE project_id=?", (pid,)).fetchall():
+        p = Path(r["path"])
+        for cand in (p, p.parent / repo):
+            if cand.name == repo and (cand / ".git").exists(): return cand
+    return None
+
+def cmd_deploy(args):
+    """Deployments: mark (manual/script), list, sync (GitHub, needs the app)."""
+    pid_arg = urllib.request.quote(args.project)
+    if args.deploy_cmd == "sync":
+        res = api_request("POST", f"/api/projects/{pid_arg}/deployments/sync", {}, timeout=120)
+        if res is None: print(json.dumps(NEEDS_APP)); return
+        print(json.dumps(res, ensure_ascii=False)); return
+    if args.deploy_cmd == "list":
+        qs = f"limit={args.limit}" + (f"&repo={urllib.request.quote(args.repo)}" if args.repo else "") + (f"&env={urllib.request.quote(args.env)}" if args.env else "")
+        res = api_request("GET", f"/api/projects/{pid_arg}/deployments?{qs}")
+        if res is None:
+            conn = connect(); pid = resolve_project(conn, args.project)
+            sql = "SELECT * FROM deployments WHERE project_id=?"; p = [pid]
+            if args.repo: sql += " AND repo=?"; p.append(args.repo)
+            if args.env: sql += " AND environment=?"; p.append(args.env.strip().lower())
+            res = [{"repo": r["repo"], "environment": r["environment"], "commitSha": r["commit_sha"], "deployedAt": r["deployed_at"], "source": r["source"], "note": r["note"]}
+                   for r in conn.execute(sql + " ORDER BY deployed_at DESC LIMIT ?", p + [args.limit]).fetchall()]
+        if args.format == "json": print(json.dumps(res, ensure_ascii=False)); return
+        for d in res: print(f"{d['deployedAt'][:16]}  {d['environment']:<8} {d['repo']:<20} {d['commitSha'][:8]}  {d['source']:<7} {d.get('note','')}")
+        return
+    # mark
+    body = {"repo": args.repo, "environment": args.env, "rev": args.rev, "note": args.note or "", "actor": args.actor, "source": args.source}
+    res = api_request("POST", f"/api/projects/{pid_arg}/deployments", body, timeout=30)
+    if res is not None:
+        print(json.dumps(res, ensure_ascii=False)); return
+    conn = connect()
+    pid = resolve_project(conn, args.project)
+    if not pid: print(json.dumps({"error": f"project {args.project} not found"}), file=sys.stderr); sys.exit(2)
+    d = repo_dir(conn, pid, args.repo)
+    if not d: print(json.dumps({"error": f"repo {args.repo} not found among project paths"}), file=sys.stderr); sys.exit(2)
+    sha = None
+    for cand in (args.rev, f"origin/{args.rev}"):
+        out = subprocess.run(["git", "-C", str(d), "rev-parse", "-q", "--verify", f"{cand}^{{commit}}"], capture_output=True, text=True)
+        if out.returncode == 0: sha = out.stdout.strip(); break
+    if not sha: print(json.dumps({"error": f"{args.rev} is not a commit in {args.repo}"}), file=sys.stderr); sys.exit(2)
+    did = "DEP-" + uuid.uuid4().hex[:8].upper(); ts = now()
+    conn.execute("INSERT INTO deployments(id,project_id,repo,environment,commit_sha,deployed_at,source,external_id,actor,url,note,created_at) VALUES(?,?,?,?,?,?,?,'',?,'',?,?)",
+                 (did, pid, args.repo, (args.env or "prod").strip().lower(), sha, ts, args.source, args.actor, args.note or "", ts))
+    conn.commit()
+    print(json.dumps({"id": did, "projectId": pid, "repo": args.repo, "environment": (args.env or "prod").strip().lower(), "commitSha": sha, "deployedAt": ts, "source": args.source}, ensure_ascii=False))
+
+def cmd_project_graph(args):
+    """One repo's history (stage + ticket branches) with ticket IDs per commit."""
+    qs = f"limit={args.limit}" + (f"&repo={urllib.request.quote(args.repo)}" if args.repo else "") + ("&all=1" if args.all else "")
+    res = api_request("GET", f"/api/projects/{urllib.request.quote(args.id)}/graph?{qs}", timeout=60)
+    if res is None: print(json.dumps(NEEDS_APP)); return
+    if args.format == "json": print(json.dumps(res, ensure_ascii=False)); return
+    stages = ", ".join(f"{s['stage']}={s['gitRef']}" for s in res.get("stages", []))
+    print(f"{res.get('repo')}: {len(res.get('commits', []))}{'+' if res.get('truncated') else ''} commits, {res.get('refsWalked', 0)} branches ({stages}); repos: {', '.join(res.get('repos', []))}")
+    for w in res.get("warnings", []): print(f"  warning: {w}")
+    for c in res.get("commits", []):
+        mark = "M" if len(c.get("parents", [])) > 1 else "*"
+        refs = f" ({', '.join(c['refs'])})" if c.get("refs") else ""
+        tickets = f" [{' '.join(c['tickets'])}]" if c.get("tickets") else ""
+        print(f"  {mark} {c['shortHash']}{refs}{tickets} {c['subject']}")
+
+def cmd_move(args):
+    """Set (--parent ID) or clear (--parent none) a ticket's parent."""
+    tid = args.id.strip().upper()
+    parent = "" if args.parent.strip().lower() in ("", "none", "-") else args.parent.strip().upper()
+    if not getattr(args,"direct_db",False):
+        res = api_request("POST", f"/api/tasks/{urllib.request.quote(tid)}/parent", {"parentId": parent, "actor": args.actor, "harness": args.harness})
+        if res is not None:
+            print(json.dumps(res, ensure_ascii=False)); return
+    conn = connect()
+    t = conn.execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchone()
+    if not t: print(json.dumps({"error": f"task {tid} not found"}), file=sys.stderr); sys.exit(2)
+    if parent:
+        err = check_parent(conn, tid, t["project_id"], parent)
+        if err: print(json.dumps({"error": err}), file=sys.stderr); sys.exit(2)
+    conn.execute("UPDATE tasks SET parent_id=?, position=?, updated_at=? WHERE id=?", (parent or None, next_child_position(conn, parent) if parent else 0, now(), tid))
+    log_event(conn, tid, "updated", t["status"], t["status"], args.actor, args.harness, f"parent: {parent}" if parent else "parent cleared")
+    conn.commit()
+    print(json.dumps(row(conn.execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchone()), ensure_ascii=False))
+
+def cmd_tree(args):
+    """A ticket and its descendants, with progress for each parent."""
+    conn = connect()
+    root = conn.execute("SELECT * FROM tasks WHERE id=?", (args.id.strip().upper(),)).fetchone()
+    if not root: print(json.dumps({"error": f"task {args.id} not found"}), file=sys.stderr); sys.exit(2)
+    def build(r, depth):
+        kids = conn.execute("SELECT * FROM tasks WHERE parent_id=? ORDER BY position, created_at", (r["id"],)).fetchall() if depth < 64 else []
+        done, total = child_progress(conn, r["id"])
+        return {**row(r), "childDone": done, "childCount": total, "children": [build(k, depth+1) for k in kids]}
+    tree = build(root, 0)
+    if args.format == "json": print(json.dumps(tree, ensure_ascii=False)); return
+    def show(n, indent):
+        prog = f"  [{n['childDone']}/{n['childCount']}]" if n["children"] else ""
+        print(f"{'  '*indent}{n['id']}  {n['status']:<11} {n['kind']:<6} {n['title']}{prog}")
+        for k in n["children"]: show(k, indent+1)
+    show(tree, 0)
+
+def matrix_mark(cell):
+    """Full/partial/none glyph for one stage cell: all expected repos, some, or none."""
+    have, want = len(cell.get("presentIn", [])), len(cell.get("expectedIn", []))
+    if want == 0: return "."
+    return "*" if have >= want else ("~" if have else "o")
+
+def cmd_project_matrix(args):
+    """Ticket x stage across the project's repos (* all repos, ~ some, o none, . stage n/a)."""
+    res = api_request("GET", f"/api/projects/{urllib.request.quote(args.id)}/matrix", timeout=60)
+    if res is None: print(json.dumps(NEEDS_APP)); return
+    if args.format == "json": print(json.dumps(res, ensure_ascii=False)); return
+    stages = res.get("stages", [])
+    print(f"{res.get('projectId')}: {len(res.get('rows', []))} tickets in {res.get('scannedRepos', 0)} repos")
+    for w in res.get("warnings", []): print(f"  warning: {w}")
+    print(f"  {'ticket':<14} {'branch':<7}" + "".join(f"{s:<8}" for s in stages))
+    for r in res.get("rows", [])[: args.limit]:
+        marks = "".join(f"{matrix_mark(c):<8}" for c in r.get("cells", []))
+        print(f"  {r['taskId']:<14} {('*' if r.get('branchIn') else '.'):<7}{marks}")
+
 def cmd_project(args):
     conn=connect()
     if args.project_cmd=="list":
@@ -517,9 +743,11 @@ def main():
         sp.add_argument("--actor", default=os.environ.get("JEFECITO_ACTOR","agent"))
         sp.add_argument("--harness", default=os.environ.get("JEFECITO_HARNESS","cli"))
         sp.add_argument("--session", default=os.environ.get("JEFECITO_SESSION",""))
-    a=sub.add_parser("add"); a.add_argument("title"); a.add_argument("--description"); a.add_argument("--status", default="backlog"); a.add_argument("--priority", default="P2"); a.add_argument("--kind", default="task"); a.add_argument("--project"); a.add_argument("--repo"); a.add_argument("--branch"); a.add_argument("--owner"); a.add_argument("--acceptance"); a.add_argument("--notes"); common(a); a.set_defaults(fn=cmd_add)
-    l=sub.add_parser("list"); l.add_argument("--status"); l.add_argument("--project"); l.add_argument("--repo"); l.add_argument("-q"); l.add_argument("--format", choices=["json","text"], default="text"); l.set_defaults(fn=cmd_list)
-    n=sub.add_parser("next"); n.add_argument("--project"); n.add_argument("--repo"); n.add_argument("--format", choices=["json","text"], default="text"); n.set_defaults(fn=cmd_next)
+    a=sub.add_parser("add"); a.add_argument("title"); a.add_argument("--description"); a.add_argument("--status", default="backlog"); a.add_argument("--priority", default="P2"); a.add_argument("--kind", default="task"); a.add_argument("--project"); a.add_argument("--repo"); a.add_argument("--branch"); a.add_argument("--owner"); a.add_argument("--acceptance"); a.add_argument("--notes"); a.add_argument("--parent", help="create as a child of this ticket (epic)"); common(a); a.set_defaults(fn=cmd_add)
+    l=sub.add_parser("list"); l.add_argument("--status"); l.add_argument("--project"); l.add_argument("--repo"); l.add_argument("-q"); l.add_argument("--parent", help="only direct children of this ticket"); l.add_argument("--format", choices=["json","text"], default="text"); l.set_defaults(fn=cmd_list)
+    n=sub.add_parser("next"); n.add_argument("--project"); n.add_argument("--repo"); n.add_argument("--epic", help="only tickets under this epic"); n.add_argument("--format", choices=["json","text"], default="text"); n.set_defaults(fn=cmd_next)
+    mv=sub.add_parser("move", help="set or clear a ticket's parent epic"); mv.add_argument("id"); mv.add_argument("--parent", required=True, help="parent ticket ID, or 'none' to clear"); mv.add_argument("--direct-db", action="store_true"); common(mv); mv.set_defaults(fn=cmd_move)
+    tre=sub.add_parser("tree", help="a ticket and its children with progress"); tre.add_argument("id"); tre.add_argument("--format", choices=["json","text"], default="text"); tre.set_defaults(fn=cmd_tree)
     s=sub.add_parser("show"); s.add_argument("id"); s.set_defaults(fn=cmd_show)
     no=sub.add_parser("note"); no.add_argument("id"); no.add_argument("--note", required=True); no.add_argument("--append", action="store_true"); common(no); no.set_defaults(fn=cmd_note)
     pl=sub.add_parser("plan", help="show or replace a ticket's Markdown plan (Plan tab)"); pl.add_argument("id")
@@ -536,6 +764,14 @@ def main():
     pro=prsub.add_parser("open"); pro.add_argument("id"); pro.set_defaults(fn=cmd_project)
     prc=prsub.add_parser("current"); prc.set_defaults(fn=cmd_project)
     prp=prsub.add_parser("path-add"); prp.add_argument("id"); prp.add_argument("path"); prp.set_defaults(fn=cmd_project)
+    prr=prsub.add_parser("repos", help="repos in the project (needs the app running)"); prr.add_argument("id"); prr.add_argument("--format", choices=["json","text"], default="text"); prr.set_defaults(fn=cmd_project_repos)
+    prg=prsub.add_parser("graph", help="one repo's commit history with ticket IDs (needs the app running)"); prg.add_argument("id"); prg.add_argument("--repo"); prg.add_argument("--limit", type=int, default=100); prg.add_argument("--all", action="store_true", help="every branch, not only stage and ticket branches"); prg.add_argument("--format", choices=["json","text"], default="text"); prg.set_defaults(fn=cmd_project_graph)
+    prm=prsub.add_parser("matrix", help="ticket x stage across repos (needs the app running)"); prm.add_argument("id"); prm.add_argument("--limit", type=int, default=50); prm.add_argument("--format", choices=["json","text"], default="text"); prm.set_defaults(fn=cmd_project_matrix)
+    tr=sub.add_parser("trace", help="where a ticket's work is across repos and stages (needs the app running)"); tr.add_argument("id"); tr.add_argument("--format", choices=["json","text"], default="text"); tr.set_defaults(fn=cmd_trace)
+    dp=sub.add_parser("deploy", help="deployments: what is live per repo and environment"); dpsub=dp.add_subparsers(dest="deploy_cmd", required=True)
+    dpm=dpsub.add_parser("mark", help="record a deployment (manual or from a deploy script)"); dpm.add_argument("project"); dpm.add_argument("--repo", required=True); dpm.add_argument("--env", default="prod"); dpm.add_argument("--rev", default="HEAD", help="ref or SHA that was deployed"); dpm.add_argument("--note"); dpm.add_argument("--source", default="manual", choices=["manual","api"]); common(dpm); dpm.set_defaults(fn=cmd_deploy)
+    dpl=dpsub.add_parser("list"); dpl.add_argument("project"); dpl.add_argument("--repo"); dpl.add_argument("--env"); dpl.add_argument("--limit", type=int, default=20); dpl.add_argument("--format", choices=["json","text"], default="text"); dpl.set_defaults(fn=cmd_deploy)
+    dps=dpsub.add_parser("sync", help="import GitHub Deployments (Vercel, Render...) via gh (needs the app running)"); dps.add_argument("project"); dps.set_defaults(fn=cmd_deploy)
     gt=sub.add_parser("gate"); gtsub=gt.add_subparsers(dest="gate_cmd", required=True)
     gtr=gtsub.add_parser("request"); gtr.add_argument("id"); gtr.add_argument("--gate", default="merge_prod"); gtr.add_argument("--branch", default="master"); gtr.add_argument("--summary", default=""); common(gtr); gtr.set_defaults(fn=cmd_gate)
     gtc=gtsub.add_parser("check"); gtc.add_argument("id"); gtc.add_argument("--branch", required=True); gtc.set_defaults(fn=cmd_gate)

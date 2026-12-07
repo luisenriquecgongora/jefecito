@@ -11,7 +11,7 @@ use std::os::windows::process::CommandExt;
 
 static INITIALIZED_DBS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
 
-fn git_cmd(repo_path: &PathBuf) -> std::process::Command {
+pub(crate) fn git_cmd(repo_path: &PathBuf) -> std::process::Command {
     let mut cmd = std::process::Command::new("git");
     cmd.arg("-C").arg(repo_path);
     #[cfg(target_os = "windows")]
@@ -106,6 +106,60 @@ pub struct Task {
     pub updated_at: String,
     pub started_at: Option<String>,
     pub completed_at: Option<String>,
+    /// Parent ticket (epic or story); None for top-level tickets.
+    #[serde(default)]
+    pub parent_id: Option<String>,
+    /// Order among siblings.
+    #[serde(default)]
+    pub position: i64,
+    /// Children not in a cancelled status (progress denominator).
+    #[serde(default)]
+    pub child_count: i64,
+    /// Children in a done status.
+    #[serde(default)]
+    pub child_done: i64,
+}
+
+/// A commit that reached an environment (e.g. prod) in one repo.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Deployment {
+    pub id: String,
+    pub project_id: String,
+    pub repo: String,
+    pub environment: String,
+    pub commit_sha: String,
+    pub deployed_at: String,
+    /// "github" (synced), "api" (a script), or "manual".
+    pub source: String,
+    /// Dedupe key for synced records (e.g. the GitHub deployment ID).
+    pub external_id: String,
+    pub actor: String,
+    pub url: String,
+    pub note: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct DeploymentInput {
+    pub project_id: String,
+    pub repo: String,
+    #[serde(default)]
+    pub environment: Option<String>,
+    pub commit_sha: String,
+    #[serde(default)]
+    pub deployed_at: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub external_id: Option<String>,
+    #[serde(default)]
+    pub actor: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 /// A ticket's plan or proposal: one Markdown document per task, shown in the Plan tab.
@@ -156,6 +210,9 @@ pub struct TaskInput {
     pub session_id: Option<String>,
     pub acceptance: Option<String>,
     pub notes: Option<String>,
+    /// Create the ticket as a child of this one (same project, max depth 3).
+    #[serde(default)]
+    pub parent_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -420,6 +477,28 @@ fn init(conn: &Connection) -> SqlResult<()> {
         let _ = conn.execute("ALTER TABLE projects ADD COLUMN protected_branches TEXT NOT NULL DEFAULT 'main,master,prod'", []);
     }
     conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id)", [])?;
+    let tcols: Vec<String> = conn.prepare("PRAGMA table_info(tasks)")?.query_map([], |r| r.get(1))?.collect::<Result<Vec<_>,_>>()?;
+    if !tcols.iter().any(|c| c=="parent_id") { conn.execute("ALTER TABLE tasks ADD COLUMN parent_id TEXT", [])?; }
+    if !tcols.iter().any(|c| c=="position") { conn.execute("ALTER TABLE tasks ADD COLUMN position INTEGER NOT NULL DEFAULT 0", [])?; }
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_id)", [])?;
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS deployments (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            repo TEXT NOT NULL,
+            environment TEXT NOT NULL,
+            commit_sha TEXT NOT NULL,
+            deployed_at TEXT NOT NULL,
+            source TEXT NOT NULL DEFAULT 'manual',
+            external_id TEXT NOT NULL DEFAULT '',
+            actor TEXT NOT NULL DEFAULT '',
+            url TEXT NOT NULL DEFAULT '',
+            note TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_deploy_lookup ON deployments(project_id, repo, environment, deployed_at DESC);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_deploy_external ON deployments(source, external_id) WHERE external_id <> '';",
+    )?;
     let scols: Vec<String> = conn.prepare("PRAGMA table_info(project_statuses)")?.query_map([], |r| r.get(1))?.collect::<Result<Vec<_>,_>>()?;
     if !scols.is_empty() && !scols.iter().any(|c| c=="description") { conn.execute("ALTER TABLE project_statuses ADD COLUMN description TEXT NOT NULL DEFAULT ''", [])?; }
     if !scols.is_empty() && !scols.iter().any(|c| c=="wip_limit") { conn.execute("ALTER TABLE project_statuses ADD COLUMN wip_limit INTEGER NOT NULL DEFAULT 0", [])?; }
@@ -532,7 +611,116 @@ fn row_to_task(row: &Row<'_>) -> SqlResult<Task> {
         updated_at: row.get("updated_at")?,
         started_at: row.get("started_at")?,
         completed_at: row.get("completed_at")?,
+        parent_id: row.get::<_, Option<String>>("parent_id")?.filter(|p| !p.is_empty()),
+        position: row.get("position")?,
+        child_count: row.get("child_count").unwrap_or(0),
+        child_done: row.get("child_done").unwrap_or(0),
     })
+}
+
+/// Task columns plus calculated child progress. Use as `SELECT {TASK_SELECT} FROM tasks t`.
+const TASK_SELECT: &str = "t.*, \
+    (SELECT COUNT(*) FROM tasks c LEFT JOIN project_statuses cs ON cs.project_id=c.project_id AND cs.key=c.status \
+     WHERE c.parent_id=t.id AND COALESCE(cs.is_cancelled,0)=0) AS child_count, \
+    (SELECT COUNT(*) FROM tasks c LEFT JOIN project_statuses cs ON cs.project_id=c.project_id AND cs.key=c.status \
+     WHERE c.parent_id=t.id AND COALESCE(cs.is_done,0)=1 AND COALESCE(cs.is_cancelled,0)=0) AS child_done";
+
+/// Epic › task › subtask.
+pub const MAX_TASK_DEPTH: usize = 3;
+
+fn rule_err(msg: String) -> rusqlite::Error {
+    rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT), Some(msg))
+}
+
+/// Parent chain of `id`, nearest first. Stops on a broken or looping chain.
+fn ancestors(conn: &Connection, id: &str) -> SqlResult<Vec<String>> {
+    let mut out: Vec<String> = vec![];
+    let mut cur = id.to_string();
+    while out.len() < 64 {
+        let parent: Option<String> = conn
+            .query_row("SELECT parent_id FROM tasks WHERE id=?1", params![cur], |r| r.get(0))
+            .optional()?
+            .flatten()
+            .filter(|p: &String| !p.is_empty());
+        match parent {
+            Some(p) if !out.contains(&p) && p != id => { out.push(p.clone()); cur = p; }
+            _ => break,
+        }
+    }
+    Ok(out)
+}
+
+/// Levels in the subtree rooted at `id` (1 for a leaf).
+fn subtree_height(conn: &Connection, id: &str) -> SqlResult<usize> {
+    let mut level = vec![id.to_string()];
+    let mut height = 0;
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    while !level.is_empty() && height < 64 {
+        height += 1;
+        let mut next = vec![];
+        for n in &level {
+            let mut stmt = conn.prepare("SELECT id FROM tasks WHERE parent_id=?1")?;
+            for c in stmt.query_map(params![n], |r| r.get::<_, String>(0))? {
+                let c = c?;
+                if seen.insert(c.clone()) { next.push(c); }
+            }
+        }
+        level = next;
+    }
+    Ok(height)
+}
+
+/// Rules for making `parent_id` the parent of `child` (None = a ticket not created yet):
+/// parent exists, same project, no cycle, depth at most MAX_TASK_DEPTH.
+fn check_parent(conn: &Connection, child: Option<&str>, child_project: &str, parent_id: &str) -> SqlResult<()> {
+    let parent_project: Option<String> = conn
+        .query_row("SELECT project_id FROM tasks WHERE id=?1", params![parent_id], |r| r.get(0))
+        .optional()?;
+    let Some(parent_project) = parent_project else { return Err(rule_err(format!("parent {parent_id} not found"))); };
+    if parent_project != child_project {
+        return Err(rule_err(format!("parent {parent_id} is in another project")));
+    }
+    let chain = ancestors(conn, parent_id)?;
+    if let Some(c) = child {
+        if c == parent_id || chain.iter().any(|a| a == c) {
+            return Err(rule_err(format!("{c} cannot be under {parent_id}: that would make a cycle")));
+        }
+    }
+    let height = match child { Some(c) => subtree_height(conn, c)?, None => 1 };
+    if chain.len() + 1 + height > MAX_TASK_DEPTH {
+        return Err(rule_err(format!("too deep: at most {MAX_TASK_DEPTH} levels (epic > task > subtask)")));
+    }
+    Ok(())
+}
+
+fn next_child_position(conn: &Connection, parent_id: &str) -> SqlResult<i64> {
+    conn.query_row("SELECT COALESCE(MAX(position)+1, 0) FROM tasks WHERE parent_id=?1", params![parent_id], |r| r.get(0))
+}
+
+/// Set or clear (`None` / empty) a ticket's parent, enforcing `check_parent`.
+pub fn set_task_parent(id: &str, parent_id: Option<String>, actor: &str, harness: &str) -> SqlResult<Option<Task>> {
+    let Some(existing) = get_task(id)? else { return Ok(None); };
+    let parent_id = parent_id.map(|p| p.trim().to_string()).filter(|p| !p.is_empty());
+    if parent_id == existing.parent_id {
+        return Ok(Some(existing));
+    }
+    let conn = open()?;
+    let position = match &parent_id {
+        Some(p) => { check_parent(&conn, Some(id), &existing.project_id, p)?; next_child_position(&conn, p)? }
+        None => 0,
+    };
+    conn.execute("UPDATE tasks SET parent_id=?1, position=?2, updated_at=?3 WHERE id=?4", params![parent_id, position, now(), id])?;
+    let note = match &parent_id { Some(p) => format!("parent: {p}"), None => "parent cleared".to_string() };
+    log_event(&conn, id, "updated", Some(&existing.status), Some(&existing.status), actor, harness, &note)?;
+    get_task(id)
+}
+
+/// Direct children, in sibling order.
+pub fn list_children(parent_id: &str) -> SqlResult<Vec<Task>> {
+    let conn = open()?;
+    let mut stmt = conn.prepare(&format!("SELECT {TASK_SELECT} FROM tasks t WHERE t.parent_id=?1 ORDER BY t.position, t.created_at"))?;
+    let rows = stmt.query_map(params![parent_id], row_to_task)?;
+    rows.collect()
 }
 
 fn project_paths(conn: &Connection, project_id: &str) -> SqlResult<(String, Vec<String>)> {
@@ -590,7 +778,7 @@ fn log_event(conn: &Connection, task_id: &str, event_type: &str, from: Option<&s
 
 pub fn list_tasks(status: Option<String>, repo: Option<String>, q: Option<String>, project_id: Option<String>) -> SqlResult<Vec<Task>> {
     let conn = open()?;
-    let mut sql = String::from("SELECT * FROM tasks WHERE 1=1");
+    let mut sql = format!("SELECT {TASK_SELECT} FROM tasks t WHERE 1=1");
     let mut p: Vec<Box<dyn rusqlite::ToSql>> = vec![];
     if let Some(pid) = project_id.filter(|s| !s.is_empty() && s != "all") {
         sql.push_str(" AND project_id = ?");
@@ -623,7 +811,7 @@ pub fn list_tasks(status: Option<String>, repo: Option<String>, q: Option<String
 
 pub fn get_task(id: &str) -> SqlResult<Option<Task>> {
     let conn = open()?;
-    conn.query_row("SELECT * FROM tasks WHERE id = ?1", params![id], row_to_task).optional()
+    conn.query_row(&format!("SELECT {TASK_SELECT} FROM tasks t WHERE t.id = ?1"), params![id], row_to_task).optional()
 }
 
 fn resolve_project_id(conn: &Connection, requested: Option<String>) -> SqlResult<String> {
@@ -667,6 +855,8 @@ pub fn create_task(input: TaskInput, actor: &str, harness: &str) -> SqlResult<Ta
     let status = normalize_status_for_project(&conn, &project_id, &input.status.unwrap_or_else(|| "backlog".into()))?;
     let started_at = if status == "in_progress" { Some(ts.clone()) } else { None };
     let completed_at = if project_statuses(&conn,&project_id)?.iter().any(|x|x.key==status && x.is_done) { Some(ts.clone()) } else { None };
+    let parent_id = input.parent_id.map(|p| p.trim().to_string()).filter(|p| !p.is_empty());
+    if let Some(p) = &parent_id { check_parent(&conn, None, &project_id, p)?; }
     let repo_path = input.repo_path.unwrap_or_default();
     if !repo_path.trim().is_empty() {
         conn.execute("INSERT OR IGNORE INTO project_paths(project_id,path,created_at) VALUES(?1,?2,?3)", params![project_id, repo_path, ts])?;
@@ -691,7 +881,10 @@ pub fn create_task(input: TaskInput, actor: &str, harness: &str) -> SqlResult<Ta
             ts, ts, started_at, completed_at
         ],
     )?;
-    log_event(&conn, &id, "created", None, Some(&status), actor, harness, "")?;
+    if let Some(p) = &parent_id {
+        conn.execute("UPDATE tasks SET parent_id=?1, position=?2 WHERE id=?3", params![p, next_child_position(&conn, p)?, id])?;
+    }
+    log_event(&conn, &id, "created", None, Some(&status), actor, harness, &parent_id.map(|p| format!("parent: {p}")).unwrap_or_default())?;
     Ok(get_task(&id)?.unwrap())
 }
 
@@ -724,6 +917,8 @@ pub fn create_tasks_bulk(inputs: Vec<TaskInput>, actor: &str, harness: &str) -> 
         } else {
             None
         };
+        let parent_id = input.parent_id.map(|p| p.trim().to_string()).filter(|p| !p.is_empty());
+        if let Some(p) = &parent_id { check_parent(&tx, None, &project_id, p)?; }
         let repo_path = input.repo_path.unwrap_or_default();
         if !repo_path.trim().is_empty() {
             tx.execute(
@@ -755,6 +950,9 @@ pub fn create_tasks_bulk(inputs: Vec<TaskInput>, actor: &str, harness: &str) -> 
                 completed_at
             ],
         )?;
+        if let Some(p) = &parent_id {
+            tx.execute("UPDATE tasks SET parent_id=?1, position=?2 WHERE id=?3", params![p, next_child_position(&tx, p)?, id])?;
+        }
         log_event(&tx, &id, "created", None, Some(&status), actor, harness, &audit_note)?;
         created_ids.push(id);
     }
@@ -929,6 +1127,10 @@ pub fn update_task(id: &str, patch: TaskPatch, actor: &str, harness: &str) -> Sq
     if !repo_path.trim().is_empty() {
         conn.execute("INSERT OR IGNORE INTO project_paths(project_id,path,created_at) VALUES(?1,?2,?3)", params![project_id, repo_path, ts])?;
     }
+    if project_id != existing.project_id {
+        // Parent and children must share a project: moving detaches both directions.
+        conn.execute("UPDATE tasks SET parent_id=NULL WHERE id=?1 OR parent_id=?1", params![id])?;
+    }
     conn.execute(
         "UPDATE tasks SET project_id=?1,title=?2,description=?3,status=?4,priority=?5,kind=?6,repo_path=?7,branch=?8,owner=?9,source_harness=?10,session_id=?11,acceptance=?12,notes=?13,claimed_by=?14,lease_expires_at=?15,updated_at=?16,started_at=?17,completed_at=?18 WHERE id=?19",
         params![
@@ -980,6 +1182,8 @@ pub fn update_task(id: &str, patch: TaskPatch, actor: &str, harness: &str) -> Sq
 
 pub fn delete_task(id: &str) -> SqlResult<bool> {
     let conn = open()?;
+    // Never delete children silently: they become top-level tickets.
+    conn.execute("UPDATE tasks SET parent_id=NULL WHERE parent_id=?1", params![id])?;
     let n = conn.execute("DELETE FROM tasks WHERE id = ?1", params![id])?;
     Ok(n > 0)
 }
@@ -997,22 +1201,131 @@ pub fn claim_task(id: &str, actor: &str, harness: &str, session_id: &str, lease_
     Ok(get_task(id)?)
 }
 
-pub fn next_task(repo: Option<String>, project_id: Option<String>) -> SqlResult<Option<Task>> {
+/// Next ticket an agent should work on. Epics and tickets with children are never
+/// returned (work happens on leaves); `epic` limits the queue to that ticket's descendants.
+pub fn next_task(repo: Option<String>, project_id: Option<String>, epic: Option<String>) -> SqlResult<Option<Task>> {
     let conn = open()?;
-    let pid = resolve_project_id(&conn, project_id.clone())?;
+    let epic = epic.map(|e| e.trim().to_string()).filter(|e| !e.is_empty());
+    let pid = match &epic {
+        Some(e) => match conn.query_row("SELECT project_id FROM tasks WHERE id=?1", params![e], |r| r.get::<_, String>(0)).optional()? {
+            Some(p) => p,
+            None => return Err(rule_err(format!("epic {e} not found"))),
+        },
+        None => resolve_project_id(&conn, project_id.clone())?,
+    };
     let statuses = project_statuses(&conn, &pid)?;
+    let pick = |tasks: Vec<Task>| -> SqlResult<Option<Task>> {
+        for t in tasks {
+            if t.kind == "epic" || t.child_count > 0 { continue; }
+            if let Some(e) = &epic {
+                if !ancestors(&conn, &t.id)?.contains(e) { continue; }
+            }
+            return Ok(Some(t));
+        }
+        Ok(None)
+    };
     let preferred = ["ready","backlog","todo"];
     for pref in preferred {
         if statuses.iter().any(|s| s.key==pref) {
-            let tasks = list_tasks(Some(pref.into()), repo.clone(), None, Some(pid.clone()))?;
-            if let Some(t) = tasks.into_iter().next() { return Ok(Some(t)); }
+            if let Some(t) = pick(list_tasks(Some(pref.into()), repo.clone(), None, Some(pid.clone()))?)? { return Ok(Some(t)); }
         }
     }
     for st in statuses.iter().filter(|s| !s.is_done && !s.is_cancelled) {
-        let tasks = list_tasks(Some(st.key.clone()), repo.clone(), None, Some(pid.clone()))?;
-        if let Some(t) = tasks.into_iter().next() { return Ok(Some(t)); }
+        if let Some(t) = pick(list_tasks(Some(st.key.clone()), repo.clone(), None, Some(pid.clone()))?)? { return Ok(Some(t)); }
     }
     Ok(None)
+}
+
+fn row_to_deployment(r: &Row<'_>) -> SqlResult<Deployment> {
+    Ok(Deployment {
+        id: r.get("id")?,
+        project_id: r.get("project_id")?,
+        repo: r.get("repo")?,
+        environment: r.get("environment")?,
+        commit_sha: r.get("commit_sha")?,
+        deployed_at: r.get("deployed_at")?,
+        source: r.get("source")?,
+        external_id: r.get("external_id")?,
+        actor: r.get("actor")?,
+        url: r.get("url")?,
+        note: r.get("note")?,
+        created_at: r.get("created_at")?,
+    })
+}
+
+/// Environment names are compared lower-case and trimmed ("Prod " == "prod").
+pub fn normalize_environment(raw: &str) -> String {
+    let e = raw.trim().to_lowercase();
+    if e.is_empty() { "prod".into() } else { e }
+}
+
+/// Store a deployment. The commit must be a full or abbreviated hex SHA (resolve
+/// refs before calling). Returns None when a synced record with the same
+/// (source, externalId) already exists.
+pub fn record_deployment(input: DeploymentInput) -> SqlResult<Option<Deployment>> {
+    let sha = input.commit_sha.trim().to_lowercase();
+    if !(7..=40).contains(&sha.len()) || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(rule_err(format!("commit must be a 7-40 character hex SHA, got {:?}", input.commit_sha)));
+    }
+    let repo = input.repo.trim().to_string();
+    if repo.is_empty() {
+        return Err(rule_err("repo is required".into()));
+    }
+    let conn = open()?;
+    let exists: i64 = conn.query_row("SELECT COUNT(*) FROM projects WHERE id=?1", params![input.project_id], |r| r.get(0))?;
+    if exists == 0 {
+        return Err(rule_err(format!("project {} not found", input.project_id)));
+    }
+    let ts = now();
+    let id = format!("DEP-{}", &uuid::Uuid::new_v4().simple().to_string()[..8].to_uppercase());
+    let n = conn.execute(
+        "INSERT OR IGNORE INTO deployments (id,project_id,repo,environment,commit_sha,deployed_at,source,external_id,actor,url,note,created_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+        params![
+            id,
+            input.project_id,
+            repo,
+            normalize_environment(input.environment.as_deref().unwrap_or("")),
+            sha,
+            input.deployed_at.filter(|d| !d.trim().is_empty()).unwrap_or_else(|| ts.clone()),
+            input.source.map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()).unwrap_or_else(|| "manual".into()),
+            input.external_id.unwrap_or_default(),
+            input.actor.unwrap_or_default(),
+            input.url.unwrap_or_default(),
+            input.note.unwrap_or_default(),
+            ts
+        ],
+    )?;
+    if n == 0 {
+        return Ok(None);
+    }
+    conn.query_row("SELECT * FROM deployments WHERE id=?1", params![id], row_to_deployment).optional()
+}
+
+/// Newest first, optionally narrowed to a repo and/or environment.
+pub fn list_deployments(project_id: &str, repo: Option<String>, environment: Option<String>, limit: usize) -> SqlResult<Vec<Deployment>> {
+    let conn = open()?;
+    let mut sql = String::from("SELECT * FROM deployments WHERE project_id=?");
+    let mut p: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(project_id.to_string())];
+    if let Some(r) = repo.filter(|r| !r.trim().is_empty()) { sql.push_str(" AND repo=?"); p.push(Box::new(r)); }
+    if let Some(e) = environment.filter(|e| !e.trim().is_empty()) { sql.push_str(" AND environment=?"); p.push(Box::new(normalize_environment(&e))); }
+    sql.push_str(" ORDER BY deployed_at DESC, created_at DESC LIMIT ?");
+    p.push(Box::new(limit.clamp(1, 10_000) as i64));
+    let mut stmt = conn.prepare(&sql)?;
+    let refs: Vec<&dyn rusqlite::ToSql> = p.iter().map(|b| b.as_ref()).collect();
+    let rows = stmt.query_map(refs.as_slice(), row_to_deployment)?;
+    rows.collect()
+}
+
+/// The most recent deployment per (repo, environment): what is live now.
+pub fn latest_deployments(project_id: &str) -> SqlResult<Vec<Deployment>> {
+    let mut out: Vec<Deployment> = vec![];
+    for d in list_deployments(project_id, None, None, 10_000)? {
+        if !out.iter().any(|x| x.repo == d.repo && x.environment == d.environment) {
+            out.push(d);
+        }
+    }
+    Ok(out)
 }
 
 pub fn stats(project_id: Option<String>) -> SqlResult<BoardStats> {
@@ -1639,6 +1952,7 @@ mod tests {
                     session_id: None,
                     acceptance: None,
                     notes: None,
+                    parent_id: None,
                 },
                 "tester",
                 "test",
@@ -1678,6 +1992,7 @@ mod tests {
                     session_id: None,
                     acceptance: None,
                     notes: None,
+                    parent_id: None,
                 },
                 "user",
                 "ui",
@@ -1725,6 +2040,7 @@ mod tests {
                     session_id: None,
                     acceptance: None,
                     notes: None,
+                    parent_id: None,
                 },
                 "user",
                 "ui",
@@ -1778,6 +2094,7 @@ mod tests {
                     session_id: None,
                     acceptance: None,
                     notes: None,
+                    parent_id: None,
                 },
                 "user",
                 "ui",
@@ -1835,6 +2152,7 @@ mod tests {
                         session_id: None,
                         acceptance: None,
                         notes: None,
+                        parent_id: None,
                     },
                     TaskInput {
                         project_id: Some(proj.id.clone()),
@@ -1850,6 +2168,7 @@ mod tests {
                         session_id: None,
                         acceptance: None,
                         notes: None,
+                        parent_id: None,
                     },
                     TaskInput {
                         project_id: Some(proj.id.clone()),
@@ -1865,6 +2184,7 @@ mod tests {
                         session_id: None,
                         acceptance: None,
                         notes: None,
+                        parent_id: None,
                     },
                 ],
                 "user",
@@ -1883,4 +2203,122 @@ mod tests {
             assert!(events[0].note.contains("Bulk import (batch of 2)"));
         });
     }
+
+    fn new_task(title: &str, kind: &str, status: &str, parent: Option<&str>) -> Task {
+        create_task(
+            TaskInput {
+                project_id: None,
+                title: title.into(),
+                description: None,
+                status: Some(status.into()),
+                priority: Some("P1".into()),
+                kind: Some(kind.into()),
+                repo_path: None,
+                branch: None,
+                owner: None,
+                source_harness: None,
+                session_id: None,
+                acceptance: None,
+                notes: None,
+                parent_id: parent.map(str::to_string),
+            },
+            "tester",
+            "test",
+        )
+        .expect("create task")
+    }
+
+    #[test]
+    fn epic_children_progress_order_and_detach_on_delete() {
+        with_temp_db("epic_progress", || {
+            let epic = new_task("Checkout redesign", "epic", "backlog", None);
+            let a = new_task("API endpoints", "task", "ready", Some(&epic.id));
+            let b = new_task("Data migration", "task", "done", Some(&epic.id));
+            let c = new_task("Dropped idea", "task", "cancelled", Some(&epic.id));
+            assert_eq!(a.parent_id.as_deref(), Some(epic.id.as_str()));
+            let kids: Vec<String> = list_children(&epic.id).unwrap().into_iter().map(|t| t.id).collect();
+            assert_eq!(kids, vec![a.id.clone(), b.id.clone(), c.id.clone()], "children keep creation order");
+            let e = get_task(&epic.id).unwrap().unwrap();
+            assert_eq!((e.child_done, e.child_count), (1, 2), "cancelled children do not count");
+            assert!(list_tasks(None, None, None, None).unwrap().iter().any(|t| t.id == epic.id && t.child_count == 2));
+            assert!(delete_task(&epic.id).unwrap());
+            assert_eq!(get_task(&a.id).unwrap().unwrap().parent_id, None, "children survive as top-level tickets");
+        });
+    }
+
+    #[test]
+    fn set_parent_rejects_cycles_depth_and_other_projects() {
+        with_temp_db("epic_rules", || {
+            let epic = new_task("Epic", "epic", "backlog", None);
+            let story = new_task("Story", "task", "backlog", Some(&epic.id));
+            let sub = new_task("Subtask", "task", "backlog", Some(&story.id));
+            let err = |r: SqlResult<Option<Task>>| r.err().map(|e| e.to_string()).unwrap_or_default();
+            assert!(err(set_task_parent(&epic.id, Some(sub.id.clone()), "t", "test")).contains("cycle"));
+            assert!(err(set_task_parent(&epic.id, Some(epic.id.clone()), "t", "test")).contains("cycle"));
+            let loose = new_task("Loose", "task", "backlog", None);
+            assert!(err(set_task_parent(&loose.id, Some(sub.id.clone()), "t", "test")).contains("too deep"));
+            assert!(create_task(
+                TaskInput { project_id: None, title: "Too deep".into(), description: None, status: None, priority: None, kind: None,
+                    repo_path: None, branch: None, owner: None, source_harness: None, session_id: None, acceptance: None, notes: None,
+                    parent_id: Some(sub.id.clone()) },
+                "t", "test").is_err());
+            let other = create_project(ProjectInput { name: "Other".into(), description: None, paths: None, ticket_prefix: None }).unwrap();
+            let foreign = create_task(
+                TaskInput { project_id: Some(other.id.clone()), title: "Foreign".into(), description: None, status: None, priority: None, kind: None,
+                    repo_path: None, branch: None, owner: None, source_harness: None, session_id: None, acceptance: None, notes: None, parent_id: None },
+                "t", "test").unwrap();
+            assert!(err(set_task_parent(&foreign.id, Some(epic.id.clone()), "t", "test")).contains("another project"));
+            let moved = set_task_parent(&loose.id, Some(story.id.clone()), "t", "test").unwrap().unwrap();
+            assert_eq!(moved.parent_id.as_deref(), Some(story.id.as_str()));
+            assert_eq!(moved.position, 1, "appended after existing sibling");
+            let cleared = set_task_parent(&loose.id, Some(" ".into()), "t", "test").unwrap().unwrap();
+            assert_eq!(cleared.parent_id, None);
+            assert!(list_events(&loose.id).unwrap().iter().any(|e| e.note == "parent cleared"));
+        });
+    }
+
+    #[test]
+    fn next_skips_epics_and_parents_and_can_scope_to_an_epic() {
+        with_temp_db("epic_next", || {
+            let epic = new_task("Epic", "epic", "ready", None);
+            let parent = new_task("Parent", "task", "ready", None);
+            let _child_of_parent = new_task("Leaf of parent", "task", "backlog", Some(&parent.id));
+            let other = new_task("Unrelated", "task", "ready", None);
+            let leaf = new_task("Epic leaf", "task", "backlog", Some(&epic.id));
+            let n = next_task(None, None, None).unwrap().unwrap();
+            assert_eq!(n.id, other.id, "epic and parent are ready but not claimable");
+            let scoped = next_task(None, None, Some(epic.id.clone())).unwrap().unwrap();
+            assert_eq!(scoped.id, leaf.id);
+            assert!(next_task(None, None, Some("PLA-NOPE".into())).is_err());
+        });
+    }
+
+
+    #[test]
+    fn deployments_dedupe_synced_records_and_report_latest_per_env() {
+        with_temp_db("deploys", || {
+            let pid = list_projects().unwrap()[0].id.clone();
+            let input = |sha: &str, env: &str, at: &str, ext: &str| DeploymentInput {
+                project_id: pid.clone(), repo: "api".into(), environment: Some(env.into()), commit_sha: sha.into(),
+                deployed_at: Some(at.into()), source: Some(if ext.is_empty() { "manual" } else { "github" }.into()),
+                external_id: Some(ext.into()), actor: None, url: None, note: None,
+            };
+            let first = record_deployment(input("aaaaaaa1", "Prod", "2026-12-01T10:00:00Z", "gh-1")).unwrap().unwrap();
+            assert_eq!(first.environment, "prod", "environment is normalized");
+            assert!(record_deployment(input("aaaaaaa1", "prod", "2026-12-01T10:00:00Z", "gh-1")).unwrap().is_none(), "same GitHub deployment is ignored");
+            record_deployment(input("bbbbbbb2", "prod", "2026-12-05T10:00:00Z", "")).unwrap().unwrap();
+            record_deployment(input("bbbbbbb2", "prod", "2026-12-05T10:00:00Z", "")).unwrap().unwrap();
+            record_deployment(input("ccccccc3", "staging", "2026-12-06T10:00:00Z", "")).unwrap().unwrap();
+            assert_eq!(list_deployments(&pid, None, Some("PROD".into()), 50).unwrap().len(), 3, "manual records are never deduped");
+            let latest = latest_deployments(&pid).unwrap();
+            let prod = latest.iter().find(|d| d.environment == "prod").unwrap();
+            assert_eq!(prod.commit_sha, "bbbbbbb2");
+            assert_eq!(latest.len(), 2);
+            assert!(record_deployment(input("HEAD", "prod", "", "")).is_err(), "refs must be resolved to a SHA first");
+            let mut bad = input("ddddddd4", "prod", "", "");
+            bad.project_id = "PRJ-NOPE".into();
+            assert!(record_deployment(bad).is_err());
+        });
+    }
+
 }

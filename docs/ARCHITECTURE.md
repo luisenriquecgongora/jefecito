@@ -28,16 +28,25 @@ flowchart LR
     api --> apij["~/.jefecito/api.json token"]
     db --> git["Local git log/read"]
     git --> repo["Task repoPath"]
+    tauri --> ws["Workspace layer<br/>src-tauri/src/workspace.rs"]
+    api --> ws
+    ws --> manifest["*.repos manifest<br/>(e.g. product.repos)"]
+    ws --> repos["Project repos<br/>+ worktrees"]
+    tauri --> dep["Deployments<br/>src-tauri/src/deploy.rs"]
+    api --> dep
+    dep --> db
+    dep -->|gh api graphql| gh["GitHub Deployments<br/>(Vercel, Render...)"]
+    script["Deploy / build script"] -->|POST /api/projects/id/deployments<br/>or jefecito deploy mark| api
 
     classDef ours fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
     classDef input fill:#ede9fe,stroke:#7c3aed,color:#3b0764
     classDef output fill:#dcfce7,stroke:#16a34a,color:#14532d
     classDef external fill:#f3f4f6,stroke:#6b7280,color:#374151
     classDef risk fill:#fee2e2,stroke:#dc2626,color:#7f1d1d
-    class user,repo input
-    class ui,cli,tauri,api,db ours
+    class user,repo,manifest,repos,script input
+    class ui,cli,tauri,api,db,ws,dep ours
     class sqlite output
-    class git external
+    class git,gh external
     class apij risk
 ```
 
@@ -48,6 +57,8 @@ flowchart LR
 | HTTP API | `src-tauri/src/api.rs` | Local token-protected API for CLI/agents | DB layer, `api.json` |
 | DB layer | `src-tauri/src/db.rs` | Schema/migrations, projects/status workflows, tasks/events, git history | SQLite, local git |
 | CLI | `cli/` | Harness-agnostic task operations | HTTP API or SQLite |
+| Workspace layer | `src-tauri/src/workspace.rs` | Finds a project's repos (from a `*.repos` manifest in a project path or its parent, else git project paths; worktrees grouped by git common dir) and traces a ticket ID across them: branches, commits, and which promotion stages (`dev`, `master`, ...) contain it. Also builds the project's promotion matrix (every ticket × stage) with one `git log` per stage per repo | Local git, manifest file |
+| Deployments | `src-tauri/src/deploy.rs` | Fills the `deployments` table (what commit is live per repo and environment) from GitHub Deployments via the `gh` CLI, from scripts via the API, or by hand; the promotion matrix turns them into 🚀 environment columns | `gh` CLI, DB layer, local git |
 
 ## Where to change what
 
@@ -57,3 +68,8 @@ flowchart LR
 | Task/project workflow behavior | `src-tauri/src/db.rs`, `src-tauri/src/main.rs` | Update migrations/defaults carefully; DB is user-local. |
 | Local API contract | `src-tauri/src/api.rs`, `cli/jefecito.py`, `src/api.ts` | Keep Tauri/API/CLI behavior aligned. |
 | Git/branch history | `src-tauri/src/db.rs`, `src/App.tsx` | Degrade gracefully when repoPath is missing/invalid. |
+| Cross-repo ticket trace, project repos | `src-tauri/src/workspace.rs`, `src/TicketTracePanel.tsx`, `src/ticketTrace.ts` | The manifest is read, never written. Repos are matched by ticket ID, not `task.repoPath`. Stage refs prefer `origin/<stage>`, so run a fetch for fresh results. |
+| Promotion matrix (Graph view) | `src-tauri/src/workspace.rs` (`project_matrix`), `src/PromotionMatrix.tsx`, `src/matrixState.ts` | A cell is full only when every repo that touches the ticket *and* has that stage branch contains it; otherwise ◐. Ticket IDs are `PREFIX-` + 8 hex digits, prefixes from the project plus the manifest's `ticketPrefixes`. No prod column until deployments are tracked. |
+| Epics (parent/child tickets) | `src-tauri/src/db.rs` (`check_parent`, `set_task_parent`, `list_children`, `next_task`), `cli/jefecito.py`, `src/epics.ts`, `src/EpicPanel.tsx` | `tasks.parent_id` + `position`; rules (same project, no cycles, max 3 levels) in `check_parent`, mirrored in the CLI. `childCount`/`childDone` are calculated in SQL (`TASK_SELECT`), never stored. `next` skips epics and parents. Graph rollup lives in `groupByEpic` (`src/matrixState.ts`). |
+| Commit graph (Graph view) | `src-tauri/src/workspace.rs` (`project_graph`), `src/graphLayout.ts`, `src/CommitGraph.tsx`, `src/GraphView.tsx` | Backend returns commits in `--topo-order` with parents, refs and ticket IDs (subject, branch names, `Ref:` trailers), capped by `limit`. Lane layout is a pure function in `graphLayout.ts` (tested); keep rendering out of it. |
+| Deployments / prod column | `src-tauri/src/deploy.rs`, `db.rs` (`record_deployment`, `latest_deployments`), `workspace.rs` (env columns), `src/deployState.ts` | GitHub env names map via the manifest's `workspace.repos.<repo>.deployEnvironments` (glob patterns), else `*production*` → prod; previews ignored. Synced rows dedupe on (source, externalId); manual ones never do. SHAs must be resolved before `record_deployment`. `gh` uses the user's own login; never store tokens. |

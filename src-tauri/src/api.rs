@@ -119,6 +119,34 @@ fn handle(mut req: tiny_http::Request, token: &str) {
             };
             match db::create_project(input) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e.to_string()})) }
         }
+        (Method::Get, ["api","projects", id, "repos"]) => match crate::workspace::project_repos(id) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e})) },
+        (Method::Get, ["api","projects", id, "graph"]) => {
+            let repo = query.get("repo").cloned();
+            let limit = query.get("limit").and_then(|v| v.parse::<usize>().ok());
+            let all = query.get("all").map(|v| v == "1" || v == "true").unwrap_or(false);
+            match crate::workspace::project_graph(id, repo, limit, all) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e})) }
+        }
+        (Method::Get, ["api","projects", id, "deployments"]) => {
+            let repo = query.get("repo").cloned();
+            let env = query.get("env").or(query.get("environment")).cloned();
+            let limit = query.get("limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(100);
+            match db::list_deployments(id, repo, env, limit) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e.to_string()})) }
+        }
+        (Method::Post, ["api","projects", id, "deployments"]) => {
+            // For deploy/build scripts: {repo, environment?, rev? (ref or SHA, default HEAD), note?, actor?, source?}
+            let body = read_body(&mut req);
+            let s = |k: &str| body.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let rev = Some(s("rev")).filter(|r| !r.is_empty()).unwrap_or_else(|| s("commitSha"));
+            let source = Some(s("source")).filter(|r| !r.is_empty()).unwrap_or_else(|| "api".into());
+            let actor = Some(s("actor")).filter(|r| !r.is_empty()).unwrap_or_else(|| "script".into());
+            match crate::deploy::mark_deployed(id, &s("repo"), &s("environment"), &rev, &source, &actor, &s("note")) {
+                Ok(v)=>json_resp(200,json!(v)),
+                Err(e)=>json_resp(400,json!({"error":e})),
+            }
+        }
+        (Method::Post, ["api","projects", id, "deployments", "sync"]) => match crate::deploy::sync_github(id) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e})) },
+        (Method::Get, ["api","projects", id, "matrix"]) => match crate::workspace::project_matrix(id) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e})) },
+        (Method::Get, ["api","tasks", id, "trace"]) => match crate::workspace::ticket_trace(id) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e})) },
         (Method::Post, ["api","projects", id, "rename"]) => {
             let body = read_body(&mut req);
             let name = body.get("name").and_then(|v|v.as_str()).unwrap_or("");
@@ -188,7 +216,8 @@ fn handle(mut req: tiny_http::Request, token: &str) {
         (Method::Get, ["api","tasks","next"]) => {
             let repo = query.get("repo").cloned();
             let project_id = query.get("project_id").or(query.get("projectId")).cloned();
-            match db::next_task(repo, project_id) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e.to_string()})) }
+            let epic = query.get("epic").cloned();
+            match db::next_task(repo, project_id, epic) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e.to_string()})) }
         }
         (Method::Get, ["api","tasks", id]) => match db::get_task(id) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e.to_string()})) },
         (Method::Post, ["api","tasks"]) => {
@@ -220,6 +249,18 @@ fn handle(mut req: tiny_http::Request, token: &str) {
             let session = body.get("session_id").or(body.get("sessionId")).and_then(|v|v.as_str()).unwrap_or("");
             let lease = body.get("lease_minutes").or(body.get("leaseMinutes")).and_then(|v|v.as_i64()).unwrap_or(60);
             match db::claim_task(id, actor, harness, session, lease) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e.to_string()})) }
+        }
+        (Method::Get, ["api","tasks", id, "children"]) => match db::list_children(id) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e.to_string()})) },
+        (Method::Post, ["api","tasks", id, "parent"]) => {
+            let body = read_body(&mut req);
+            let parent = body.get("parentId").or(body.get("parent_id")).and_then(|v| v.as_str()).map(str::to_string);
+            let actor = body.get("actor").and_then(|v|v.as_str()).unwrap_or("agent");
+            let harness = body.get("harness").and_then(|v|v.as_str()).unwrap_or("api");
+            match db::set_task_parent(id, parent, actor, harness) {
+                Ok(Some(v))=>json_resp(200,json!(v)),
+                Ok(None)=>json_resp(404,json!({"error":"task not found"})),
+                Err(e)=>json_resp(400,json!({"error":e.to_string()})),
+            }
         }
         (Method::Post, ["api","tasks", id, "note"]) => {
             let body = read_body(&mut req);

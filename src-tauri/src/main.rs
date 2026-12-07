@@ -3,6 +3,8 @@
 mod api;
 mod db;
 mod logger;
+mod deploy;
+mod workspace;
 
 use db::{BoardStats, GateCheckResult, Project, ProjectInput, Task, TaskApproval, TaskEvent, TaskInput, TaskPatch, TaskPlan};
 use serde::Serialize;
@@ -116,8 +118,8 @@ async fn claim_task(id: String, actor: Option<String>, harness: Option<String>, 
 }
 
 #[tauri::command]
-async fn next_task(repo: Option<String>, project_id: Option<String>) -> Result<Option<Task>, ApiError> {
-    run_blocking(move || db::next_task(repo, project_id).map_err(Into::into)).await
+async fn next_task(repo: Option<String>, project_id: Option<String>, epic: Option<String>) -> Result<Option<Task>, ApiError> {
+    run_blocking(move || db::next_task(repo, project_id, epic).map_err(Into::into)).await
 }
 
 #[tauri::command]
@@ -130,6 +132,42 @@ async fn list_events(task_id: String) -> Result<Vec<TaskEvent>, ApiError> {
     run_blocking(move || db::list_events(&task_id).map_err(Into::into)).await
 }
 
+#[tauri::command]
+async fn project_repos(project_id: String) -> Result<workspace::ProjectRepos, ApiError> {
+    run_blocking(move || workspace::project_repos(&project_id).map_err(Into::into)).await
+}
+#[tauri::command]
+async fn ticket_trace(task_id: String) -> Result<workspace::TicketTrace, ApiError> {
+    run_blocking(move || workspace::ticket_trace(&task_id).map_err(Into::into)).await
+}
+#[tauri::command]
+async fn set_task_parent(id: String, parent_id: Option<String>) -> Result<Option<Task>, ApiError> {
+    run_blocking(move || db::set_task_parent(&id, parent_id, "user", "ui").map_err(Into::into)).await
+}
+#[tauri::command]
+async fn list_children(parent_id: String) -> Result<Vec<Task>, ApiError> {
+    run_blocking(move || db::list_children(&parent_id).map_err(Into::into)).await
+}
+#[tauri::command]
+async fn project_graph(project_id: String, repo: Option<String>, limit: Option<usize>, all_branches: Option<bool>) -> Result<workspace::RepoGraph, ApiError> {
+    run_blocking(move || workspace::project_graph(&project_id, repo, limit, all_branches.unwrap_or(false)).map_err(Into::into)).await
+}
+#[tauri::command]
+async fn sync_deployments(project_id: String) -> Result<deploy::SyncReport, ApiError> {
+    run_blocking(move || deploy::sync_github(&project_id).map_err(Into::into)).await
+}
+#[tauri::command]
+async fn mark_deployed(project_id: String, repo: String, environment: String, rev: String, note: Option<String>) -> Result<db::Deployment, ApiError> {
+    run_blocking(move || deploy::mark_deployed(&project_id, &repo, &environment, &rev, "manual", "user", &note.unwrap_or_default()).map_err(Into::into)).await
+}
+#[tauri::command]
+async fn list_deployments(project_id: String, repo: Option<String>, environment: Option<String>, limit: Option<usize>) -> Result<Vec<db::Deployment>, ApiError> {
+    run_blocking(move || db::list_deployments(&project_id, repo, environment, limit.unwrap_or(100)).map_err(Into::into)).await
+}
+#[tauri::command]
+async fn project_matrix(project_id: String) -> Result<workspace::PromotionMatrix, ApiError> {
+    run_blocking(move || workspace::project_matrix(&project_id).map_err(Into::into)).await
+}
 #[tauri::command]
 async fn git_history(task_id: String) -> Result<Vec<db::GitCommit>, ApiError> {
     run_blocking(move || db::git_history(&task_id).map_err(Into::into)).await
@@ -311,6 +349,7 @@ fn main() {
             let view = SubmenuBuilder::new(app, "View")
                 .text("view_board", "Board")
                 .text("view_list", "List")
+                .text("view_graph", "Graph")
                 .text("view_now", "Now")
                 .text("view_inbox", "Inbox")
                 .text("view_archive", "Archive")
@@ -351,6 +390,15 @@ fn main() {
             board_stats,
             list_events,
             git_history,
+            project_repos,
+            ticket_trace,
+            project_matrix,
+            sync_deployments,
+            mark_deployed,
+            list_deployments,
+            project_graph,
+            set_task_parent,
+            list_children,
             db_info,
             list_projects,
             create_project,

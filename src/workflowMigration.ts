@@ -136,3 +136,18 @@ export function computeColumnMigrations(
 
   return items;
 }
+
+/**
+ * Move the item at `from` so it lands before the item currently at `insertBefore`
+ * (use `list.length` to move it to the end). Returns a new array; out-of-range
+ * or no-op moves return a copy in the original order.
+ */
+export function moveWorkflowStatus<T>(list: T[], from: number, insertBefore: number): T[] {
+  const out = [...list];
+  if (from < 0 || from >= out.length) return out;
+  const target = Math.max(0, Math.min(insertBefore, out.length));
+  if (target === from || target === from + 1) return out;
+  const [item] = out.splice(from, 1);
+  out.splice(target > from ? target - 1 : target, 0, item);
+  return out;
+}

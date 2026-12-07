@@ -2,9 +2,13 @@
 import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
 import { BoardStats, CopyMode, DetailTab, GitCommit, PRIORITIES, Priority, Project, ProjectStatus, Task, TaskApproval, TaskEvent, TaskPlan } from "./types";
+import { TicketTracePanel } from "./TicketTracePanel";
+import { GraphView } from "./GraphView";
+import { EpicPanel } from "./EpicPanel";
+import { progress as epicProgress } from "./epics";
 import { renderMarkdown } from "./markdown";
 import { buildLatestUpdates, COPY_MODE_INFO, copyModeTooltip, formatRelativeTime, formatTaskCopyText, isCommitLinkedToTask } from "./ticketUpdates";
-import { ColumnMigrationItem, computeColumnMigrations, normalizeWorkflowStatuses } from "./workflowMigration";
+import { ColumnMigrationItem, computeColumnMigrations, moveWorkflowStatus, normalizeWorkflowStatuses } from "./workflowMigration";
 import { buildNewTaskInput, EMPTY_STORED_DRAFT, hasDraftText, NEW_TASK_CREATE_MORE_KEY, NEW_TASK_DRAFT_KEY, parseStoredDraft } from "./newTask";
 
 function readLocal(key: string): string | null {
@@ -80,7 +84,7 @@ export default function App() {
   const [activeProjectId, setActiveProjectId] = useState<string>("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [events, setEvents] = useState<TaskEvent[]>([]);
-  const [view, setView] = useState<"board"|"list"|"now"|"inbox"|"archive">("board");
+  const [view, setView] = useState<"board"|"list"|"graph"|"now"|"inbox"|"archive">("board");
   const [q, setQ] = useState("");
   const [repoFilter, setRepoFilter] = useState("all");
   const [dbPath, setDbPath] = useState("");
@@ -137,6 +141,8 @@ export default function App() {
   const [dragTabId, setDragTabId] = useState<string | null>(null);
   const [dragOverTab, setDragOverTab] = useState<{ id: string; side: "left" | "right" } | null>(null);
   const [dragOverCol, setDragOverCol] = useState<string | null>(null);
+  const [dragWorkflowRow, setDragWorkflowRow] = useState<number | null>(null);
+  const [dragOverWorkflowRow, setDragOverWorkflowRow] = useState<{ index: number; side: "above" | "below" } | null>(null);
   const [editingCol, setEditingCol] = useState<string | null>(null);
   const [editingColValue, setEditingColValue] = useState("");
   const [tabContextMenu, setTabContextMenu] = useState<{ x: number; y: number; projectId: string } | null>(null);
@@ -321,6 +327,7 @@ export default function App() {
       else if (a === "reload") menuRef.current.refresh();
       else if (a === "view_board") menuRef.current.setView("board");
       else if (a === "view_list") menuRef.current.setView("list");
+      else if (a === "view_graph") menuRef.current.setView("graph");
       else if (a === "view_now") menuRef.current.setView("now");
       else if (a === "view_inbox") menuRef.current.setView("inbox");
       else if (a === "view_archive") menuRef.current.setView("archive");
@@ -629,6 +636,7 @@ export default function App() {
     { name: "Open logs folder", hint: "jefecito.log / diagnostics", run: () => api.openLogsFolder() },
     { name: "View: Board", hint: "kanban", run: () => setView("board") },
     { name: "View: List", hint: "table", run: () => setView("list") },
+    { name: "View: Graph", hint: "ticket x stage across repos", run: () => setView("graph") },
     { name: "View: Now", hint: "active", run: () => setView("now") },
     { name: "View: Inbox", hint: "backlog+ready", run: () => setView("inbox") },
     { name: "View: Archive", hint: "done/cancelled", run: () => setView("archive") },
@@ -768,7 +776,7 @@ export default function App() {
         <main className="main">
           <div className="main-head">
             <div className="main-head-left">
-              <strong style={{fontSize:14}}>{({now:"Now",inbox:"Inbox",board:"Board",list:"List",archive:"Archive"} as any)[view]}</strong>
+              <strong style={{fontSize:14}}>{({now:"Now",inbox:"Inbox",board:"Board",list:"List",graph:"Graph",archive:"Archive"} as any)[view]}</strong>
               <span className="pill">{visible.length} tasks</span>
               <span className="pill">{activeProject?.name || "Project"}</span>
               {repoFilter !== "all" && <span className="pill">{relRepo(repoFilter)}</span>}
@@ -776,12 +784,16 @@ export default function App() {
             <div className="kbar">
               <button className="ghost" onClick={() => setView("board")}>Board</button>
               <button className="ghost" onClick={() => setView("list")}>List</button>
+              <button className="ghost" onClick={() => setView("graph")} title="Which tickets are on a branch, in dev, in master... across the project's repos">Graph</button>
               <button className="ghost" onClick={() => openBoardSettings()} title="Configure board columns, WIP limits & workflow">⚙ Settings</button>
               <button className="ghost" onClick={() => { setPaletteOpen(true); setPaletteQ(""); }}>Ctrl+K</button>
             </div>
           </div>
           <div className="content">
-            {(() => {
+            {view === "graph" ? (activeProject
+              ? <GraphView projectId={activeProject.id} tasks={tasks} query={q} statusMeta={smap} onOpen={selectTask} />
+              : <div className="empty">Open a project to see its promotion graph.</div>
+            ) : (() => {
               const orphan = visible.filter(t => !smap[t.status]);
               const cols = (view === "board" ? boardStatuses : view === "now" ? statuses.filter(s=>!s.isDone&&!s.isCancelled).map(s=>s.key) : view === "inbox" ? ["backlog","ready"].filter(k=>smap[k]) : doneKeys) as string[];
               const renderCols = orphan.length ? [...cols, "__orphan__"] : cols;
@@ -975,8 +987,19 @@ export default function App() {
                           }}
                           onClick={() => selectTask(t.id)}
                         >
-                          <div className="card-title">{t.title}</div>
+                          <div className="card-title">{t.kind === "epic" && <span className="badge" style={{marginRight:4,borderColor:"#7c3aed",color:"#7c3aed"}}>epic</span>}{t.title}</div>
+                          {(() => {
+                            const pr = epicProgress(t);
+                            if (!pr) return null;
+                            return (
+                              <div title={`${pr.done} of ${pr.total} children done`} style={{display:"flex",alignItems:"center",gap:6,fontSize:11,margin:"2px 0"}}>
+                                <div style={{flex:1,height:4,background:"var(--border)",borderRadius:2}}><div style={{width:`${pr.pct}%`,height:4,background:"var(--green)",borderRadius:2}} /></div>
+                                <span className="muted">{pr.done}/{pr.total}</span>
+                              </div>
+                            );
+                          })()}
                           <div className="card-meta">
+                            {t.parentId && <span className="mono" title={`Part of ${t.parentId}${tasks.find(x=>x.id===t.parentId)?.title ? ": " + tasks.find(x=>x.id===t.parentId)?.title : ""}`} style={{color:"#7c3aed"}}>↳ {t.parentId}</span>}
                             <span className={`badge ${t.priority.toLowerCase()}`}>{t.priority}</span>
                             <span className="mono">{t.id}</span>
                             {t.repoPath && <span title={t.repoPath}>{relRepo(t.repoPath)}</span>}
@@ -1007,7 +1030,7 @@ export default function App() {
                   {visible.map(t => (
                     <tr key={t.id} className={selectedId===t.id?"selected":""} onClick={() => selectTask(t.id)}>
                       <td className="mono">{t.id}</td>
-                      <td>{t.title}{t.claimedBy && <span className="badge" style={{marginLeft:6}}>claimed</span>}</td>
+                      <td>{t.parentId && <span className="mono muted" style={{marginRight:6}} title={`Part of ${t.parentId}`}>↳</span>}{t.title}{(() => { const pr = epicProgress(t); return pr ? <span className="badge" style={{marginLeft:6}} title="children done">{pr.done}/{pr.total}</span> : null; })()}{t.claimedBy && <span className="badge" style={{marginLeft:6}}>claimed</span>}</td>
                       <td><span className="status-dot" style={{background:smap[t.status]?.color||"#999"}} />{smap[t.status]?.label||t.status}</td>
                       <td><span className={`badge ${t.priority.toLowerCase()}`}>{t.priority}</span></td>
                       <td className="mono" title={t.repoPath}>{relRepo(t.repoPath)}</td>
@@ -1227,6 +1250,13 @@ export default function App() {
                     {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
                   </select>
                 </div>
+                <EpicPanel
+                  task={selected}
+                  statusMeta={smap}
+                  onChanged={() => refresh(selected.id)}
+                  onOpen={selectTask}
+                  onKind={kind => patch(selected.id, { kind })}
+                />
                 <div className="field"><label>Title</label><input value={selected.title} onChange={e => setTasks(ts => ts.map(t => t.id===selected.id?{...t,title:e.target.value}:t))} onBlur={e => patch(selected.id,{title:e.target.value})} /></div>
                 <div className="field"><label>Description</label><textarea rows={3} value={selected.description} onChange={e => setTasks(ts => ts.map(t => t.id===selected.id?{...t,description:e.target.value}:t))} onBlur={e => patch(selected.id,{description:e.target.value})} /></div>
                 <div className="grid2">
@@ -1425,6 +1455,7 @@ export default function App() {
 
             {detailTab === "git" && (
               <>
+                <TicketTracePanel taskId={selected.id} />
                 <div>
                   <div className="section-title" style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
                     <span>Branch &amp; commit history</span>
@@ -1779,7 +1810,7 @@ export default function App() {
             </div>
             <div style={{padding:"12px 16px", display:"flex", flexDirection:"column", flex:1, minHeight:0, overflow:"hidden"}}>
               <div style={{fontSize:12, color:"var(--muted)", marginBottom:10, flexShrink:0}}>
-                Configure columns, WIP limits, descriptions, and workflow rules. Reorder columns with the <strong>▲ / ▼</strong> buttons or drag column headers directly on the board. Done &amp; cancelled columns appear in Archive.
+                Configure columns, WIP limits, descriptions, and workflow rules. Reorder columns by dragging the <strong>⠿</strong> handle, with the <strong>▲ / ▼</strong> buttons, or by dragging column headers directly on the board. Done &amp; cancelled columns appear in Archive.
               </div>
               {otherProjects.length > 0 && (
                 <div className="workflow-copy-bar" style={{flexShrink:0}}>
@@ -1829,13 +1860,51 @@ export default function App() {
                   )}
                 </div>
               )}
-              <div style={{display:"grid", gridTemplateColumns:"56px 110px 140px 1fr 90px 60px 54px 54px 32px", gap:8, marginBottom:8, fontSize:11, color:"var(--muted)", fontWeight:600, flexShrink:0, paddingRight:6}}>
+              <div style={{display:"grid", gridTemplateColumns:"76px 110px 140px 1fr 90px 60px 54px 54px 32px", gap:8, marginBottom:8, fontSize:11, color:"var(--muted)", fontWeight:600, flexShrink:0, paddingRight:6}}>
                 <div>Order</div><div>Key</div><div>Label</div><div>Description</div><div>Color</div><div>WIP</div><div>Done</div><div>Cancel</div><div></div>
               </div>
               <div style={{flex:1, minHeight:120, overflowY:"auto", display:"flex", flexDirection:"column", gap:6, paddingRight:4}}>
                 {workflowDraft.map((st,i)=>(
-                  <div key={i} style={{display:"grid", gridTemplateColumns:"56px 110px 140px 1fr 90px 60px 54px 54px 32px", gap:8, alignItems:"center"}}>
-                    <div style={{display:"flex", gap:2}}>
+                  <div
+                    key={i}
+                    onDragOver={e => {
+                      if (dragWorkflowRow === null) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = "move";
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const side = e.clientY < rect.top + rect.height / 2 ? "above" : "below";
+                      if (dragOverWorkflowRow?.index !== i || dragOverWorkflowRow?.side !== side) setDragOverWorkflowRow({ index: i, side });
+                    }}
+                    onDrop={e => {
+                      if (dragWorkflowRow === null) return;
+                      e.preventDefault();
+                      const insertBefore = (dragOverWorkflowRow?.index === i && dragOverWorkflowRow.side === "below") ? i + 1 : i;
+                      setWorkflowDraft(moveWorkflowStatus(workflowDraft, dragWorkflowRow, insertBefore));
+                      setDragWorkflowRow(null);
+                      setDragOverWorkflowRow(null);
+                    }}
+                    style={{
+                      display:"grid", gridTemplateColumns:"76px 110px 140px 1fr 90px 60px 54px 54px 32px", gap:8, alignItems:"center",
+                      opacity: dragWorkflowRow === i ? 0.4 : 1,
+                      boxShadow: dragOverWorkflowRow?.index === i && dragWorkflowRow !== i
+                        ? (dragOverWorkflowRow.side === "above" ? "inset 0 2px 0 0 var(--accent)" : "inset 0 -2px 0 0 var(--accent)")
+                        : undefined,
+                    }}
+                  >
+                    <div style={{display:"flex", gap:2, alignItems:"center"}}>
+                      <span
+                        draggable
+                        onDragStart={e => {
+                          setDragWorkflowRow(i);
+                          e.dataTransfer.effectAllowed = "move";
+                          e.dataTransfer.setData("text/plain", String(i));
+                          const row = e.currentTarget.parentElement?.parentElement;
+                          if (row) e.dataTransfer.setDragImage(row, 12, row.offsetHeight / 2);
+                        }}
+                        onDragEnd={() => { setDragWorkflowRow(null); setDragOverWorkflowRow(null); }}
+                        title="Drag to reorder"
+                        style={{cursor:"grab", color:"var(--muted)", padding:"0 3px", fontSize:14, userSelect:"none", lineHeight:1}}
+                      >⠿</span>
                       <button className="ghost" disabled={i===0} style={{padding:"2px 5px", fontSize:10, lineHeight:1, opacity:i===0?0.3:1}} onClick={()=>{ if(i===0) return; const v=[...workflowDraft]; const [item]=v.splice(i,1); v.splice(i-1,0,item); setWorkflowDraft(v); }} title="Move left/up">▲</button>
                       <button className="ghost" disabled={i===workflowDraft.length-1} style={{padding:"2px 5px", fontSize:10, lineHeight:1, opacity:i===workflowDraft.length-1?0.3:1}} onClick={()=>{ if(i===workflowDraft.length-1) return; const v=[...workflowDraft]; const [item]=v.splice(i,1); v.splice(i+1,0,item); setWorkflowDraft(v); }} title="Move right/down">▼</button>
                     </div>

@@ -34,7 +34,7 @@ def api_info():
         return url.rstrip("/"), token
     return None, None
 
-def api_request(method, path, body=None):
+def api_request(method, path, body=None, timeout=3):
     url, token = api_info()
     if not url: return None
     data = json.dumps(body).encode("utf-8") if body is not None else None
@@ -42,7 +42,7 @@ def api_request(method, path, body=None):
     req.add_header("Authorization", f"Bearer {token}")
     req.add_header("Content-Type", "application/json")
     try:
-        with urllib.request.urlopen(req, timeout=3) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             raw = r.read().decode("utf-8")
             return json.loads(raw) if raw else None
     except Exception:
@@ -355,6 +355,32 @@ def cmd_stats(args):
     out["total"] = total
     print(json.dumps(out, ensure_ascii=False))
 
+NEEDS_APP = {"error": "needs_running_app", "hint": "repo tracing runs in the Jefecito app; start it, then retry"}
+
+def cmd_trace(args):
+    """Where a ticket's work lives across the project's repos, and which stages it reached."""
+    res = api_request("GET", f"/api/tasks/{urllib.request.quote(args.id)}/trace", timeout=60)
+    if res is None: print(json.dumps(NEEDS_APP)); return
+    if args.format == "json": print(json.dumps(res, ensure_ascii=False)); return
+    print(f"{res.get('taskId')}: found in {len(res.get('repos', []))} of {res.get('scannedRepos', 0)} repos")
+    for w in res.get("warnings", []): print(f"  warning: {w}")
+    for r in res.get("repos", []):
+        stages = "  ".join(f"{s['stage']}:{s['commitCount'] if s['present'] else '-'}" if s.get("gitRef") else f"{s['stage']}:n/a" for s in r.get("stages", [])) or "no stages"
+        print(f"  {r['repo']:<20} {stages:<28} commits:{len(r.get('commits', []))}  branches: {', '.join(r.get('branches', [])) or '-'}")
+
+def cmd_project_repos(args):
+    """Repos that make up a project (manifest first, then git project paths)."""
+    res = api_request("GET", f"/api/projects/{urllib.request.quote(args.id)}/repos", timeout=60)
+    if res is None: print(json.dumps(NEEDS_APP)); return
+    if args.format == "json": print(json.dumps(res, ensure_ascii=False)); return
+    src = os.path.basename(res["manifestPath"]) if res.get("manifestPath") else "project paths"
+    print(f"{res.get('projectId')}: {len(res.get('repos', []))} repos from {src}")
+    for w in res.get("warnings", []): print(f"  warning: {w}")
+    for r in res.get("repos", []):
+        state = "" if r.get("present") else "  (not cloned)"
+        stale = f"  stale: {', '.join(r['staleBranches'])}" if r.get("staleBranches") else ""
+        print(f"  {r['name']:<20} {' -> '.join(r.get('stages', [])) or '-':<16} worktrees:{len(r.get('worktrees', []))}{stale}{state}")
+
 def cmd_project(args):
     conn=connect()
     if args.project_cmd=="list":
@@ -482,6 +508,8 @@ def main():
     pro=prsub.add_parser("open"); pro.add_argument("id"); pro.set_defaults(fn=cmd_project)
     prc=prsub.add_parser("current"); prc.set_defaults(fn=cmd_project)
     prp=prsub.add_parser("path-add"); prp.add_argument("id"); prp.add_argument("path"); prp.set_defaults(fn=cmd_project)
+    prr=prsub.add_parser("repos", help="repos in the project (needs the app running)"); prr.add_argument("id"); prr.add_argument("--format", choices=["json","text"], default="text"); prr.set_defaults(fn=cmd_project_repos)
+    tr=sub.add_parser("trace", help="where a ticket's work is across repos and stages (needs the app running)"); tr.add_argument("id"); tr.add_argument("--format", choices=["json","text"], default="text"); tr.set_defaults(fn=cmd_trace)
     gt=sub.add_parser("gate"); gtsub=gt.add_subparsers(dest="gate_cmd", required=True)
     gtr=gtsub.add_parser("request"); gtr.add_argument("id"); gtr.add_argument("--gate", default="merge_prod"); gtr.add_argument("--branch", default="master"); gtr.add_argument("--summary", default=""); common(gtr); gtr.set_defaults(fn=cmd_gate)
     gtc=gtsub.add_parser("check"); gtc.add_argument("id"); gtc.add_argument("--branch", required=True); gtc.set_defaults(fn=cmd_gate)

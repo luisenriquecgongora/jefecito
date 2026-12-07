@@ -4,6 +4,8 @@ import { api } from "./api";
 import { BoardStats, CopyMode, DetailTab, GitCommit, PRIORITIES, Priority, Project, ProjectStatus, Task, TaskApproval, TaskEvent } from "./types";
 import { TicketTracePanel } from "./TicketTracePanel";
 import { PromotionMatrix } from "./PromotionMatrix";
+import { EpicPanel } from "./EpicPanel";
+import { progress as epicProgress } from "./epics";
 import { buildLatestUpdates, COPY_MODE_INFO, copyModeTooltip, formatRelativeTime, formatTaskCopyText, isCommitLinkedToTask } from "./ticketUpdates";
 import { ColumnMigrationItem, computeColumnMigrations, normalizeWorkflowStatuses } from "./workflowMigration";
 import { buildNewTaskInput, EMPTY_STORED_DRAFT, hasDraftText, NEW_TASK_CREATE_MORE_KEY, NEW_TASK_DRAFT_KEY, parseStoredDraft } from "./newTask";
@@ -944,8 +946,19 @@ export default function App() {
                           }}
                           onClick={() => selectTask(t.id)}
                         >
-                          <div className="card-title">{t.title}</div>
+                          <div className="card-title">{t.kind === "epic" && <span className="badge" style={{marginRight:4,borderColor:"#7c3aed",color:"#7c3aed"}}>epic</span>}{t.title}</div>
+                          {(() => {
+                            const pr = epicProgress(t);
+                            if (!pr) return null;
+                            return (
+                              <div title={`${pr.done} of ${pr.total} children done`} style={{display:"flex",alignItems:"center",gap:6,fontSize:11,margin:"2px 0"}}>
+                                <div style={{flex:1,height:4,background:"var(--border)",borderRadius:2}}><div style={{width:`${pr.pct}%`,height:4,background:"var(--green)",borderRadius:2}} /></div>
+                                <span className="muted">{pr.done}/{pr.total}</span>
+                              </div>
+                            );
+                          })()}
                           <div className="card-meta">
+                            {t.parentId && <span className="mono" title={`Part of ${t.parentId}${tasks.find(x=>x.id===t.parentId)?.title ? ": " + tasks.find(x=>x.id===t.parentId)?.title : ""}`} style={{color:"#7c3aed"}}>↳ {t.parentId}</span>}
                             <span className={`badge ${t.priority.toLowerCase()}`}>{t.priority}</span>
                             <span className="mono">{t.id}</span>
                             {t.repoPath && <span title={t.repoPath}>{relRepo(t.repoPath)}</span>}
@@ -976,7 +989,7 @@ export default function App() {
                   {visible.map(t => (
                     <tr key={t.id} className={selectedId===t.id?"selected":""} onClick={() => selectTask(t.id)}>
                       <td className="mono">{t.id}</td>
-                      <td>{t.title}{t.claimedBy && <span className="badge" style={{marginLeft:6}}>claimed</span>}</td>
+                      <td>{t.parentId && <span className="mono muted" style={{marginRight:6}} title={`Part of ${t.parentId}`}>↳</span>}{t.title}{(() => { const pr = epicProgress(t); return pr ? <span className="badge" style={{marginLeft:6}} title="children done">{pr.done}/{pr.total}</span> : null; })()}{t.claimedBy && <span className="badge" style={{marginLeft:6}}>claimed</span>}</td>
                       <td><span className="status-dot" style={{background:smap[t.status]?.color||"#999"}} />{smap[t.status]?.label||t.status}</td>
                       <td><span className={`badge ${t.priority.toLowerCase()}`}>{t.priority}</span></td>
                       <td className="mono" title={t.repoPath}>{relRepo(t.repoPath)}</td>
@@ -1185,6 +1198,13 @@ export default function App() {
                     {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
                   </select>
                 </div>
+                <EpicPanel
+                  task={selected}
+                  statusMeta={smap}
+                  onChanged={() => refresh(selected.id)}
+                  onOpen={selectTask}
+                  onKind={kind => patch(selected.id, { kind })}
+                />
                 <div className="field"><label>Title</label><input value={selected.title} onChange={e => setTasks(ts => ts.map(t => t.id===selected.id?{...t,title:e.target.value}:t))} onBlur={e => patch(selected.id,{title:e.target.value})} /></div>
                 <div className="field"><label>Description</label><textarea rows={3} value={selected.description} onChange={e => setTasks(ts => ts.map(t => t.id===selected.id?{...t,description:e.target.value}:t))} onBlur={e => patch(selected.id,{description:e.target.value})} /></div>
                 <div className="grid2">

@@ -12,7 +12,9 @@ export const api = {
   deleteTask: (id: string) => invoke<boolean>("delete_task", { id }),
   claimTask: (id: string, actor?: string, harness?: string, sessionId?: string, leaseMinutes?: number) =>
     invoke<Task | null>("claim_task", { id, actor, harness, sessionId, leaseMinutes }),
-  nextTask: (repo?: string, projectId?: string) => invoke<Task | null>("next_task", { repo, projectId }),
+  nextTask: (repo?: string, projectId?: string, epic?: string) => invoke<Task | null>("next_task", { repo, projectId, epic }),
+  setTaskParent: (id: string, parentId: string | null) => invoke<Task | null>("set_task_parent", { id, parentId }),
+  listChildren: (parentId: string) => invoke<Task[]>("list_children", { parentId }),
   stats: (projectId?: string) => invoke<BoardStats>("board_stats", { projectId }),
   events: (taskId: string) => invoke<TaskEvent[]>("list_events", { taskId }),
   dbInfo: () => invoke<string>("db_info"),

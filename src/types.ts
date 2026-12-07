@@ -67,6 +67,13 @@ export interface Task {
   updatedAt: string;
   startedAt?: string | null;
   completedAt?: string | null;
+  /** Parent ticket (epic); null for top-level tickets. */
+  parentId?: string | null;
+  /** Order among siblings. */
+  position?: number;
+  /** Children not cancelled, and how many of them are done (calculated). */
+  childCount?: number;
+  childDone?: number;
 }
 
 export interface TaskEvent {

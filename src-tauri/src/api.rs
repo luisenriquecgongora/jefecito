@@ -191,7 +191,8 @@ fn handle(mut req: tiny_http::Request, token: &str) {
         (Method::Get, ["api","tasks","next"]) => {
             let repo = query.get("repo").cloned();
             let project_id = query.get("project_id").or(query.get("projectId")).cloned();
-            match db::next_task(repo, project_id) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e.to_string()})) }
+            let epic = query.get("epic").cloned();
+            match db::next_task(repo, project_id, epic) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e.to_string()})) }
         }
         (Method::Get, ["api","tasks", id]) => match db::get_task(id) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e.to_string()})) },
         (Method::Post, ["api","tasks"]) => {

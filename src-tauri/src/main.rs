@@ -85,8 +85,8 @@ async fn claim_task(id: String, actor: Option<String>, harness: Option<String>, 
 }
 
 #[tauri::command]
-async fn next_task(repo: Option<String>, project_id: Option<String>) -> Result<Option<Task>, ApiError> {
-    run_blocking(move || db::next_task(repo, project_id).map_err(Into::into)).await
+async fn next_task(repo: Option<String>, project_id: Option<String>, epic: Option<String>) -> Result<Option<Task>, ApiError> {
+    run_blocking(move || db::next_task(repo, project_id, epic).map_err(Into::into)).await
 }
 
 #[tauri::command]

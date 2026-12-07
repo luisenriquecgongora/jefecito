@@ -702,3 +702,12 @@ input:focus, select:focus, textarea:focus, button:focus { outline: 2px solid var
 .markdown-body table { border-collapse: collapse; width: 100%; font-size: 12px; display: block; overflow-x: auto; }
 .markdown-body th, .markdown-body td { border: 1px solid var(--border); padding: 4px 6px; text-align: left; vertical-align: top; }
 .markdown-body th { background: var(--panel-2); font-weight: 600; }
+
+/* Plan full view: in-app overlay covering the whole window */
+.plan-fullscreen { position: fixed; inset: 0; z-index: 900; background: var(--bg); display: flex; flex-direction: column; }
+.plan-fullscreen-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 20px; border-bottom: 1px solid var(--border); background: var(--panel); }
+.plan-fullscreen-title { font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.plan-fullscreen-body { flex: 1; overflow: auto; padding: 24px 20px 40px; }
+.plan-fullscreen-doc { max-width: 960px; margin: 0 auto; font-size: 14px; }
+.plan-fullscreen-body > .muted { max-width: 960px; margin-left: auto; margin-right: auto; }
+.plan-fullscreen-doc table { display: table; font-size: 13px; }

@@ -115,6 +115,7 @@ export default function App() {
   const [plan, setPlan] = useState<TaskPlan | null>(null);
   const [planDraft, setPlanDraft] = useState<string | null>(null); // null = viewing, string = editing
   const [planSaving, setPlanSaving] = useState(false);
+  const [planFull, setPlanFull] = useState(false); // full-window reading view of the plan
   const selectedIdRef = useRef<string | null>(null); // drops plan responses for a ticket no longer selected
   const planHtml = useMemo(() => (plan?.content.trim() ? renderMarkdown(plan.content) : ""), [plan]);
   const [updatesFilter, setUpdatesFilter] = useState<"all"|"note"|"status"|"commit"|"gate">("all");
@@ -377,7 +378,7 @@ export default function App() {
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setPaletteOpen(v => !v); setPaletteQ(""); }
-      if (e.key === "Escape") { setPaletteOpen(false); setShowNewTask(false); }
+      if (e.key === "Escape") { setPaletteOpen(false); setShowNewTask(false); setPlanFull(false); }
     }
     window.addEventListener("keydown", onKey); return () => window.removeEventListener("keydown", onKey);
   }, []);
@@ -404,7 +405,7 @@ export default function App() {
     setNoteDraft("");
     api.events(id).then(ev => setEvents(ev)).catch(() => setEvents([]));
     api.gitHistory(id).then(gh => setGitHistory(gh)).catch(() => setGitHistory([]));
-    if (id !== selectedId) { setPlan(null); setPlanDraft(null); }
+    if (id !== selectedId) { setPlan(null); setPlanDraft(null); setPlanFull(false); }
     loadPlan(id);
   }
 
@@ -1379,9 +1380,16 @@ export default function App() {
                 <div className="section-title" style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:6}}>
                   <span>Plan</span>
                   {planDraft === null ? (
-                    <button className="ghost" style={{padding:"2px 8px",fontSize:11}} onClick={() => setPlanDraft(plan?.content || "")}>
-                      {plan?.content.trim() ? "Edit" : "Write plan"}
-                    </button>
+                    <span style={{display:"flex",gap:6}}>
+                      {planHtml && (
+                        <button className="ghost" style={{padding:"2px 8px",fontSize:11}} title="Open the plan in a full-window view (Esc to close)" onClick={() => setPlanFull(true)}>
+                          ⛶ Full view
+                        </button>
+                      )}
+                      <button className="ghost" style={{padding:"2px 8px",fontSize:11}} onClick={() => setPlanDraft(plan?.content || "")}>
+                        {plan?.content.trim() ? "Edit" : "Write plan"}
+                      </button>
+                    </span>
                   ) : (
                     <span style={{display:"flex",gap:6}}>
                       <button className="ghost" style={{padding:"2px 8px",fontSize:11}} disabled={planSaving} onClick={() => setPlanDraft(null)}>Cancel</button>
@@ -1479,6 +1487,27 @@ export default function App() {
           </aside>
         )}
       </div>
+
+      {planFull && selected && planHtml && (
+        <div className="plan-fullscreen" role="dialog" aria-modal="true" aria-label={`Plan for ${selected.id}`}>
+          <div className="plan-fullscreen-head">
+            <div style={{minWidth:0}}>
+              <div className="mono muted" style={{fontSize:11}}>{selected.id} · Plan</div>
+              <div className="plan-fullscreen-title">{selected.title}</div>
+            </div>
+            <span style={{display:"flex",gap:6,flexShrink:0}}>
+              <button className="ghost" onClick={() => { setPlanFull(false); setDetailTab("plan"); setPlanDraft(plan?.content || ""); }}>Edit</button>
+              <button className="ghost" title="Close (Esc)" onClick={() => setPlanFull(false)} style={{fontSize:16,lineHeight:1,padding:"4px 10px"}}>×</button>
+            </span>
+          </div>
+          <div className="plan-fullscreen-body">
+            <div className="markdown-body plan-fullscreen-doc" onClick={onPlanClick} dangerouslySetInnerHTML={{ __html: planHtml }} />
+            <div className="muted" style={{fontSize:11, marginTop:16}}>
+              Updated {fmtDate(plan!.updatedAt)} by {plan!.updatedBy || "?"}/{plan!.updatedHarness || "?"}
+            </div>
+          </div>
+        </div>
+      )}
 
       {paletteOpen && (
         <div className="palette-overlay" onClick={() => setPaletteOpen(false)}>

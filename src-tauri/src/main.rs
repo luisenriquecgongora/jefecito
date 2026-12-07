@@ -292,6 +292,7 @@ fn main() {
             let view = SubmenuBuilder::new(app, "View")
                 .text("view_board", "Board")
                 .text("view_list", "List")
+                .text("view_graph", "Graph")
                 .text("view_now", "Now")
                 .text("view_inbox", "Inbox")
                 .text("view_archive", "Archive")

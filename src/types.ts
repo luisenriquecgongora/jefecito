@@ -166,6 +166,28 @@ export interface PromotionMatrix {
   warnings: string[];
 }
 
+export interface GraphCommit {
+  hash: string;
+  shortHash: string;
+  parents: string[];
+  author: string;
+  date: string;
+  subject: string;
+  refs: string[];
+  tickets: string[];
+}
+
+export interface RepoGraph {
+  projectId: string;
+  repo: string;
+  repos: string[];
+  stages: { stage: string; gitRef: string }[];
+  refsWalked: number;
+  commits: GraphCommit[];
+  truncated: boolean;
+  warnings: string[];
+}
+
 export type CopyMode = "ref" | "prompt" | "continuation" | "handoff" | "coordinator";
 
 export type DetailTab = "details" | "updates" | "git";

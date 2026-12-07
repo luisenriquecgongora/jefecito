@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
 import { BoardStats, CopyMode, DetailTab, GitCommit, PRIORITIES, Priority, Project, ProjectStatus, Task, TaskApproval, TaskEvent } from "./types";
 import { TicketTracePanel } from "./TicketTracePanel";
-import { PromotionMatrix } from "./PromotionMatrix";
+import { GraphView } from "./GraphView";
 import { EpicPanel } from "./EpicPanel";
 import { progress as epicProgress } from "./epics";
 import { buildLatestUpdates, COPY_MODE_INFO, copyModeTooltip, formatRelativeTime, formatTaskCopyText, isCommitLinkedToTask } from "./ticketUpdates";
@@ -750,7 +750,7 @@ export default function App() {
           </div>
           <div className="content">
             {view === "graph" ? (activeProject
-              ? <PromotionMatrix projectId={activeProject.id} tasks={tasks} query={q} statusMeta={smap} onOpen={selectTask} />
+              ? <GraphView projectId={activeProject.id} tasks={tasks} query={q} statusMeta={smap} onOpen={selectTask} />
               : <div className="empty">Open a project to see its promotion graph.</div>
             ) : (() => {
               const orphan = visible.filter(t => !smap[t.status]);

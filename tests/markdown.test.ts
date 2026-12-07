@@ -1,0 +1,65 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { escapeHtml, isSafeUrl, renderInline, renderMarkdown } from "../src/markdown.ts";
+
+test("escapes raw HTML instead of passing it through", () => {
+  const html = renderMarkdown('<script>alert(1)</script>\n\n<img src=x onerror="x()">');
+  assert.ok(!html.includes("<script>"));
+  assert.ok(!html.includes("<img"));
+  assert.ok(html.includes("&lt;script&gt;"));
+});
+
+test("keeps only http(s) links", () => {
+  assert.equal(isSafeUrl("https://example.com/a?b=1"), true);
+  assert.equal(isSafeUrl("javascript:alert(1)"), false);
+  assert.equal(isSafeUrl("data:text/html,hi"), false);
+  const bad = renderInline("[click](javascript:alert(1))");
+  assert.ok(!bad.includes("<a"));
+  const good = renderInline("[docs](https://example.com/x_y_z)");
+  assert.equal(good, '<a href="https://example.com/x_y_z" data-external-link="true" rel="noopener noreferrer">docs</a>');
+});
+
+test("links bare URLs without swallowing trailing punctuation", () => {
+  const html = renderInline("See https://claude.ai/artifact/abc.");
+  assert.ok(html.includes('href="https://claude.ai/artifact/abc"'));
+  assert.ok(html.endsWith("</a>."));
+});
+
+test("a quote in a URL cannot break out of the href attribute", () => {
+  const html = renderInline('[x](https://a.com/"onmouseover="y)');
+  assert.ok(!html.includes('"onmouseover="'));
+});
+
+test("renders headings, emphasis and inline code", () => {
+  assert.equal(renderMarkdown("## Root causes"), "<h2>Root causes</h2>");
+  assert.equal(renderInline("**bold** and *it* and `a<b`"), "<strong>bold</strong> and <em>it</em> and <code>a&lt;b</code>");
+});
+
+test("renders tables with header and body rows", () => {
+  const html = renderMarkdown("| # | Change |\n|---|---|\n| 1 | Move maps to R2 |\n| 2 | Trim **logs** |");
+  assert.ok(html.startsWith("<table><thead><tr><th>#</th><th>Change</th></tr></thead><tbody>"));
+  assert.ok(html.includes("<td>Move maps to R2</td>"));
+  assert.ok(html.includes("<td>Trim <strong>logs</strong></td>"));
+});
+
+test("renders bullet, ordered and task lists", () => {
+  assert.equal(renderMarkdown("- one\n- two"), "<ul><li>one</li><li>two</li></ul>");
+  assert.equal(renderMarkdown("1. first\n2. second"), "<ol><li>first</li><li>second</li></ol>");
+  const tasks = renderMarkdown("- [x] done\n- [ ] todo");
+  assert.ok(tasks.includes('<input type="checkbox" disabled checked /> done'));
+  assert.ok(tasks.includes('<input type="checkbox" disabled /> todo'));
+});
+
+test("code fences keep content verbatim and escaped", () => {
+  const html = renderMarkdown("```\nconst a = '<b>**x**</b>';\n```");
+  assert.equal(html, "<pre><code>const a = &#39;&lt;b&gt;**x**&lt;/b&gt;&#39;;</code></pre>");
+});
+
+test("paragraph lines join and stop at the next block", () => {
+  const html = renderMarkdown("line one\nline two\n# Next");
+  assert.equal(html, "<p>line one line two</p>\n<h1>Next</h1>");
+});
+
+test("escapeHtml covers all five characters", () => {
+  assert.equal(escapeHtml(`&<>"'`), "&amp;&lt;&gt;&quot;&#39;");
+});

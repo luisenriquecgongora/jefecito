@@ -6,7 +6,7 @@ mod logger;
 mod deploy;
 mod workspace;
 
-use db::{BoardStats, GateCheckResult, Project, ProjectInput, Task, TaskApproval, TaskEvent, TaskInput, TaskPatch};
+use db::{BoardStats, GateCheckResult, Project, ProjectInput, Task, TaskApproval, TaskEvent, TaskInput, TaskPatch, TaskPlan};
 use serde::Serialize;
 use tauri::{Emitter, Manager, menu::{MenuBuilder, SubmenuBuilder}};
 
@@ -52,6 +52,38 @@ async fn create_tasks_bulk(inputs: Vec<TaskInput>) -> Result<Vec<Task>, ApiError
 #[tauri::command]
 async fn update_task(id: String, patch: TaskPatch) -> Result<Option<Task>, ApiError> {
     run_blocking(move || db::update_task(&id, patch, "user", "ui").map_err(Into::into)).await
+}
+
+#[tauri::command]
+async fn get_task_plan(task_id: String) -> Result<Option<TaskPlan>, ApiError> {
+    run_blocking(move || db::get_task_plan(&task_id).map_err(Into::into)).await
+}
+
+#[tauri::command]
+async fn set_task_plan(task_id: String, content: String) -> Result<Option<TaskPlan>, ApiError> {
+    run_blocking(move || db::set_task_plan(&task_id, &content, "user", "ui").map_err(Into::into)).await
+}
+
+/// Open a web link from a rendered plan in the system browser. Only http(s) URLs are accepted.
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), ApiError> {
+    let lower = url.to_ascii_lowercase();
+    if !(lower.starts_with("https://") || lower.starts_with("http://")) || url.chars().any(|c| c.is_whitespace() || c == '"') {
+        return Err(ApiError { message: "only http(s) links can be opened".into() });
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("explorer").arg(&url).spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(&url).spawn();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -349,6 +381,9 @@ fn main() {
             create_tasks_bulk,
             update_task,
             add_task_note,
+            get_task_plan,
+            set_task_plan,
+            open_external_url,
             delete_task,
             claim_task,
             next_task,

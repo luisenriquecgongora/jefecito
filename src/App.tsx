@@ -1,13 +1,14 @@
 ﻿import { useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
-import { BoardStats, CopyMode, DetailTab, GitCommit, PRIORITIES, Priority, Project, ProjectStatus, Task, TaskApproval, TaskEvent } from "./types";
+import { BoardStats, CopyMode, DetailTab, GitCommit, PRIORITIES, Priority, Project, ProjectStatus, Task, TaskApproval, TaskEvent, TaskPlan } from "./types";
 import { TicketTracePanel } from "./TicketTracePanel";
 import { GraphView } from "./GraphView";
 import { EpicPanel } from "./EpicPanel";
 import { progress as epicProgress } from "./epics";
+import { renderMarkdown } from "./markdown";
 import { buildLatestUpdates, COPY_MODE_INFO, copyModeTooltip, formatRelativeTime, formatTaskCopyText, isCommitLinkedToTask } from "./ticketUpdates";
-import { ColumnMigrationItem, computeColumnMigrations, normalizeWorkflowStatuses } from "./workflowMigration";
+import { ColumnMigrationItem, computeColumnMigrations, moveWorkflowStatus, normalizeWorkflowStatuses } from "./workflowMigration";
 import { buildNewTaskInput, EMPTY_STORED_DRAFT, hasDraftText, NEW_TASK_CREATE_MORE_KEY, NEW_TASK_DRAFT_KEY, parseStoredDraft } from "./newTask";
 
 function readLocal(key: string): string | null {
@@ -115,6 +116,12 @@ export default function App() {
   const [gitHistory, setGitHistory] = useState<GitCommit[]>([]);
   const [showHistoryDetail, setShowHistoryDetail] = useState(false);
   const [detailTab, setDetailTab] = useState<DetailTab>("details");
+  const [plan, setPlan] = useState<TaskPlan | null>(null);
+  const [planDraft, setPlanDraft] = useState<string | null>(null); // null = viewing, string = editing
+  const [planSaving, setPlanSaving] = useState(false);
+  const [planFull, setPlanFull] = useState(false); // full-window reading view of the plan
+  const selectedIdRef = useRef<string | null>(null); // drops plan responses for a ticket no longer selected
+  const planHtml = useMemo(() => (plan?.content.trim() ? renderMarkdown(plan.content) : ""), [plan]);
   const [updatesFilter, setUpdatesFilter] = useState<"all"|"note"|"status"|"commit"|"gate">("all");
   const [showProjectForm, setShowProjectForm] = useState(false);
   const [showProjectPaths, setShowProjectPaths] = useState(false);
@@ -134,6 +141,8 @@ export default function App() {
   const [dragTabId, setDragTabId] = useState<string | null>(null);
   const [dragOverTab, setDragOverTab] = useState<{ id: string; side: "left" | "right" } | null>(null);
   const [dragOverCol, setDragOverCol] = useState<string | null>(null);
+  const [dragWorkflowRow, setDragWorkflowRow] = useState<number | null>(null);
+  const [dragOverWorkflowRow, setDragOverWorkflowRow] = useState<{ index: number; side: "above" | "below" } | null>(null);
   const [editingCol, setEditingCol] = useState<string | null>(null);
   const [editingColValue, setEditingColValue] = useState("");
   const [tabContextMenu, setTabContextMenu] = useState<{ x: number; y: number; projectId: string } | null>(null);
@@ -363,8 +372,9 @@ export default function App() {
         setSelectedId(sid);
         api.events(sid).then(ev => setEvents(ev)).catch(() => setEvents([]));
         api.gitHistory(sid).then(gh => setGitHistory(gh)).catch(() => setGitHistory([]));
+        loadPlan(sid);
       } else if (sid && !ts.some(t => t.id === sid)) {
-        setSelectedId(null); setEvents([]); setGitHistory([]);
+        setSelectedId(null); setEvents([]); setGitHistory([]); setPlan(null); setPlanDraft(null);
       }
     } catch (e: any) { setErr(String(e?.message || e)); }
   }
@@ -375,7 +385,7 @@ export default function App() {
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setPaletteOpen(v => !v); setPaletteQ(""); }
-      if (e.key === "Escape") { setPaletteOpen(false); setShowNewTask(false); }
+      if (e.key === "Escape") { setPaletteOpen(false); setShowNewTask(false); setPlanFull(false); }
     }
     window.addEventListener("keydown", onKey); return () => window.removeEventListener("keydown", onKey);
   }, []);
@@ -402,6 +412,37 @@ export default function App() {
     setNoteDraft("");
     api.events(id).then(ev => setEvents(ev)).catch(() => setEvents([]));
     api.gitHistory(id).then(gh => setGitHistory(gh)).catch(() => setGitHistory([]));
+    if (id !== selectedId) { setPlan(null); setPlanDraft(null); setPlanFull(false); }
+    loadPlan(id);
+  }
+
+  function loadPlan(id: string) {
+    selectedIdRef.current = id;
+    api.getTaskPlan(id)
+      .then(p => setPlan(cur => (id === selectedIdRef.current ? p : cur)))
+      .catch(() => setPlan(null));
+  }
+
+  async function savePlan() {
+    if (!selected || planDraft === null) return;
+    setPlanSaving(true);
+    try {
+      const saved = await api.setTaskPlan(selected.id, planDraft);
+      setPlan(saved);
+      setPlanDraft(null);
+      api.events(selected.id).then(ev => setEvents(ev)).catch(() => {});
+    } catch (e: any) {
+      setErr(String(e?.message || e));
+    } finally {
+      setPlanSaving(false);
+    }
+  }
+
+  function onPlanClick(e: React.MouseEvent<HTMLDivElement>) {
+    const a = (e.target as HTMLElement).closest("a[data-external-link]") as HTMLAnchorElement | null;
+    if (!a) return;
+    e.preventDefault();
+    api.openExternalUrl(a.getAttribute("href") || "").catch(err => setErr(String(err?.message || err)));
   }
 
   const latestUpdates = useMemo(() => {
@@ -1122,6 +1163,17 @@ export default function App() {
               <button
                 type="button"
                 role="tab"
+                aria-selected={detailTab === "plan"}
+                className={`detail-tab ${detailTab === "plan" ? "active" : ""}`}
+                onClick={() => setDetailTab("plan")}
+                title="Plan or proposal for this ticket (Markdown)"
+              >
+                <span>Plan</span>
+                {plan?.content.trim() ? <span className="detail-tab-badge">●</span> : null}
+              </button>
+              <button
+                type="button"
+                role="tab"
                 aria-selected={detailTab === "updates"}
                 className={`detail-tab ${detailTab === "updates" ? "active" : ""}`}
                 onClick={() => setDetailTab("updates")}
@@ -1353,6 +1405,54 @@ export default function App() {
               );
             })()}
 
+            {detailTab === "plan" && (
+              <div className="plan-panel">
+                <div className="section-title" style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:6}}>
+                  <span>Plan</span>
+                  {planDraft === null ? (
+                    <span style={{display:"flex",gap:6}}>
+                      {planHtml && (
+                        <button className="ghost" style={{padding:"2px 8px",fontSize:11}} title="Open the plan in a full-window view (Esc to close)" onClick={() => setPlanFull(true)}>
+                          ⛶ Full view
+                        </button>
+                      )}
+                      <button className="ghost" style={{padding:"2px 8px",fontSize:11}} onClick={() => setPlanDraft(plan?.content || "")}>
+                        {plan?.content.trim() ? "Edit" : "Write plan"}
+                      </button>
+                    </span>
+                  ) : (
+                    <span style={{display:"flex",gap:6}}>
+                      <button className="ghost" style={{padding:"2px 8px",fontSize:11}} disabled={planSaving} onClick={() => setPlanDraft(null)}>Cancel</button>
+                      <button className="primary" style={{padding:"2px 8px",fontSize:11}} disabled={planSaving} onClick={savePlan}>{planSaving ? "Saving…" : "Save"}</button>
+                    </span>
+                  )}
+                </div>
+                {planDraft !== null ? (
+                  <textarea
+                    className="plan-editor mono"
+                    autoFocus
+                    rows={22}
+                    value={planDraft}
+                    placeholder={"# Proposal\n\nMarkdown: headings, lists, tables, **bold**, `code`, links."}
+                    onChange={e => setPlanDraft(e.target.value)}
+                    onKeyDown={e => { if ((e.ctrlKey || e.metaKey) && e.key === "s") { e.preventDefault(); savePlan(); } }}
+                  />
+                ) : planHtml ? (
+                  <>
+                    <div className="markdown-body" onClick={onPlanClick} dangerouslySetInnerHTML={{ __html: planHtml }} />
+                    <div className="muted" style={{fontSize:11, marginTop:8}}>
+                      Updated {fmtDate(plan!.updatedAt)} by {plan!.updatedBy || "?"}/{plan!.updatedHarness || "?"}
+                    </div>
+                  </>
+                ) : (
+                  <div className="muted" style={{fontSize:12, lineHeight:1.5}}>
+                    No plan yet. Write one here, or attach a Markdown file from a terminal:
+                    <div className="mono" style={{marginTop:6, fontSize:11}}>jefecito plan {selected.id} --file plan.md</div>
+                  </div>
+                )}
+              </div>
+            )}
+
             {detailTab === "git" && (
               <>
                 <TicketTracePanel taskId={selected.id} />
@@ -1418,6 +1518,27 @@ export default function App() {
           </aside>
         )}
       </div>
+
+      {planFull && selected && planHtml && (
+        <div className="plan-fullscreen" role="dialog" aria-modal="true" aria-label={`Plan for ${selected.id}`}>
+          <div className="plan-fullscreen-head">
+            <div style={{minWidth:0}}>
+              <div className="mono muted" style={{fontSize:11}}>{selected.id} · Plan</div>
+              <div className="plan-fullscreen-title">{selected.title}</div>
+            </div>
+            <span style={{display:"flex",gap:6,flexShrink:0}}>
+              <button className="ghost" onClick={() => { setPlanFull(false); setDetailTab("plan"); setPlanDraft(plan?.content || ""); }}>Edit</button>
+              <button className="ghost" title="Close (Esc)" onClick={() => setPlanFull(false)} style={{fontSize:16,lineHeight:1,padding:"4px 10px"}}>×</button>
+            </span>
+          </div>
+          <div className="plan-fullscreen-body">
+            <div className="markdown-body plan-fullscreen-doc" onClick={onPlanClick} dangerouslySetInnerHTML={{ __html: planHtml }} />
+            <div className="muted" style={{fontSize:11, marginTop:16}}>
+              Updated {fmtDate(plan!.updatedAt)} by {plan!.updatedBy || "?"}/{plan!.updatedHarness || "?"}
+            </div>
+          </div>
+        </div>
+      )}
 
       {paletteOpen && (
         <div className="palette-overlay" onClick={() => setPaletteOpen(false)}>
@@ -1689,7 +1810,7 @@ export default function App() {
             </div>
             <div style={{padding:"12px 16px", display:"flex", flexDirection:"column", flex:1, minHeight:0, overflow:"hidden"}}>
               <div style={{fontSize:12, color:"var(--muted)", marginBottom:10, flexShrink:0}}>
-                Configure columns, WIP limits, descriptions, and workflow rules. Reorder columns with the <strong>▲ / ▼</strong> buttons or drag column headers directly on the board. Done &amp; cancelled columns appear in Archive.
+                Configure columns, WIP limits, descriptions, and workflow rules. Reorder columns by dragging the <strong>⠿</strong> handle, with the <strong>▲ / ▼</strong> buttons, or by dragging column headers directly on the board. Done &amp; cancelled columns appear in Archive.
               </div>
               {otherProjects.length > 0 && (
                 <div className="workflow-copy-bar" style={{flexShrink:0}}>
@@ -1739,13 +1860,51 @@ export default function App() {
                   )}
                 </div>
               )}
-              <div style={{display:"grid", gridTemplateColumns:"56px 110px 140px 1fr 90px 60px 54px 54px 32px", gap:8, marginBottom:8, fontSize:11, color:"var(--muted)", fontWeight:600, flexShrink:0, paddingRight:6}}>
+              <div style={{display:"grid", gridTemplateColumns:"76px 110px 140px 1fr 90px 60px 54px 54px 32px", gap:8, marginBottom:8, fontSize:11, color:"var(--muted)", fontWeight:600, flexShrink:0, paddingRight:6}}>
                 <div>Order</div><div>Key</div><div>Label</div><div>Description</div><div>Color</div><div>WIP</div><div>Done</div><div>Cancel</div><div></div>
               </div>
               <div style={{flex:1, minHeight:120, overflowY:"auto", display:"flex", flexDirection:"column", gap:6, paddingRight:4}}>
                 {workflowDraft.map((st,i)=>(
-                  <div key={i} style={{display:"grid", gridTemplateColumns:"56px 110px 140px 1fr 90px 60px 54px 54px 32px", gap:8, alignItems:"center"}}>
-                    <div style={{display:"flex", gap:2}}>
+                  <div
+                    key={i}
+                    onDragOver={e => {
+                      if (dragWorkflowRow === null) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = "move";
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const side = e.clientY < rect.top + rect.height / 2 ? "above" : "below";
+                      if (dragOverWorkflowRow?.index !== i || dragOverWorkflowRow?.side !== side) setDragOverWorkflowRow({ index: i, side });
+                    }}
+                    onDrop={e => {
+                      if (dragWorkflowRow === null) return;
+                      e.preventDefault();
+                      const insertBefore = (dragOverWorkflowRow?.index === i && dragOverWorkflowRow.side === "below") ? i + 1 : i;
+                      setWorkflowDraft(moveWorkflowStatus(workflowDraft, dragWorkflowRow, insertBefore));
+                      setDragWorkflowRow(null);
+                      setDragOverWorkflowRow(null);
+                    }}
+                    style={{
+                      display:"grid", gridTemplateColumns:"76px 110px 140px 1fr 90px 60px 54px 54px 32px", gap:8, alignItems:"center",
+                      opacity: dragWorkflowRow === i ? 0.4 : 1,
+                      boxShadow: dragOverWorkflowRow?.index === i && dragWorkflowRow !== i
+                        ? (dragOverWorkflowRow.side === "above" ? "inset 0 2px 0 0 var(--accent)" : "inset 0 -2px 0 0 var(--accent)")
+                        : undefined,
+                    }}
+                  >
+                    <div style={{display:"flex", gap:2, alignItems:"center"}}>
+                      <span
+                        draggable
+                        onDragStart={e => {
+                          setDragWorkflowRow(i);
+                          e.dataTransfer.effectAllowed = "move";
+                          e.dataTransfer.setData("text/plain", String(i));
+                          const row = e.currentTarget.parentElement?.parentElement;
+                          if (row) e.dataTransfer.setDragImage(row, 12, row.offsetHeight / 2);
+                        }}
+                        onDragEnd={() => { setDragWorkflowRow(null); setDragOverWorkflowRow(null); }}
+                        title="Drag to reorder"
+                        style={{cursor:"grab", color:"var(--muted)", padding:"0 3px", fontSize:14, userSelect:"none", lineHeight:1}}
+                      >⠿</span>
                       <button className="ghost" disabled={i===0} style={{padding:"2px 5px", fontSize:10, lineHeight:1, opacity:i===0?0.3:1}} onClick={()=>{ if(i===0) return; const v=[...workflowDraft]; const [item]=v.splice(i,1); v.splice(i-1,0,item); setWorkflowDraft(v); }} title="Move left/up">▲</button>
                       <button className="ghost" disabled={i===workflowDraft.length-1} style={{padding:"2px 5px", fontSize:10, lineHeight:1, opacity:i===workflowDraft.length-1?0.3:1}} onClick={()=>{ if(i===workflowDraft.length-1) return; const v=[...workflowDraft]; const [item]=v.splice(i,1); v.splice(i+1,0,item); setWorkflowDraft(v); }} title="Move right/down">▼</button>
                     </div>

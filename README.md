@@ -49,6 +49,16 @@ python cli/jefecito.py tree PLA-B2E118A4                             # epic with
 python cli/jefecito.py next --epic PLA-B2E118A4 --format json        # next leaf ticket inside one epic
 ```
 
+## Plans
+Each ticket has a **Plan** tab: one Markdown document (proposal, analysis, design) rendered in the task detail panel. Tables, lists, code and http(s) links are supported; raw HTML is always escaped. Edit it in the UI, or attach one from a terminal:
+```powershell
+python cli/jefecito.py plan JEF-ABC123 --file plan.md     # replace the plan with a file ('-' reads stdin)
+python cli/jefecito.py plan JEF-ABC123 --set "# Plan"      # replace with inline text
+python cli/jefecito.py plan JEF-ABC123 --raw               # print the plan's Markdown
+python cli/jefecito.py plan JEF-ABC123 --clear
+```
+Stored in the `task_plans` table (one row per ticket); local API: `GET/POST /api/tasks/<id>/plan` with `{"content": "..."}`.
+
 ## Epics
 Any ticket can have children (`parentId`), up to 3 levels: epic › task › subtask. Parent and child must be in the same project, and cycles are rejected; the rules live in `db.rs` (and are mirrored in the CLI's direct-DB path). Progress is calculated from the children's statuses (cancelled ones don't count), never stored. `next` never returns an epic or a ticket with children, so agents work on leaves, in parallel; `next --epic` limits the queue to one epic. Deleting an epic, or moving a ticket to another project, detaches children instead of deleting them. In the app: the ticket's **Details** tab has an Epic section (kind, parent, children, "+ Child"), cards show progress and `↳ parent`, and the **Graph** view groups children under their epic, which is ● in a stage only when every child is.
 

@@ -94,7 +94,16 @@ export interface GitCommit {
 
 export type CopyMode = "ref" | "prompt" | "continuation" | "handoff" | "coordinator";
 
-export type DetailTab = "details" | "updates" | "git";
+export type DetailTab = "details" | "plan" | "updates" | "git";
+
+/** A ticket's plan or proposal: one Markdown document, shown in the Plan tab. */
+export interface TaskPlan {
+  taskId: string;
+  content: string;
+  updatedBy: string;
+  updatedHarness: string;
+  updatedAt: string;
+}
 
 export type TicketUpdateCategory = "status" | "note" | "commit" | "gate" | "claim" | "update" | "created";
 

@@ -1,7 +1,8 @@
 ﻿import { useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
-import { BoardStats, CopyMode, DetailTab, GitCommit, PRIORITIES, Priority, Project, ProjectStatus, Task, TaskApproval, TaskEvent } from "./types";
+import { BoardStats, CopyMode, DetailTab, GitCommit, PRIORITIES, Priority, Project, ProjectStatus, Task, TaskApproval, TaskEvent, TaskPlan } from "./types";
+import { renderMarkdown } from "./markdown";
 import { buildLatestUpdates, COPY_MODE_INFO, copyModeTooltip, formatRelativeTime, formatTaskCopyText, isCommitLinkedToTask } from "./ticketUpdates";
 import { ColumnMigrationItem, computeColumnMigrations, normalizeWorkflowStatuses } from "./workflowMigration";
 import { buildNewTaskInput, EMPTY_STORED_DRAFT, hasDraftText, NEW_TASK_CREATE_MORE_KEY, NEW_TASK_DRAFT_KEY, parseStoredDraft } from "./newTask";
@@ -111,6 +112,11 @@ export default function App() {
   const [gitHistory, setGitHistory] = useState<GitCommit[]>([]);
   const [showHistoryDetail, setShowHistoryDetail] = useState(false);
   const [detailTab, setDetailTab] = useState<DetailTab>("details");
+  const [plan, setPlan] = useState<TaskPlan | null>(null);
+  const [planDraft, setPlanDraft] = useState<string | null>(null); // null = viewing, string = editing
+  const [planSaving, setPlanSaving] = useState(false);
+  const selectedIdRef = useRef<string | null>(null); // drops plan responses for a ticket no longer selected
+  const planHtml = useMemo(() => (plan?.content.trim() ? renderMarkdown(plan.content) : ""), [plan]);
   const [updatesFilter, setUpdatesFilter] = useState<"all"|"note"|"status"|"commit"|"gate">("all");
   const [showProjectForm, setShowProjectForm] = useState(false);
   const [showProjectPaths, setShowProjectPaths] = useState(false);
@@ -358,8 +364,9 @@ export default function App() {
         setSelectedId(sid);
         api.events(sid).then(ev => setEvents(ev)).catch(() => setEvents([]));
         api.gitHistory(sid).then(gh => setGitHistory(gh)).catch(() => setGitHistory([]));
+        loadPlan(sid);
       } else if (sid && !ts.some(t => t.id === sid)) {
-        setSelectedId(null); setEvents([]); setGitHistory([]);
+        setSelectedId(null); setEvents([]); setGitHistory([]); setPlan(null); setPlanDraft(null);
       }
     } catch (e: any) { setErr(String(e?.message || e)); }
   }
@@ -397,6 +404,37 @@ export default function App() {
     setNoteDraft("");
     api.events(id).then(ev => setEvents(ev)).catch(() => setEvents([]));
     api.gitHistory(id).then(gh => setGitHistory(gh)).catch(() => setGitHistory([]));
+    if (id !== selectedId) { setPlan(null); setPlanDraft(null); }
+    loadPlan(id);
+  }
+
+  function loadPlan(id: string) {
+    selectedIdRef.current = id;
+    api.getTaskPlan(id)
+      .then(p => setPlan(cur => (id === selectedIdRef.current ? p : cur)))
+      .catch(() => setPlan(null));
+  }
+
+  async function savePlan() {
+    if (!selected || planDraft === null) return;
+    setPlanSaving(true);
+    try {
+      const saved = await api.setTaskPlan(selected.id, planDraft);
+      setPlan(saved);
+      setPlanDraft(null);
+      api.events(selected.id).then(ev => setEvents(ev)).catch(() => {});
+    } catch (e: any) {
+      setErr(String(e?.message || e));
+    } finally {
+      setPlanSaving(false);
+    }
+  }
+
+  function onPlanClick(e: React.MouseEvent<HTMLDivElement>) {
+    const a = (e.target as HTMLElement).closest("a[data-external-link]") as HTMLAnchorElement | null;
+    if (!a) return;
+    e.preventDefault();
+    api.openExternalUrl(a.getAttribute("href") || "").catch(err => setErr(String(err?.message || err)));
   }
 
   const latestUpdates = useMemo(() => {
@@ -1101,6 +1139,17 @@ export default function App() {
               <button
                 type="button"
                 role="tab"
+                aria-selected={detailTab === "plan"}
+                className={`detail-tab ${detailTab === "plan" ? "active" : ""}`}
+                onClick={() => setDetailTab("plan")}
+                title="Plan or proposal for this ticket (Markdown)"
+              >
+                <span>Plan</span>
+                {plan?.content.trim() ? <span className="detail-tab-badge">●</span> : null}
+              </button>
+              <button
+                type="button"
+                role="tab"
                 aria-selected={detailTab === "updates"}
                 className={`detail-tab ${detailTab === "updates" ? "active" : ""}`}
                 onClick={() => setDetailTab("updates")}
@@ -1324,6 +1373,47 @@ export default function App() {
                 </div>
               );
             })()}
+
+            {detailTab === "plan" && (
+              <div className="plan-panel">
+                <div className="section-title" style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:6}}>
+                  <span>Plan</span>
+                  {planDraft === null ? (
+                    <button className="ghost" style={{padding:"2px 8px",fontSize:11}} onClick={() => setPlanDraft(plan?.content || "")}>
+                      {plan?.content.trim() ? "Edit" : "Write plan"}
+                    </button>
+                  ) : (
+                    <span style={{display:"flex",gap:6}}>
+                      <button className="ghost" style={{padding:"2px 8px",fontSize:11}} disabled={planSaving} onClick={() => setPlanDraft(null)}>Cancel</button>
+                      <button className="primary" style={{padding:"2px 8px",fontSize:11}} disabled={planSaving} onClick={savePlan}>{planSaving ? "Saving…" : "Save"}</button>
+                    </span>
+                  )}
+                </div>
+                {planDraft !== null ? (
+                  <textarea
+                    className="plan-editor mono"
+                    autoFocus
+                    rows={22}
+                    value={planDraft}
+                    placeholder={"# Proposal\n\nMarkdown: headings, lists, tables, **bold**, `code`, links."}
+                    onChange={e => setPlanDraft(e.target.value)}
+                    onKeyDown={e => { if ((e.ctrlKey || e.metaKey) && e.key === "s") { e.preventDefault(); savePlan(); } }}
+                  />
+                ) : planHtml ? (
+                  <>
+                    <div className="markdown-body" onClick={onPlanClick} dangerouslySetInnerHTML={{ __html: planHtml }} />
+                    <div className="muted" style={{fontSize:11, marginTop:8}}>
+                      Updated {fmtDate(plan!.updatedAt)} by {plan!.updatedBy || "?"}/{plan!.updatedHarness || "?"}
+                    </div>
+                  </>
+                ) : (
+                  <div className="muted" style={{fontSize:12, lineHeight:1.5}}>
+                    No plan yet. Write one here, or attach a Markdown file from a terminal:
+                    <div className="mono" style={{marginTop:6, fontSize:11}}>jefecito plan {selected.id} --file plan.md</div>
+                  </div>
+                )}
+              </div>
+            )}
 
             {detailTab === "git" && (
               <>

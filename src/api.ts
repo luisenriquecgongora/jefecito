@@ -1,5 +1,5 @@
 ﻿import { invoke } from "@tauri-apps/api/core";
-import { BoardStats, GitCommit, Task, TaskEvent } from "./types";
+import { BoardStats, GitCommit, Task, TaskEvent, TaskPlan } from "./types";
 
 export const api = {
   listTasks: (status?: string, repo?: string, q?: string, projectId?: string) => invoke<Task[]>("list_tasks", { status, repo, q, projectId }),
@@ -9,6 +9,9 @@ export const api = {
   updateTask: (id: string, patch: Partial<Task>) => invoke<Task | null>("update_task", { id, patch }),
   addTaskNote: (id: string, note: string, append = true, actor = "user", harness = "ui") =>
     invoke<Task | null>("add_task_note", { id, note, append, actor, harness }),
+  getTaskPlan: (taskId: string) => invoke<TaskPlan | null>("get_task_plan", { taskId }),
+  setTaskPlan: (taskId: string, content: string) => invoke<TaskPlan | null>("set_task_plan", { taskId, content }),
+  openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
   deleteTask: (id: string) => invoke<boolean>("delete_task", { id }),
   claimTask: (id: string, actor?: string, harness?: string, sessionId?: string, leaseMinutes?: number) =>
     invoke<Task | null>("claim_task", { id, actor, harness, sessionId, leaseMinutes }),

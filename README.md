@@ -40,6 +40,9 @@ python cli/jefecito.py trace PLA-A257277D            # repos, branches, commits 
 python cli/jefecito.py project repos PRJ-078DF088    # repos in a project, from its *.repos manifest (app running)
 python cli/jefecito.py project matrix PRJ-078DF088   # ticket x stage across the project's repos (app running)
 python cli/jefecito.py project graph PRJ-078DF088 --repo robot_host   # commit history with ticket IDs (app running)
+python cli/jefecito.py deploy mark PRJ-078DF088 --repo robot_host --env prod --rev HEAD --note "v1.4 exe"   # record a deploy
+python cli/jefecito.py deploy sync PRJ-078DF088      # import GitHub Deployments (Vercel, Render...) via gh (app running)
+python cli/jefecito.py deploy list PRJ-078DF088
 python cli/jefecito.py add "Stem separation" --parent PLA-B2E118A4   # child ticket of an epic
 python cli/jefecito.py move PLA-1A2B3C4D --parent PLA-B2E118A4      # attach (or --parent none to detach)
 python cli/jefecito.py tree PLA-B2E118A4                             # epic with children and done/total
@@ -55,6 +58,14 @@ If a project path (or its parent folder) contains a vcstool-style `*.repos` mani
 The **Graph** button (next to Board and List) shows the **promotion matrix**: one row per ticket ID found in the project's repos, one column per stage branch. ● means the ticket is in that stage in every repo that touches it, ◐ only in some (half-promoted, e.g. the API is on master but the frontend is still on dev), ○ not yet. The branch column marks tickets with their own branch. Stage refs prefer `origin/<stage>`, so fetch first for fresh results.
 
 The Graph view's second mode, **Commit graph**, draws one repo's history like `git log --graph` (SVG lanes, no extra library). By default it walks the stage branches plus branches named after a ticket; **All branches** walks every branch. Stage branches are colored, ticket branches are purple, and each commit shows its ticket IDs as chips that open the ticket. Picking a ticket, or an epic (which includes its children), dims everything else.
+
+## Deployments (prod column)
+Jefecito records which commit is live per repo and environment, from three sources into one table:
+- **GitHub sync** (🚀 Sync deployments, or `deploy sync`): reads GitHub Deployments, which Vercel and Render create automatically, through your `gh` login. Environments whose name contains "production" count as `prod`; previews are ignored. Other names are mapped in the manifest, e.g. `"deployEnvironments": {"prod": ["master - plaato-agents"]}` under `workspace.repos.<repo>`.
+- **Scripts**: a deploy or build script calls `jefecito deploy mark ... --source api` or `POST /api/projects/{id}/deployments` with `{repo, environment, rev}`. This works for local builds (EXE, Electron) that no hosting service reports.
+- **By hand**: the 🚀 button on a commit in the Commit graph.
+
+The promotion matrix then shows a 🚀 column per environment after the branch stages: a ticket is in prod in a repo when the latest deployed commit contains it. In the Commit graph, deployed commits carry a 🚀 badge (bold = live now).
 
 ## Agent convention
 Ask any harness: "use `jefecito next --repo <path> --format json`, then `claim/start`, then `done` with note". For a big ticket, ask it to split the work into children (`add --parent <epic>`) and then work through `next --epic <epic>`.

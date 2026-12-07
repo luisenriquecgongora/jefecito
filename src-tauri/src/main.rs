@@ -3,6 +3,7 @@
 mod api;
 mod db;
 mod logger;
+mod workspace;
 
 use db::{BoardStats, GateCheckResult, Project, ProjectInput, Task, TaskApproval, TaskEvent, TaskInput, TaskPatch};
 use serde::Serialize;
@@ -98,6 +99,14 @@ async fn list_events(task_id: String) -> Result<Vec<TaskEvent>, ApiError> {
     run_blocking(move || db::list_events(&task_id).map_err(Into::into)).await
 }
 
+#[tauri::command]
+async fn project_repos(project_id: String) -> Result<workspace::ProjectRepos, ApiError> {
+    run_blocking(move || workspace::project_repos(&project_id).map_err(Into::into)).await
+}
+#[tauri::command]
+async fn ticket_trace(task_id: String) -> Result<workspace::TicketTrace, ApiError> {
+    run_blocking(move || workspace::ticket_trace(&task_id).map_err(Into::into)).await
+}
 #[tauri::command]
 async fn git_history(task_id: String) -> Result<Vec<db::GitCommit>, ApiError> {
     run_blocking(move || db::git_history(&task_id).map_err(Into::into)).await
@@ -316,6 +325,8 @@ fn main() {
             board_stats,
             list_events,
             git_history,
+            project_repos,
+            ticket_trace,
             db_info,
             list_projects,
             create_project,

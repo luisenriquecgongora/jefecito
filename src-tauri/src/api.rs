@@ -119,6 +119,8 @@ fn handle(mut req: tiny_http::Request, token: &str) {
             };
             match db::create_project(input) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e.to_string()})) }
         }
+        (Method::Get, ["api","projects", id, "repos"]) => match crate::workspace::project_repos(id) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e})) },
+        (Method::Get, ["api","tasks", id, "trace"]) => match crate::workspace::ticket_trace(id) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e})) },
         (Method::Post, ["api","projects", id, "rename"]) => {
             let body = read_body(&mut req);
             let name = body.get("name").and_then(|v|v.as_str()).unwrap_or("");

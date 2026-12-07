@@ -3,6 +3,7 @@
 mod api;
 mod db;
 mod logger;
+mod deploy;
 mod workspace;
 
 use db::{BoardStats, GateCheckResult, Project, ProjectInput, Task, TaskApproval, TaskEvent, TaskInput, TaskPatch};

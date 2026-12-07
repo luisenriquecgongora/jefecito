@@ -1,6 +1,6 @@
 ﻿#!/usr/bin/env python3
 """Jefecito CLI - harness-agnostic task command board interface."""
-import argparse, json, os, sqlite3, uuid, urllib.request, urllib.error
+import argparse, json, os, sqlite3, sys, uuid, urllib.request, urllib.error
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -126,6 +126,12 @@ def init(conn):
     CREATE INDEX IF NOT EXISTS idx_approvals_task ON task_approvals(task_id, status);
     """)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id)")
+    tcols=[r[1] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()]
+    if "parent_id" not in tcols:
+        conn.execute("ALTER TABLE tasks ADD COLUMN parent_id TEXT")
+    if "position" not in tcols:
+        conn.execute("ALTER TABLE tasks ADD COLUMN position INTEGER NOT NULL DEFAULT 0")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_id)")
     ensure_default_project(conn)
     ensure_default_statuses_all(conn)
     conn.commit()
@@ -195,6 +201,50 @@ def log_event(conn, task_id, etype, from_s, to_s, actor, harness, note=""):
     conn.execute("""INSERT INTO task_events(task_id,event_type,from_status,to_status,actor,harness,note,created_at)
                  VALUES(?,?,?,?,?,?,?,?)""", (task_id,etype,from_s,to_s,actor,harness,note,now()))
 
+MAX_TASK_DEPTH = 3  # epic > task > subtask; same rule as db.rs
+
+def ancestors(conn, tid):
+    out, cur = [], tid
+    while len(out) < 64:
+        r = conn.execute("SELECT parent_id FROM tasks WHERE id=?", (cur,)).fetchone()
+        p = r["parent_id"] if r else None
+        if not p or p in out or p == tid: break
+        out.append(p); cur = p
+    return out
+
+def subtree_height(conn, tid):
+    level, height, seen = [tid], 0, set()
+    while level and height < 64:
+        height += 1
+        nxt = []
+        for n in level:
+            for r in conn.execute("SELECT id FROM tasks WHERE parent_id=?", (n,)).fetchall():
+                if r["id"] not in seen: seen.add(r["id"]); nxt.append(r["id"])
+        level = nxt
+    return height
+
+def check_parent(conn, child, child_project, parent):
+    """Same rules as db.rs check_parent; returns an error message or None."""
+    r = conn.execute("SELECT project_id FROM tasks WHERE id=?", (parent,)).fetchone()
+    if not r: return f"parent {parent} not found"
+    if r["project_id"] != child_project: return f"parent {parent} is in another project"
+    chain = ancestors(conn, parent)
+    if child and (child == parent or child in chain): return f"{child} cannot be under {parent}: that would make a cycle"
+    if len(chain) + 1 + (subtree_height(conn, child) if child else 1) > MAX_TASK_DEPTH:
+        return f"too deep: at most {MAX_TASK_DEPTH} levels (epic > task > subtask)"
+    return None
+
+def next_child_position(conn, parent):
+    return conn.execute("SELECT COALESCE(MAX(position)+1,0) FROM tasks WHERE parent_id=?", (parent,)).fetchone()[0]
+
+def child_progress(conn, tid):
+    """(done, total) over children, cancelled excluded."""
+    total = done = 0
+    for r in conn.execute("SELECT c.status, c.project_id, COALESCE(s.is_done,0) d, COALESCE(s.is_cancelled,0) x FROM tasks c LEFT JOIN project_statuses s ON s.project_id=c.project_id AND s.key=c.status WHERE c.parent_id=?", (tid,)).fetchall():
+        if r["x"]: continue
+        total += 1; done += 1 if r["d"] else 0
+    return done, total
+
 def resolve_project(conn, arg):
     if arg and arg != "all":
         r=conn.execute("SELECT id FROM projects WHERE id=? OR LOWER(name)=LOWER(?)", (arg,arg)).fetchone()
@@ -215,6 +265,12 @@ def cmd_add(args):
     ts = now()
     pid = resolve_project(conn, getattr(args,"project",None))
     if not pid: pid = ensure_default_project(conn)
+    parent = (getattr(args,"parent",None) or "").strip().upper() or None
+    if parent:
+        r = conn.execute("SELECT project_id FROM tasks WHERE id=?", (parent,)).fetchone()
+        if r and not getattr(args,"project",None): pid = r["project_id"]
+        err = check_parent(conn, None, pid, parent)
+        if err: print(json.dumps({"error": err}), file=sys.stderr); sys.exit(2)
     prefix = project_prefix(conn, pid)
     tid = f"{prefix}-" + uuid.uuid4().hex[:8].upper()
     status = norm_status(conn,pid,args.status)
@@ -224,12 +280,21 @@ def cmd_add(args):
     conn.execute("""INSERT INTO tasks(id,project_id,title,description,status,priority,kind,repo_path,branch,owner,source_harness,session_id,acceptance,notes,claimed_by,lease_expires_at,created_at,updated_at,started_at,completed_at)
                  VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'',NULL,?,?,?,?)""",
                  (tid,pid,args.title,args.description or "",status,args.priority,args.kind,repo,args.branch or "",args.owner or "",args.harness,args.session or "",args.acceptance or "",args.notes or "",ts,ts, ts if status=="in_progress" else None, ts if any(x["key"]==status and x["is_done"] for x in project_statuses(conn,pid)) else None))
-    log_event(conn, tid, "created", None, status, args.actor, args.harness)
+    if parent:
+        conn.execute("UPDATE tasks SET parent_id=?, position=? WHERE id=?", (parent, next_child_position(conn, parent), tid))
+    log_event(conn, tid, "created", None, status, args.actor, args.harness, f"parent: {parent}" if parent else "")
     conn.commit()
     t = conn.execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchone()
     print(json.dumps(row(t), ensure_ascii=False))
 
 def cmd_list(args):
+    if getattr(args,"parent",None):
+        conn = connect()
+        rows = [row(r) for r in conn.execute("SELECT * FROM tasks WHERE parent_id=? ORDER BY position, created_at", (args.parent.strip().upper(),)).fetchall()]
+        if args.format == "json": print(json.dumps(rows, ensure_ascii=False))
+        else:
+            for r in rows: print(f"{r['id']}	{r['status']:<11}	{r['priority']}	{r.get('project_id','')}	{r['title']}")
+        return
     q = {"status":args.status,"repo":args.repo,"q":args.q,"project_id":getattr(args,"project",None)}
     qs = "&".join([f"{k}={urllib.request.quote(str(v))}" for k,v in q.items() if v])
     api = api_request("GET", "/api/tasks?" + qs)
@@ -256,16 +321,22 @@ def cmd_list(args):
         for r in rows: print(f"{r['id']}	{r['status']:<11}	{r['priority']}	{r.get('project_id','')}	{r['title']}")
 
 def cmd_next(args):
+    """Next leaf ticket: epics and tickets with children are skipped; --epic scopes to one epic."""
     conn = connect()
     proj = getattr(args,"project",None)
+    epic = (getattr(args,"epic",None) or "").strip().upper() or None
+    if epic:
+        er = conn.execute("SELECT project_id FROM tasks WHERE id=?", (epic,)).fetchone()
+        if not er: print(json.dumps({"error": f"epic {epic} not found"}), file=sys.stderr); sys.exit(2)
+        proj = er["project_id"]
     for st in ("ready","backlog"):
-        sql = "SELECT * FROM tasks WHERE status=?"; p=[st]
+        sql = "SELECT * FROM tasks t WHERE status=? AND kind<>'epic' AND NOT EXISTS (SELECT 1 FROM tasks c WHERE c.parent_id=t.id)"; p=[st]
         if proj != "all":
             pid = resolve_project(conn, proj)
             if pid: sql += " AND project_id=?"; p.append(pid)
         if args.repo: sql += " AND repo_path=?"; p.append(args.repo)
-        sql += " ORDER BY CASE priority WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 WHEN 'P2' THEN 2 ELSE 3 END, updated_at ASC LIMIT 1"
-        r = conn.execute(sql,p).fetchone()
+        sql += " ORDER BY CASE priority WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 WHEN 'P2' THEN 2 ELSE 3 END, updated_at ASC"
+        r = next((x for x in conn.execute(sql,p).fetchall() if not epic or epic in ancestors(conn, x["id"])), None)
         if r:
             if args.format == "json": print(json.dumps(row(r), ensure_ascii=False))
             else: print(f"{r['id']}\t{r['status']}\t{r['priority']}\t{r['title']}")
@@ -380,6 +451,42 @@ def cmd_project_repos(args):
         state = "" if r.get("present") else "  (not cloned)"
         stale = f"  stale: {', '.join(r['staleBranches'])}" if r.get("staleBranches") else ""
         print(f"  {r['name']:<20} {' -> '.join(r.get('stages', [])) or '-':<16} worktrees:{len(r.get('worktrees', []))}{stale}{state}")
+
+def cmd_move(args):
+    """Set (--parent ID) or clear (--parent none) a ticket's parent."""
+    tid = args.id.strip().upper()
+    parent = "" if args.parent.strip().lower() in ("", "none", "-") else args.parent.strip().upper()
+    if not getattr(args,"direct_db",False):
+        res = api_request("POST", f"/api/tasks/{urllib.request.quote(tid)}/parent", {"parentId": parent, "actor": args.actor, "harness": args.harness})
+        if res is not None:
+            print(json.dumps(res, ensure_ascii=False)); return
+    conn = connect()
+    t = conn.execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchone()
+    if not t: print(json.dumps({"error": f"task {tid} not found"}), file=sys.stderr); sys.exit(2)
+    if parent:
+        err = check_parent(conn, tid, t["project_id"], parent)
+        if err: print(json.dumps({"error": err}), file=sys.stderr); sys.exit(2)
+    conn.execute("UPDATE tasks SET parent_id=?, position=?, updated_at=? WHERE id=?", (parent or None, next_child_position(conn, parent) if parent else 0, now(), tid))
+    log_event(conn, tid, "updated", t["status"], t["status"], args.actor, args.harness, f"parent: {parent}" if parent else "parent cleared")
+    conn.commit()
+    print(json.dumps(row(conn.execute("SELECT * FROM tasks WHERE id=?", (tid,)).fetchone()), ensure_ascii=False))
+
+def cmd_tree(args):
+    """A ticket and its descendants, with progress for each parent."""
+    conn = connect()
+    root = conn.execute("SELECT * FROM tasks WHERE id=?", (args.id.strip().upper(),)).fetchone()
+    if not root: print(json.dumps({"error": f"task {args.id} not found"}), file=sys.stderr); sys.exit(2)
+    def build(r, depth):
+        kids = conn.execute("SELECT * FROM tasks WHERE parent_id=? ORDER BY position, created_at", (r["id"],)).fetchall() if depth < 64 else []
+        done, total = child_progress(conn, r["id"])
+        return {**row(r), "childDone": done, "childCount": total, "children": [build(k, depth+1) for k in kids]}
+    tree = build(root, 0)
+    if args.format == "json": print(json.dumps(tree, ensure_ascii=False)); return
+    def show(n, indent):
+        prog = f"  [{n['childDone']}/{n['childCount']}]" if n["children"] else ""
+        print(f"{'  '*indent}{n['id']}  {n['status']:<11} {n['kind']:<6} {n['title']}{prog}")
+        for k in n["children"]: show(k, indent+1)
+    show(tree, 0)
 
 def matrix_mark(cell):
     """Full/partial/none glyph for one stage cell: all expected repos, some, or none."""
@@ -511,9 +618,11 @@ def main():
         sp.add_argument("--actor", default=os.environ.get("JEFECITO_ACTOR","agent"))
         sp.add_argument("--harness", default=os.environ.get("JEFECITO_HARNESS","cli"))
         sp.add_argument("--session", default=os.environ.get("JEFECITO_SESSION",""))
-    a=sub.add_parser("add"); a.add_argument("title"); a.add_argument("--description"); a.add_argument("--status", default="backlog"); a.add_argument("--priority", default="P2"); a.add_argument("--kind", default="task"); a.add_argument("--project"); a.add_argument("--repo"); a.add_argument("--branch"); a.add_argument("--owner"); a.add_argument("--acceptance"); a.add_argument("--notes"); common(a); a.set_defaults(fn=cmd_add)
-    l=sub.add_parser("list"); l.add_argument("--status"); l.add_argument("--project"); l.add_argument("--repo"); l.add_argument("-q"); l.add_argument("--format", choices=["json","text"], default="text"); l.set_defaults(fn=cmd_list)
-    n=sub.add_parser("next"); n.add_argument("--project"); n.add_argument("--repo"); n.add_argument("--format", choices=["json","text"], default="text"); n.set_defaults(fn=cmd_next)
+    a=sub.add_parser("add"); a.add_argument("title"); a.add_argument("--description"); a.add_argument("--status", default="backlog"); a.add_argument("--priority", default="P2"); a.add_argument("--kind", default="task"); a.add_argument("--project"); a.add_argument("--repo"); a.add_argument("--branch"); a.add_argument("--owner"); a.add_argument("--acceptance"); a.add_argument("--notes"); a.add_argument("--parent", help="create as a child of this ticket (epic)"); common(a); a.set_defaults(fn=cmd_add)
+    l=sub.add_parser("list"); l.add_argument("--status"); l.add_argument("--project"); l.add_argument("--repo"); l.add_argument("-q"); l.add_argument("--parent", help="only direct children of this ticket"); l.add_argument("--format", choices=["json","text"], default="text"); l.set_defaults(fn=cmd_list)
+    n=sub.add_parser("next"); n.add_argument("--project"); n.add_argument("--repo"); n.add_argument("--epic", help="only tickets under this epic"); n.add_argument("--format", choices=["json","text"], default="text"); n.set_defaults(fn=cmd_next)
+    mv=sub.add_parser("move", help="set or clear a ticket's parent epic"); mv.add_argument("id"); mv.add_argument("--parent", required=True, help="parent ticket ID, or 'none' to clear"); mv.add_argument("--direct-db", action="store_true"); common(mv); mv.set_defaults(fn=cmd_move)
+    tre=sub.add_parser("tree", help="a ticket and its children with progress"); tre.add_argument("id"); tre.add_argument("--format", choices=["json","text"], default="text"); tre.set_defaults(fn=cmd_tree)
     s=sub.add_parser("show"); s.add_argument("id"); s.set_defaults(fn=cmd_show)
     no=sub.add_parser("note"); no.add_argument("id"); no.add_argument("--note", required=True); no.add_argument("--append", action="store_true"); common(no); no.set_defaults(fn=cmd_note)
     c=sub.add_parser("claim"); c.add_argument("id"); c.add_argument("--lease", type=int, default=60); common(c); c.set_defaults(fn=cmd_claim)

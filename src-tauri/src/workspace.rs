@@ -312,6 +312,203 @@ pub fn trace_repos(ticket: &str, repos: &[WorkspaceRepo]) -> TicketTrace {
     TicketTrace { task_id: ticket.to_string(), scanned_repos: present.len(), repos: found, ..Default::default() }
 }
 
+/// One ticket's presence in one stage, aggregated over repos.
+#[derive(Debug, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct MatrixCell {
+    pub stage: String,
+    /// Repos whose `stage` ref contains a commit mentioning the ticket.
+    pub present_in: Vec<String>,
+    /// Repos that touch the ticket anywhere and have this stage branch.
+    pub expected_in: Vec<String>,
+}
+
+#[derive(Debug, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct MatrixRow {
+    pub task_id: String,
+    /// Repos with a non-stage branch named after the ticket (work in progress).
+    pub branch_in: Vec<String>,
+    pub cells: Vec<MatrixCell>,
+    /// Newest author date of a commit mentioning the ticket (ISO 8601).
+    pub last_seen: String,
+}
+
+#[derive(Debug, Serialize, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PromotionMatrix {
+    pub project_id: String,
+    pub manifest_path: Option<String>,
+    pub prefixes: Vec<String>,
+    /// Column order: union of repo stages, manifest order first.
+    pub stages: Vec<String>,
+    pub scanned_repos: usize,
+    pub rows: Vec<MatrixRow>,
+    pub warnings: Vec<String>,
+}
+
+/// Ticket IDs (`PREFIX-XXXXXXXX`, 8 hex digits) in `text`, case-insensitive, returned upper-case.
+pub fn extract_ticket_ids(text: &str, prefixes: &[String]) -> Vec<String> {
+    let up = text.to_ascii_uppercase();
+    let bytes = up.as_bytes();
+    let mut out: Vec<String> = vec![];
+    for prefix in prefixes {
+        let needle = format!("{prefix}-");
+        let mut from = 0;
+        while let Some(pos) = up[from..].find(&needle) {
+            let start = from + pos;
+            from = start + needle.len();
+            let before_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
+            let end = from + 8;
+            let id_ok = end <= bytes.len()
+                && bytes[from..end].iter().all(u8::is_ascii_hexdigit)
+                && (end == bytes.len() || !bytes[end].is_ascii_alphanumeric());
+            if before_ok && id_ok {
+                let id = up[start..end].to_string();
+                if !out.contains(&id) {
+                    out.push(id);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `ticketPrefixes` from a manifest's workspace section, upper-cased.
+fn manifest_prefixes(manifest: &Path) -> Vec<String> {
+    std::fs::read_to_string(manifest)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .map(|v| str_list(v.get("workspace").and_then(|w| w.get("ticketPrefixes"))))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| p.to_ascii_uppercase())
+        .collect()
+}
+
+#[derive(Default)]
+struct RepoScan {
+    /// ticket -> stages whose ref contains it
+    in_stage: std::collections::HashMap<String, Vec<String>>,
+    /// stages that exist in this repo
+    stages_present: Vec<String>,
+    branch_tickets: HashSet<String>,
+    last_seen: std::collections::HashMap<String, String>,
+}
+
+/// One `git log` per stage plus one ref listing: cost does not grow with the number of tickets.
+fn scan_repo(repo: &WorkspaceRepo, prefixes: &[String]) -> RepoScan {
+    let path = Path::new(&repo.path);
+    let mut scan = RepoScan::default();
+    let stage_refs: Vec<(String, String)> =
+        repo.stages.iter().filter_map(|s| stage_ref(path, s).map(|r| (s.clone(), r))).collect();
+    let stage_ref_names: HashSet<&str> = stage_refs.iter().map(|(_, r)| r.as_str()).chain(repo.stages.iter().map(String::as_str)).collect();
+    for b in git_out(path, &["for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes"]).unwrap_or_default().lines() {
+        if stage_ref_names.contains(b) {
+            continue;
+        }
+        scan.branch_tickets.extend(extract_ticket_ids(b, prefixes));
+    }
+    let grep: Vec<String> = prefixes.iter().map(|p| format!("--grep={p}-")).collect();
+    for (stage, git_ref) in &stage_refs {
+        scan.stages_present.push(stage.clone());
+        let mut args: Vec<&str> = vec!["log", git_ref.as_str(), "-i", "--fixed-strings", "--format=%x1e%aI%x1f%B"];
+        args.extend(grep.iter().map(String::as_str));
+        for rec in git_out(path, &args).unwrap_or_default().split('\u{1e}') {
+            let Some((date, msg)) = rec.split_once(FIELD_SEP) else { continue };
+            for id in extract_ticket_ids(msg, prefixes) {
+                let seen = scan.last_seen.entry(id.clone()).or_default();
+                if date > seen.as_str() {
+                    *seen = date.to_string();
+                }
+                let stages = scan.in_stage.entry(id).or_default();
+                if !stages.contains(stage) {
+                    stages.push(stage.clone());
+                }
+            }
+        }
+    }
+    scan
+}
+
+/// Ticket × stage across repos. A ticket appears when a stage branch has a commit
+/// mentioning it, or a branch is named after it.
+pub fn matrix_for_repos(project_id: &str, repos: &[WorkspaceRepo], prefixes: &[String]) -> PromotionMatrix {
+    let present: Vec<&WorkspaceRepo> = repos.iter().filter(|r| r.present).collect();
+    let scans: Vec<(String, RepoScan)> = std::thread::scope(|s| {
+        let handles: Vec<_> = present.iter().map(|r| s.spawn(move || (r.name.clone(), scan_repo(r, prefixes)))).collect();
+        handles.into_iter().filter_map(|h| h.join().ok()).collect()
+    });
+    let mut stages: Vec<String> = vec![];
+    for r in &present {
+        for st in &r.stages {
+            if !stages.contains(st) {
+                stages.push(st.clone());
+            }
+        }
+    }
+    let mut ids: Vec<String> = vec![];
+    for (_, sc) in &scans {
+        for id in sc.in_stage.keys().chain(sc.branch_tickets.iter()) {
+            if !ids.contains(id) {
+                ids.push(id.clone());
+            }
+        }
+    }
+    let mut rows: Vec<MatrixRow> = ids
+        .into_iter()
+        .map(|id| {
+            let touches: Vec<&(String, RepoScan)> =
+                scans.iter().filter(|(_, sc)| sc.in_stage.contains_key(&id) || sc.branch_tickets.contains(&id)).collect();
+            let cells = stages
+                .iter()
+                .map(|stage| MatrixCell {
+                    stage: stage.clone(),
+                    present_in: touches
+                        .iter()
+                        .filter(|(_, sc)| sc.in_stage.get(&id).map(|v| v.contains(stage)).unwrap_or(false))
+                        .map(|(n, _)| n.clone())
+                        .collect(),
+                    expected_in: touches.iter().filter(|(_, sc)| sc.stages_present.contains(stage)).map(|(n, _)| n.clone()).collect(),
+                })
+                .collect();
+            MatrixRow {
+                branch_in: touches.iter().filter(|(_, sc)| sc.branch_tickets.contains(&id)).map(|(n, _)| n.clone()).collect(),
+                last_seen: touches.iter().filter_map(|(_, sc)| sc.last_seen.get(&id)).max().cloned().unwrap_or_default(),
+                task_id: id,
+                cells,
+            }
+        })
+        .collect();
+    rows.sort_by(|a, b| b.last_seen.cmp(&a.last_seen).then_with(|| a.task_id.cmp(&b.task_id)));
+    PromotionMatrix {
+        project_id: project_id.to_string(),
+        prefixes: prefixes.to_vec(),
+        stages,
+        scanned_repos: present.len(),
+        rows,
+        ..Default::default()
+    }
+}
+
+pub fn project_matrix(project_id: &str) -> Result<PromotionMatrix, String> {
+    let projects = db::list_projects().map_err(|e| e.to_string())?;
+    let Some(p) = projects.into_iter().find(|p| p.id == project_id) else {
+        return Ok(PromotionMatrix { project_id: project_id.to_string(), warnings: vec![format!("project {project_id} not found")], ..Default::default() });
+    };
+    let repos = repos_for_paths(&p.id, &p.paths, &p.dev_branch, &p.protected_branches);
+    let mut prefixes = vec![p.ticket_prefix.to_ascii_uppercase()];
+    for x in repos.manifest_path.as_deref().map(|m| manifest_prefixes(Path::new(m))).unwrap_or_default() {
+        if !prefixes.contains(&x) {
+            prefixes.push(x);
+        }
+    }
+    let mut m = matrix_for_repos(&p.id, &repos.repos, &prefixes);
+    m.manifest_path = repos.manifest_path;
+    m.warnings = repos.warnings;
+    Ok(m)
+}
+
 pub fn project_repos(project_id: &str) -> Result<ProjectRepos, String> {
     let projects = db::list_projects().map_err(|e| e.to_string())?;
     Ok(match projects.into_iter().find(|p| p.id == project_id) {
@@ -435,6 +632,36 @@ mod tests {
         assert_eq!(res.repos[0].source, "project-path");
         assert_eq!(res.repos[0].stages, vec!["dev", "master"], "main/prod do not exist in this repo");
         assert!(res.warnings.iter().any(|w| w.contains("not-a-repo")));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn extract_ticket_ids_needs_prefix_and_8_hex_digits() {
+        let p = vec!["PLA".to_string(), "JEF".to_string()];
+        let ids = extract_ticket_ids("feat: [PLA-1234abcd] x\nRef: jef-00FF00FF\nPLA-1234ABCD again XPLA-AAAAAAAA PLA-12345 PLA-1234ABCDE", &p);
+        assert_eq!(ids, vec!["PLA-1234ABCD", "JEF-00FF00FF"]);
+        assert!(extract_ticket_ids("feat/PLA-DEADBEEF-karaoke", &p) == vec!["PLA-DEADBEEF"]);
+    }
+
+    #[test]
+    fn matrix_aggregates_stages_across_repos_and_flags_partial() {
+        let root = fixture(true);
+        commit(&root.join("b"), "b2.txt", "feat(b): [PLA-1234ABCD] b side");
+        commit(&root.join("b"), "b3.txt", "chore: [JEF-00000001] other project ticket");
+        let res = repos_for_paths("P", &paths(&root, &["a", "b"]), "dev", "master");
+        let m = matrix_for_repos("P", &res.repos, &["PLA".to_string()]);
+        assert_eq!(m.stages, vec!["dev", "master"]);
+        assert_eq!(m.scanned_repos, 2);
+        assert_eq!(m.rows.len(), 1, "JEF prefix is not scanned");
+        let row = &m.rows[0];
+        assert_eq!(row.task_id, "PLA-1234ABCD");
+        assert_eq!(row.branch_in, vec!["a"]);
+        assert!(!row.last_seen.is_empty());
+        let dev = &row.cells[0];
+        assert_eq!((dev.present_in.clone(), dev.expected_in.clone()), (vec!["a".to_string()], vec!["a".to_string()]), "b has no dev stage");
+        let master = &row.cells[1];
+        assert_eq!(master.present_in, vec!["b"]);
+        assert_eq!(master.expected_in, vec!["a", "b"], "a is missing from master: half-promoted");
         let _ = fs::remove_dir_all(&root);
     }
 

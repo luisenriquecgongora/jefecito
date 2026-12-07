@@ -108,6 +108,10 @@ async fn ticket_trace(task_id: String) -> Result<workspace::TicketTrace, ApiErro
     run_blocking(move || workspace::ticket_trace(&task_id).map_err(Into::into)).await
 }
 #[tauri::command]
+async fn project_matrix(project_id: String) -> Result<workspace::PromotionMatrix, ApiError> {
+    run_blocking(move || workspace::project_matrix(&project_id).map_err(Into::into)).await
+}
+#[tauri::command]
 async fn git_history(task_id: String) -> Result<Vec<db::GitCommit>, ApiError> {
     run_blocking(move || db::git_history(&task_id).map_err(Into::into)).await
 }
@@ -327,6 +331,7 @@ fn main() {
             git_history,
             project_repos,
             ticket_trace,
+            project_matrix,
             db_info,
             list_projects,
             create_project,

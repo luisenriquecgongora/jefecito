@@ -381,6 +381,25 @@ def cmd_project_repos(args):
         stale = f"  stale: {', '.join(r['staleBranches'])}" if r.get("staleBranches") else ""
         print(f"  {r['name']:<20} {' -> '.join(r.get('stages', [])) or '-':<16} worktrees:{len(r.get('worktrees', []))}{stale}{state}")
 
+def matrix_mark(cell):
+    """Full/partial/none glyph for one stage cell: all expected repos, some, or none."""
+    have, want = len(cell.get("presentIn", [])), len(cell.get("expectedIn", []))
+    if want == 0: return "."
+    return "*" if have >= want else ("~" if have else "o")
+
+def cmd_project_matrix(args):
+    """Ticket x stage across the project's repos (* all repos, ~ some, o none, . stage n/a)."""
+    res = api_request("GET", f"/api/projects/{urllib.request.quote(args.id)}/matrix", timeout=60)
+    if res is None: print(json.dumps(NEEDS_APP)); return
+    if args.format == "json": print(json.dumps(res, ensure_ascii=False)); return
+    stages = res.get("stages", [])
+    print(f"{res.get('projectId')}: {len(res.get('rows', []))} tickets in {res.get('scannedRepos', 0)} repos")
+    for w in res.get("warnings", []): print(f"  warning: {w}")
+    print(f"  {'ticket':<14} {'branch':<7}" + "".join(f"{s:<8}" for s in stages))
+    for r in res.get("rows", [])[: args.limit]:
+        marks = "".join(f"{matrix_mark(c):<8}" for c in r.get("cells", []))
+        print(f"  {r['taskId']:<14} {('*' if r.get('branchIn') else '.'):<7}{marks}")
+
 def cmd_project(args):
     conn=connect()
     if args.project_cmd=="list":
@@ -509,6 +528,7 @@ def main():
     prc=prsub.add_parser("current"); prc.set_defaults(fn=cmd_project)
     prp=prsub.add_parser("path-add"); prp.add_argument("id"); prp.add_argument("path"); prp.set_defaults(fn=cmd_project)
     prr=prsub.add_parser("repos", help="repos in the project (needs the app running)"); prr.add_argument("id"); prr.add_argument("--format", choices=["json","text"], default="text"); prr.set_defaults(fn=cmd_project_repos)
+    prm=prsub.add_parser("matrix", help="ticket x stage across repos (needs the app running)"); prm.add_argument("id"); prm.add_argument("--limit", type=int, default=50); prm.add_argument("--format", choices=["json","text"], default="text"); prm.set_defaults(fn=cmd_project_matrix)
     tr=sub.add_parser("trace", help="where a ticket's work is across repos and stages (needs the app running)"); tr.add_argument("id"); tr.add_argument("--format", choices=["json","text"], default="text"); tr.set_defaults(fn=cmd_trace)
     gt=sub.add_parser("gate"); gtsub=gt.add_subparsers(dest="gate_cmd", required=True)
     gtr=gtsub.add_parser("request"); gtr.add_argument("id"); gtr.add_argument("--gate", default="merge_prod"); gtr.add_argument("--branch", default="master"); gtr.add_argument("--summary", default=""); common(gtr); gtr.set_defaults(fn=cmd_gate)

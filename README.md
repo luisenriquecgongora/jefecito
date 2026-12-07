@@ -36,17 +36,17 @@ python cli/jefecito.py claim JEF-ABC123 --actor codex --harness opencode --sessi
 python cli/jefecito.py start JEF-ABC123 --actor codex --harness opencode
 python cli/jefecito.py done JEF-ABC123 --actor codex --harness opencode --note "tests pass"
 python cli/jefecito.py stats
-python cli/jefecito.py trace PLA-A257277D            # repos, branches, commits and stages for a ticket (app running)
-python cli/jefecito.py project repos PRJ-078DF088    # repos in a project, from its *.repos manifest (app running)
-python cli/jefecito.py project matrix PRJ-078DF088   # ticket x stage across the project's repos (app running)
-python cli/jefecito.py project graph PRJ-078DF088 --repo robot_host   # commit history with ticket IDs (app running)
-python cli/jefecito.py deploy mark PRJ-078DF088 --repo robot_host --env prod --rev HEAD --note "v1.4 exe"   # record a deploy
-python cli/jefecito.py deploy sync PRJ-078DF088      # import GitHub Deployments (Vercel, Render...) via gh (app running)
-python cli/jefecito.py deploy list PRJ-078DF088
-python cli/jefecito.py add "Stem separation" --parent PLA-B2E118A4   # child ticket of an epic
-python cli/jefecito.py move PLA-1A2B3C4D --parent PLA-B2E118A4      # attach (or --parent none to detach)
-python cli/jefecito.py tree PLA-B2E118A4                             # epic with children and done/total
-python cli/jefecito.py next --epic PLA-B2E118A4 --format json        # next leaf ticket inside one epic
+python cli/jefecito.py trace JEF-5E6F7A8B            # repos, branches, commits and stages for a ticket (app running)
+python cli/jefecito.py project repos PRJ-1A2B3C4D    # repos in a project, from its *.repos manifest (app running)
+python cli/jefecito.py project matrix PRJ-1A2B3C4D   # ticket x stage across the project's repos (app running)
+python cli/jefecito.py project graph PRJ-1A2B3C4D --repo api   # commit history with ticket IDs (app running)
+python cli/jefecito.py deploy mark PRJ-1A2B3C4D --repo api --env prod --rev HEAD --note "v1.4 exe"   # record a deploy
+python cli/jefecito.py deploy sync PRJ-1A2B3C4D      # import GitHub Deployments (Vercel, Render...) via gh (app running)
+python cli/jefecito.py deploy list PRJ-1A2B3C4D
+python cli/jefecito.py add "API endpoints" --parent JEF-1A2B3C4D   # child ticket of an epic
+python cli/jefecito.py move JEF-9C8D7E6F --parent JEF-1A2B3C4D      # attach (or --parent none to detach)
+python cli/jefecito.py tree JEF-1A2B3C4D                             # epic with children and done/total
+python cli/jefecito.py next --epic JEF-1A2B3C4D --format json        # next leaf ticket inside one epic
 ```
 
 ## Plans
@@ -71,7 +71,7 @@ The Graph view's second mode, **Commit graph**, draws one repo's history like `g
 
 ## Deployments (prod column)
 Jefecito records which commit is live per repo and environment, from three sources into one table:
-- **GitHub sync** (🚀 Sync deployments, or `deploy sync`): reads GitHub Deployments, which Vercel and Render create automatically, through your `gh` login. Environments whose name contains "production" count as `prod`; previews are ignored. Other names are mapped in the manifest, e.g. `"deployEnvironments": {"prod": ["master - plaato-agents"]}` under `workspace.repos.<repo>`.
+- **GitHub sync** (🚀 Sync deployments, or `deploy sync`): reads GitHub Deployments, which Vercel and Render create automatically, through your `gh` login. Environments whose name contains "production" count as `prod`; previews are ignored. Other names are mapped in the manifest, e.g. `"deployEnvironments": {"prod": ["master - my-service"]}` under `workspace.repos.<repo>`.
 - **Scripts**: a deploy or build script calls `jefecito deploy mark ... --source api` or `POST /api/projects/{id}/deployments` with `{repo, environment, rev}`. This works for local builds (EXE, Electron) that no hosting service reports.
 - **By hand**: the 🚀 button on a commit in the Commit graph.
 

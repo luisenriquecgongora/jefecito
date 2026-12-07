@@ -30,7 +30,7 @@ flowchart LR
     git --> repo["Task repoPath"]
     tauri --> ws["Workspace layer<br/>src-tauri/src/workspace.rs"]
     api --> ws
-    ws --> manifest["*.repos manifest<br/>(e.g. plaatoos.repos)"]
+    ws --> manifest["*.repos manifest<br/>(e.g. product.repos)"]
     ws --> repos["Project repos<br/>+ worktrees"]
     tauri --> dep["Deployments<br/>src-tauri/src/deploy.rs"]
     api --> dep

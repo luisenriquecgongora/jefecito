@@ -31,3 +31,68 @@ export function fullyPromoted(row: MatrixRow): boolean {
 export function hasPartial(row: MatrixRow): boolean {
   return row.cells.some(c => cellState(c) === "partial");
 }
+
+/**
+ * An epic's stage state from its children: full only when every child is full
+ * there (the epic is "in master" when all of its work is), partial when some
+ * child reached it, none otherwise. Children with no git trace count as none.
+ */
+export function rollupState(states: CellState[]): CellState {
+  const applicable = states.filter(s => s !== "na");
+  if (applicable.length === 0) return "na";
+  if (applicable.every(s => s === "full")) return "full";
+  return applicable.some(s => s === "full" || s === "partial") ? "partial" : "none";
+}
+
+export interface EpicGroup {
+  kind: "epic";
+  epicId: string;
+  /** Rollup per stage, in column order. */
+  states: CellState[];
+  /** Matrix rows of the epic itself (if it has commits) and its children. */
+  members: MatrixRow[];
+  /** Children (not cancelled) with no git trace yet. */
+  untraced: string[];
+}
+export type MatrixItem = EpicGroup | { kind: "row"; row: MatrixRow };
+
+/**
+ * Group matrix rows under their parent epic, keeping the matrix order (newest
+ * first) by the first member seen. `children(epicId)` returns the epic's
+ * non-cancelled child IDs; `parentOf(id)` returns a ticket's parent ID.
+ */
+export function groupByEpic(
+  rows: MatrixRow[],
+  stages: string[],
+  parentOf: (id: string) => string | null | undefined,
+  children: (epicId: string) => string[],
+): MatrixItem[] {
+  const byId = new Map(rows.map(r => [r.taskId, r]));
+  const epicOf = (id: string): string | null => {
+    const p = parentOf(id);
+    if (p) return p;
+    return children(id).length > 0 ? id : null;
+  };
+  const out: MatrixItem[] = [];
+  const emitted = new Set<string>();
+  for (const r of rows) {
+    const epic = epicOf(r.taskId);
+    if (!epic) { out.push({ kind: "row", row: r }); continue; }
+    if (emitted.has(epic)) continue;
+    emitted.add(epic);
+    const kidIds = children(epic);
+    const members = [epic, ...kidIds].map(id => byId.get(id)).filter((x): x is MatrixRow => !!x);
+    const untraced = kidIds.filter(id => !byId.has(id));
+    const states = stages.map((stage, i) => {
+      const kidStates = kidIds.map(id => {
+        const row = byId.get(id);
+        return row ? cellState(row.cells[i] ?? { stage, presentIn: [], expectedIn: [] }) : "none";
+      });
+      const own = byId.get(epic);
+      if (own && kidIds.length === 0) kidStates.push(cellState(own.cells[i]));
+      return rollupState(kidStates);
+    });
+    out.push({ kind: "epic", epicId: epic, states, members, untraced });
+  }
+  return out;
+}

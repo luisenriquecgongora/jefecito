@@ -1,7 +1,8 @@
-import { CSSProperties, useEffect, useMemo, useState } from "react";
+import { CSSProperties, ReactNode, useEffect, useMemo, useState } from "react";
 import { api } from "./api";
-import type { MatrixCell, PromotionMatrix as Matrix, Task } from "./types";
-import { CellState, cellState, fullyPromoted, hasPartial } from "./matrixState";
+import type { MatrixCell, MatrixRow, PromotionMatrix as Matrix, Task } from "./types";
+import { CellState, cellState, fullyPromoted, groupByEpic, hasPartial, MatrixItem } from "./matrixState";
+import { progress } from "./epics";
 
 const GLYPH: Record<CellState, string> = { full: "●", partial: "◐", none: "○", na: "·" };
 const CELL_STYLE: Record<CellState, CSSProperties> = {
@@ -10,6 +11,8 @@ const CELL_STYLE: Record<CellState, CSSProperties> = {
   none: { color: "var(--muted, #999)" },
   na: { opacity: 0.35 },
 };
+const TD: CSSProperties = { padding: "4px 6px" };
+const TDC: CSSProperties = { ...TD, textAlign: "center" };
 
 function cellTitle(c: MatrixCell, state: CellState): string {
   if (state === "na") return `No repo touching this ticket has a ${c.stage} branch`;
@@ -22,26 +25,33 @@ function fmtDay(iso: string) {
   return isNaN(d.getTime()) ? "" : d.toLocaleDateString([], { month: "short", day: "2-digit" });
 }
 
+type StatusMeta = Record<string, { label: string; color: string; isCancelled?: boolean } | undefined>;
+
 /**
  * Graph view, promotion matrix mode: one row per ticket found in the project's
- * repos, one column per stage branch, aggregated across repos.
+ * repos, one column per stage branch, aggregated across repos. Children are
+ * grouped under their epic, whose cells roll up: ● only when every child is.
  */
 export function PromotionMatrix({ projectId, tasks, query, statusMeta, onOpen }: {
   projectId: string;
   tasks: Task[];
   query: string;
-  statusMeta: Record<string, { label: string; color: string } | undefined>;
+  statusMeta: StatusMeta;
   onOpen: (taskId: string) => void;
 }) {
   const [matrix, setMatrix] = useState<Matrix | null>(null);
+  const [projectTasks, setProjectTasks] = useState<Task[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [hideDone, setHideDone] = useState(false);
   const [onlyPartial, setOnlyPartial] = useState(false);
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
 
   const load = () => {
     setLoading(true);
     setError("");
+    // Unfiltered project tickets, so epics group correctly even when the board search is active.
+    api.listTasks(undefined, undefined, undefined, projectId).then(setProjectTasks).catch(() => setProjectTasks(null));
     api.projectMatrix(projectId)
       .then(m => setMatrix(m))
       .catch(e => { setMatrix(null); setError(String(e?.message || e)); })
@@ -49,19 +59,83 @@ export function PromotionMatrix({ projectId, tasks, query, statusMeta, onOpen }:
   };
   useEffect(() => { setMatrix(null); load(); }, [projectId]);
 
-  const byId = useMemo(() => new Map(tasks.map(t => [t.id.toUpperCase(), t])), [tasks]);
-  const rows = useMemo(() => {
+  const all = projectTasks || tasks;
+  const byId = useMemo(() => new Map(all.map(t => [t.id.toUpperCase(), t])), [all]);
+  const childrenOf = useMemo(() => {
+    const m = new Map<string, string[]>();
+    for (const t of [...all].sort((a, b) => (a.position || 0) - (b.position || 0))) {
+      if (!t.parentId || statusMeta[t.status]?.isCancelled) continue;
+      m.set(t.parentId, [...(m.get(t.parentId) || []), t.id]);
+    }
+    return m;
+  }, [all, statusMeta]);
+
+  const items = useMemo<MatrixItem[]>(() => {
+    if (!matrix) return [];
+    const grouped = groupByEpic(matrix.rows, matrix.stages, id => byId.get(id)?.parentId, id => childrenOf.get(id) || []);
     const q = query.trim().toLowerCase();
-    return (matrix?.rows || []).filter(r => {
-      if (hideDone && fullyPromoted(r)) return false;
-      if (onlyPartial && !hasPartial(r)) return false;
-      if (!q) return true;
-      const t = byId.get(r.taskId);
-      return r.taskId.toLowerCase().includes(q) || (t?.title || "").toLowerCase().includes(q);
+    const matches = (id: string) => !q || id.toLowerCase().includes(q) || (byId.get(id)?.title || "").toLowerCase().includes(q);
+    return grouped.filter(it => {
+      if (it.kind === "row") {
+        if (hideDone && fullyPromoted(it.row)) return false;
+        if (onlyPartial && !hasPartial(it.row)) return false;
+        return matches(it.row.taskId);
+      }
+      const applicable = it.states.filter(s => s !== "na");
+      if (hideDone && applicable.length > 0 && applicable.every(s => s === "full")) return false;
+      if (onlyPartial && !it.states.includes("partial") && !it.members.some(hasPartial)) return false;
+      return matches(it.epicId) || it.members.some(m => matches(m.taskId));
     });
-  }, [matrix, hideDone, onlyPartial, query, byId]);
+  }, [matrix, byId, childrenOf, hideDone, onlyPartial, query]);
+
   const partialCount = (matrix?.rows || []).filter(hasPartial).length;
   const source = matrix?.manifestPath ? matrix.manifestPath.split(/[\\/]/).pop() : "project paths";
+
+  const ticketCells = (id: string, title: ReactNode, indent: boolean) => {
+    const t = byId.get(id);
+    const st = t ? statusMeta[t.status] : undefined;
+    return (
+      <>
+        <td style={{ ...TD, paddingLeft: indent ? 22 : 6 }} className="mono">{indent && <span className="muted">↳ </span>}{id}</td>
+        <td style={{ ...TD, maxWidth: 360, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          {t ? title : <span className="muted">not on this board</span>}
+        </td>
+        <td style={TD}>{t && <span className="badge" style={{ borderColor: st?.color, color: st?.color }}>{st?.label || t.status}</span>}</td>
+      </>
+    );
+  };
+
+  const rowView = (r: MatrixRow, indent: boolean) => {
+    const t = byId.get(r.taskId);
+    return (
+      <tr
+        key={r.taskId}
+        style={{ borderBottom: "1px solid var(--border)", cursor: t ? "pointer" : "default" }}
+        onClick={() => t && onOpen(t.id)}
+        title={t ? "Open ticket" : "No ticket with this ID on this board"}
+      >
+        {ticketCells(r.taskId, t?.title, indent)}
+        <td style={TDC} title={r.branchIn.length ? `Branches in ${r.branchIn.join(", ")}` : "No ticket branch"}>{r.branchIn.length ? "●" : "·"}</td>
+        {r.cells.map(c => {
+          const s = cellState(c);
+          return <td key={c.stage} style={{ ...TDC, ...CELL_STYLE[s] }} title={cellTitle(c, s)}>{GLYPH[s]}</td>;
+        })}
+        <td style={TD} className="muted">{fmtDay(r.lastSeen)}</td>
+      </tr>
+    );
+  };
+
+  const untracedView = (id: string, stages: string[]) => {
+    const t = byId.get(id);
+    return (
+      <tr key={id} style={{ borderBottom: "1px solid var(--border)", cursor: "pointer", opacity: 0.75 }} onClick={() => onOpen(id)} title="No branch or commit mentions this ticket yet">
+        {ticketCells(id, t?.title, true)}
+        <td style={TDC}>·</td>
+        {stages.map(s => <td key={s} style={{ ...TDC, ...CELL_STYLE.none }}>{GLYPH.none}</td>)}
+        <td style={TD} className="muted">no commits</td>
+      </tr>
+    );
+  };
 
   return (
     <div style={{ padding: 4 }}>
@@ -76,7 +150,7 @@ export function PromotionMatrix({ projectId, tasks, query, statusMeta, onOpen }:
         )}
       </div>
       <div className="muted" style={{ fontSize: 11, marginBottom: 8 }}>
-        ● in every repo that touches the ticket · ◐ only in some (half-promoted) · ○ not yet · · stage not used. Matched by ticket ID in branch names and commit messages.
+        ● in every repo that touches the ticket · ◐ only in some (half-promoted) · ○ not yet · · stage not used. Epics roll up: ● only when every child is. Matched by ticket ID in branch names and commit messages.
       </div>
       {error && <div style={{ fontSize: 12, color: "var(--red)", marginBottom: 6 }}>{error}</div>}
       {matrix?.warnings.map(w => <div key={w} style={{ fontSize: 11, color: "var(--accent)", marginBottom: 4 }}>⚠ {w}</div>)}
@@ -88,51 +162,56 @@ export function PromotionMatrix({ projectId, tasks, query, statusMeta, onOpen }:
         <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
           <thead>
             <tr style={{ textAlign: "left", borderBottom: "1px solid var(--border)" }}>
-              <th style={{ padding: "4px 6px" }}>Ticket</th>
-              <th style={{ padding: "4px 6px" }}>Title</th>
-              <th style={{ padding: "4px 6px" }}>Status</th>
-              <th style={{ padding: "4px 6px", textAlign: "center" }}>branch</th>
-              {matrix.stages.map(s => <th key={s} style={{ padding: "4px 6px", textAlign: "center" }}>{s}</th>)}
-              <th style={{ padding: "4px 6px" }}>Last commit</th>
+              <th style={TD}>Ticket</th>
+              <th style={TD}>Title</th>
+              <th style={TD}>Status</th>
+              <th style={TDC}>branch</th>
+              {matrix.stages.map(s => <th key={s} style={TDC}>{s}</th>)}
+              <th style={TD}>Last commit</th>
             </tr>
           </thead>
           <tbody>
-            {rows.map(r => {
-              const t = byId.get(r.taskId);
-              const st = t ? statusMeta[t.status] : undefined;
-              return (
-                <tr
-                  key={r.taskId}
-                  style={{ borderBottom: "1px solid var(--border)", cursor: t ? "pointer" : "default" }}
-                  onClick={() => t && onOpen(t.id)}
-                  title={t ? "Open ticket" : "No ticket with this ID on this board"}
-                >
-                  <td style={{ padding: "4px 6px" }} className="mono">{r.taskId}</td>
-                  <td style={{ padding: "4px 6px", maxWidth: 360, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {t ? t.title : <span className="muted">not on this board</span>}
-                  </td>
-                  <td style={{ padding: "4px 6px" }}>
-                    {t && <span className="badge" style={{ borderColor: st?.color, color: st?.color }}>{st?.label || t.status}</span>}
-                  </td>
-                  <td style={{ padding: "4px 6px", textAlign: "center" }} title={r.branchIn.length ? `Branches in ${r.branchIn.join(", ")}` : "No ticket branch"}>
-                    {r.branchIn.length ? "●" : "·"}
-                  </td>
-                  {r.cells.map(c => {
-                    const s = cellState(c);
-                    return (
-                      <td key={c.stage} style={{ padding: "4px 6px", textAlign: "center", ...CELL_STYLE[s] }} title={cellTitle(c, s)}>
-                        {GLYPH[s]}
-                      </td>
-                    );
-                  })}
-                  <td style={{ padding: "4px 6px" }} className="muted">{fmtDay(r.lastSeen)}</td>
+            {items.flatMap(it => {
+              if (it.kind === "row") return [rowView(it.row, false)];
+              const epic = byId.get(it.epicId);
+              const open = !collapsed[it.epicId];
+              const pr = epic ? progress(epic) : null;
+              const own = it.members.find(m => m.taskId === it.epicId);
+              const kids = it.members.filter(m => m.taskId !== it.epicId);
+              const last = it.members.map(m => m.lastSeen).sort().pop() || "";
+              const header = (
+                <tr key={`epic:${it.epicId}`} style={{ borderBottom: "1px solid var(--border)", background: "var(--panel)", cursor: "pointer" }} onClick={() => epic && onOpen(epic.id)} title="Open epic">
+                  {ticketCells(it.epicId, (
+                    <span>
+                      <button
+                        className="ghost"
+                        style={{ padding: "0 4px", fontSize: 11, marginRight: 4 }}
+                        onClick={e => { e.stopPropagation(); setCollapsed(c => ({ ...c, [it.epicId]: open })); }}
+                        title={open ? "Collapse" : "Expand"}
+                      >{open ? "▾" : "▸"}</button>
+                      <b>{epic?.title}</b>
+                      {pr && <span className="muted"> · {pr.done}/{pr.total} done</span>}
+                    </span>
+                  ), false)}
+                  <td style={TDC} title="Any child has a ticket branch">{it.members.some(m => m.branchIn.length) ? "●" : "·"}</td>
+                  {it.states.map((s, i) => (
+                    <td key={matrix.stages[i]} style={{ ...TDC, ...CELL_STYLE[s] }} title={`${matrix.stages[i]}: ${s === "full" ? "every child is here" : s === "partial" ? "some children are here" : s === "none" ? "no child is here yet" : "not used"}`}>{GLYPH[s]}</td>
+                  ))}
+                  <td style={TD} className="muted">{fmtDay(last)}</td>
                 </tr>
               );
+              if (!open) return [header];
+              return [
+                header,
+                ...(own && kids.length ? [rowView(own, true)] : []),
+                ...kids.map(k => rowView(k, true)),
+                ...it.untraced.map(id => untracedView(id, matrix.stages)),
+              ];
             })}
           </tbody>
         </table>
       )}
-      {matrix && matrix.scannedRepos > 0 && rows.length === 0 && (
+      {matrix && matrix.scannedRepos > 0 && items.length === 0 && (
         <div className="empty">No tickets match. Name branches like <span className="mono">feat/{matrix.prefixes[0] || "JEF"}-1A2B3C4D-slug</span> and put the ID in commit subjects.</div>
       )}
     </div>

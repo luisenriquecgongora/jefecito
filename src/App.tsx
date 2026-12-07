@@ -4,7 +4,7 @@ import { api } from "./api";
 import { BoardStats, CopyMode, DetailTab, GitCommit, PRIORITIES, Priority, Project, ProjectStatus, Task, TaskApproval, TaskEvent, TaskPlan } from "./types";
 import { renderMarkdown } from "./markdown";
 import { buildLatestUpdates, COPY_MODE_INFO, copyModeTooltip, formatRelativeTime, formatTaskCopyText, isCommitLinkedToTask } from "./ticketUpdates";
-import { ColumnMigrationItem, computeColumnMigrations, normalizeWorkflowStatuses } from "./workflowMigration";
+import { ColumnMigrationItem, computeColumnMigrations, moveWorkflowStatus, normalizeWorkflowStatuses } from "./workflowMigration";
 import { buildNewTaskInput, EMPTY_STORED_DRAFT, hasDraftText, NEW_TASK_CREATE_MORE_KEY, NEW_TASK_DRAFT_KEY, parseStoredDraft } from "./newTask";
 
 function readLocal(key: string): string | null {
@@ -137,6 +137,8 @@ export default function App() {
   const [dragTabId, setDragTabId] = useState<string | null>(null);
   const [dragOverTab, setDragOverTab] = useState<{ id: string; side: "left" | "right" } | null>(null);
   const [dragOverCol, setDragOverCol] = useState<string | null>(null);
+  const [dragWorkflowRow, setDragWorkflowRow] = useState<number | null>(null);
+  const [dragOverWorkflowRow, setDragOverWorkflowRow] = useState<{ index: number; side: "above" | "below" } | null>(null);
   const [editingCol, setEditingCol] = useState<string | null>(null);
   const [editingColValue, setEditingColValue] = useState("");
   const [tabContextMenu, setTabContextMenu] = useState<{ x: number; y: number; projectId: string } | null>(null);
@@ -1779,7 +1781,7 @@ export default function App() {
             </div>
             <div style={{padding:"12px 16px", display:"flex", flexDirection:"column", flex:1, minHeight:0, overflow:"hidden"}}>
               <div style={{fontSize:12, color:"var(--muted)", marginBottom:10, flexShrink:0}}>
-                Configure columns, WIP limits, descriptions, and workflow rules. Reorder columns with the <strong>▲ / ▼</strong> buttons or drag column headers directly on the board. Done &amp; cancelled columns appear in Archive.
+                Configure columns, WIP limits, descriptions, and workflow rules. Reorder columns by dragging the <strong>⠿</strong> handle, with the <strong>▲ / ▼</strong> buttons, or by dragging column headers directly on the board. Done &amp; cancelled columns appear in Archive.
               </div>
               {otherProjects.length > 0 && (
                 <div className="workflow-copy-bar" style={{flexShrink:0}}>
@@ -1829,13 +1831,51 @@ export default function App() {
                   )}
                 </div>
               )}
-              <div style={{display:"grid", gridTemplateColumns:"56px 110px 140px 1fr 90px 60px 54px 54px 32px", gap:8, marginBottom:8, fontSize:11, color:"var(--muted)", fontWeight:600, flexShrink:0, paddingRight:6}}>
+              <div style={{display:"grid", gridTemplateColumns:"76px 110px 140px 1fr 90px 60px 54px 54px 32px", gap:8, marginBottom:8, fontSize:11, color:"var(--muted)", fontWeight:600, flexShrink:0, paddingRight:6}}>
                 <div>Order</div><div>Key</div><div>Label</div><div>Description</div><div>Color</div><div>WIP</div><div>Done</div><div>Cancel</div><div></div>
               </div>
               <div style={{flex:1, minHeight:120, overflowY:"auto", display:"flex", flexDirection:"column", gap:6, paddingRight:4}}>
                 {workflowDraft.map((st,i)=>(
-                  <div key={i} style={{display:"grid", gridTemplateColumns:"56px 110px 140px 1fr 90px 60px 54px 54px 32px", gap:8, alignItems:"center"}}>
-                    <div style={{display:"flex", gap:2}}>
+                  <div
+                    key={i}
+                    onDragOver={e => {
+                      if (dragWorkflowRow === null) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = "move";
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const side = e.clientY < rect.top + rect.height / 2 ? "above" : "below";
+                      if (dragOverWorkflowRow?.index !== i || dragOverWorkflowRow?.side !== side) setDragOverWorkflowRow({ index: i, side });
+                    }}
+                    onDrop={e => {
+                      if (dragWorkflowRow === null) return;
+                      e.preventDefault();
+                      const insertBefore = (dragOverWorkflowRow?.index === i && dragOverWorkflowRow.side === "below") ? i + 1 : i;
+                      setWorkflowDraft(moveWorkflowStatus(workflowDraft, dragWorkflowRow, insertBefore));
+                      setDragWorkflowRow(null);
+                      setDragOverWorkflowRow(null);
+                    }}
+                    style={{
+                      display:"grid", gridTemplateColumns:"76px 110px 140px 1fr 90px 60px 54px 54px 32px", gap:8, alignItems:"center",
+                      opacity: dragWorkflowRow === i ? 0.4 : 1,
+                      boxShadow: dragOverWorkflowRow?.index === i && dragWorkflowRow !== i
+                        ? (dragOverWorkflowRow.side === "above" ? "inset 0 2px 0 0 var(--accent)" : "inset 0 -2px 0 0 var(--accent)")
+                        : undefined,
+                    }}
+                  >
+                    <div style={{display:"flex", gap:2, alignItems:"center"}}>
+                      <span
+                        draggable
+                        onDragStart={e => {
+                          setDragWorkflowRow(i);
+                          e.dataTransfer.effectAllowed = "move";
+                          e.dataTransfer.setData("text/plain", String(i));
+                          const row = e.currentTarget.parentElement?.parentElement;
+                          if (row) e.dataTransfer.setDragImage(row, 12, row.offsetHeight / 2);
+                        }}
+                        onDragEnd={() => { setDragWorkflowRow(null); setDragOverWorkflowRow(null); }}
+                        title="Drag to reorder"
+                        style={{cursor:"grab", color:"var(--muted)", padding:"0 3px", fontSize:14, userSelect:"none", lineHeight:1}}
+                      >⠿</span>
                       <button className="ghost" disabled={i===0} style={{padding:"2px 5px", fontSize:10, lineHeight:1, opacity:i===0?0.3:1}} onClick={()=>{ if(i===0) return; const v=[...workflowDraft]; const [item]=v.splice(i,1); v.splice(i-1,0,item); setWorkflowDraft(v); }} title="Move left/up">▲</button>
                       <button className="ghost" disabled={i===workflowDraft.length-1} style={{padding:"2px 5px", fontSize:10, lineHeight:1, opacity:i===workflowDraft.length-1?0.3:1}} onClick={()=>{ if(i===workflowDraft.length-1) return; const v=[...workflowDraft]; const [item]=v.splice(i,1); v.splice(i+1,0,item); setWorkflowDraft(v); }} title="Move right/down">▼</button>
                     </div>

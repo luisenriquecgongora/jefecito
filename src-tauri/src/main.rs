@@ -116,6 +116,10 @@ async fn list_children(parent_id: String) -> Result<Vec<Task>, ApiError> {
     run_blocking(move || db::list_children(&parent_id).map_err(Into::into)).await
 }
 #[tauri::command]
+async fn project_graph(project_id: String, repo: Option<String>, limit: Option<usize>, all_branches: Option<bool>) -> Result<workspace::RepoGraph, ApiError> {
+    run_blocking(move || workspace::project_graph(&project_id, repo, limit, all_branches.unwrap_or(false)).map_err(Into::into)).await
+}
+#[tauri::command]
 async fn project_matrix(project_id: String) -> Result<workspace::PromotionMatrix, ApiError> {
     run_blocking(move || workspace::project_matrix(&project_id).map_err(Into::into)).await
 }
@@ -341,6 +345,7 @@ fn main() {
             project_repos,
             ticket_trace,
             project_matrix,
+            project_graph,
             set_task_parent,
             list_children,
             db_info,

@@ -120,6 +120,12 @@ fn handle(mut req: tiny_http::Request, token: &str) {
             match db::create_project(input) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e.to_string()})) }
         }
         (Method::Get, ["api","projects", id, "repos"]) => match crate::workspace::project_repos(id) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e})) },
+        (Method::Get, ["api","projects", id, "graph"]) => {
+            let repo = query.get("repo").cloned();
+            let limit = query.get("limit").and_then(|v| v.parse::<usize>().ok());
+            let all = query.get("all").map(|v| v == "1" || v == "true").unwrap_or(false);
+            match crate::workspace::project_graph(id, repo, limit, all) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e})) }
+        }
         (Method::Get, ["api","projects", id, "matrix"]) => match crate::workspace::project_matrix(id) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e})) },
         (Method::Get, ["api","tasks", id, "trace"]) => match crate::workspace::ticket_trace(id) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e})) },
         (Method::Post, ["api","projects", id, "rename"]) => {

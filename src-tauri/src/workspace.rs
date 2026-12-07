@@ -491,6 +491,135 @@ pub fn matrix_for_repos(project_id: &str, repos: &[WorkspaceRepo], prefixes: &[S
     }
 }
 
+#[derive(Debug, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct StageRef {
+    pub stage: String,
+    pub git_ref: String,
+}
+
+#[derive(Debug, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct GraphCommit {
+    pub hash: String,
+    pub short_hash: String,
+    pub parents: Vec<String>,
+    pub author: String,
+    pub date: String,
+    pub subject: String,
+    /// Branch/tag names pointing at this commit (`%D`, without `HEAD -> `).
+    pub refs: Vec<String>,
+    /// Ticket IDs from the subject, branch names on this commit, and `Ref:` trailers.
+    pub tickets: Vec<String>,
+}
+
+#[derive(Debug, Serialize, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoGraph {
+    pub project_id: String,
+    pub repo: String,
+    /// Repos the caller can switch to (present ones).
+    pub repos: Vec<String>,
+    pub stages: Vec<StageRef>,
+    /// Refs that were walked.
+    pub refs_walked: usize,
+    /// Commits in topological order, newest first.
+    pub commits: Vec<GraphCommit>,
+    /// True when `limit` cut the history.
+    pub truncated: bool,
+    pub warnings: Vec<String>,
+}
+
+const RECORD_SEP: char = '\u{1e}';
+
+/// Commit graph of one repo. By default walks the stage branches plus branches
+/// named after a ticket (what the promotion matrix is about); `all_branches`
+/// walks every local and remote branch.
+pub fn graph_for_repo(project_id: &str, repo: &WorkspaceRepo, prefixes: &[String], limit: usize, all_branches: bool) -> RepoGraph {
+    let path = Path::new(&repo.path);
+    let mut g = RepoGraph { project_id: project_id.to_string(), repo: repo.name.clone(), ..Default::default() };
+    g.stages = repo.stages.iter().filter_map(|s| stage_ref(path, s).map(|r| StageRef { stage: s.clone(), git_ref: r })).collect();
+    let all_refs: Vec<String> = git_out(path, &["for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes"])
+        .unwrap_or_default()
+        .lines()
+        .filter(|r| !r.ends_with("/HEAD") && *r != "origin")
+        .map(str::to_string)
+        .collect();
+    let mut refs: Vec<String> = g.stages.iter().map(|s| s.git_ref.clone()).collect();
+    for r in all_refs {
+        if !refs.contains(&r) && (all_branches || !extract_ticket_ids(&r, prefixes).is_empty()) {
+            refs.push(r);
+        }
+    }
+    if refs.is_empty() {
+        g.warnings.push(format!("{} has no stage or ticket branches", repo.name));
+        return g;
+    }
+    g.refs_walked = refs.len();
+    let max = format!("--max-count={}", limit + 1);
+    let format = "--format=%H%x1f%h%x1f%P%x1f%an%x1f%aI%x1f%s%x1f%D%x1f%(trailers:key=Ref,valueonly,separator=%x20)%x1e";
+    let mut args: Vec<&str> = vec!["log", "--topo-order", &max, format];
+    args.extend(refs.iter().map(String::as_str));
+    args.push("--");
+    let out = git_out(path, &args).unwrap_or_default();
+    for rec in out.split(RECORD_SEP) {
+        let p: Vec<&str> = rec.trim_start_matches(['\n', '\r']).split(FIELD_SEP).collect();
+        if p.len() < 8 || p[0].is_empty() {
+            continue;
+        }
+        let refs: Vec<String> = p[6]
+            .split(", ")
+            .map(|r| r.trim().trim_start_matches("HEAD -> ").to_string())
+            .filter(|r| !r.is_empty() && r != "HEAD" && !r.ends_with("/HEAD"))
+            .collect();
+        let mut tickets = extract_ticket_ids(&format!("{} {} {}", p[5], p[7], refs.join(" ")), prefixes);
+        tickets.dedup();
+        g.commits.push(GraphCommit {
+            hash: p[0].into(),
+            short_hash: p[1].into(),
+            parents: p[2].split_whitespace().map(str::to_string).collect(),
+            author: p[3].into(),
+            date: p[4].into(),
+            subject: p[5].into(),
+            refs,
+            tickets,
+        });
+    }
+    if g.commits.len() > limit {
+        g.commits.truncate(limit);
+        g.truncated = true;
+    }
+    g
+}
+
+pub fn project_graph(project_id: &str, repo: Option<String>, limit: Option<usize>, all_branches: bool) -> Result<RepoGraph, String> {
+    let projects = db::list_projects().map_err(|e| e.to_string())?;
+    let Some(p) = projects.into_iter().find(|p| p.id == project_id) else {
+        return Ok(RepoGraph { project_id: project_id.to_string(), warnings: vec![format!("project {project_id} not found")], ..Default::default() });
+    };
+    let repos = repos_for_paths(&p.id, &p.paths, &p.dev_branch, &p.protected_branches);
+    let present: Vec<&WorkspaceRepo> = repos.repos.iter().filter(|r| r.present).collect();
+    let names: Vec<String> = present.iter().map(|r| r.name.clone()).collect();
+    let wanted = repo.filter(|r| !r.trim().is_empty());
+    let Some(chosen) = present.iter().find(|r| Some(&r.name) == wanted.as_ref()).or(present.first()) else {
+        let mut warnings = repos.warnings;
+        warnings.push("no git repos in this project".into());
+        return Ok(RepoGraph { project_id: p.id, warnings, ..Default::default() });
+    };
+    let mut prefixes = vec![p.ticket_prefix.to_ascii_uppercase()];
+    for x in repos.manifest_path.as_deref().map(|m| manifest_prefixes(Path::new(m))).unwrap_or_default() {
+        if !prefixes.contains(&x) {
+            prefixes.push(x);
+        }
+    }
+    let mut g = graph_for_repo(&p.id, chosen, &prefixes, limit.unwrap_or(300).clamp(20, 5000), all_branches);
+    g.repos = names;
+    if let Some(w) = wanted.filter(|w| *w != chosen.name) {
+        g.warnings.push(format!("repo {w} not found; showing {}", chosen.name));
+    }
+    Ok(g)
+}
+
 pub fn project_matrix(project_id: &str) -> Result<PromotionMatrix, String> {
     let projects = db::list_projects().map_err(|e| e.to_string())?;
     let Some(p) = projects.into_iter().find(|p| p.id == project_id) else {
@@ -662,6 +791,37 @@ mod tests {
         let master = &row.cells[1];
         assert_eq!(master.present_in, vec!["b"]);
         assert_eq!(master.expected_in, vec!["a", "b"], "a is missing from master: half-promoted");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn graph_walks_stage_and_ticket_branches_with_parents_and_tickets() {
+        let root = fixture(true);
+        let a = root.join("a");
+        g(&a, &["branch", "scratch", "master"]);
+        g(&a, &["checkout", "-q", "scratch"]);
+        commit(&a, "s.txt", "wip: unrelated scratch work");
+        g(&a, &["checkout", "-q", "master"]);
+        let res = repos_for_paths("P", &paths(&root, &["a"]), "dev", "master");
+        let repo = &res.repos[0];
+        let pre = vec!["PLA".to_string()];
+        let gr = graph_for_repo("P", repo, &pre, 100, false);
+        assert_eq!(gr.stages.iter().map(|s| s.stage.as_str()).collect::<Vec<_>>(), vec!["dev", "master"]);
+        assert_eq!(gr.refs_walked, 3, "dev, master and the ticket branch; not scratch or wt");
+        assert!(!gr.commits.iter().any(|c| c.subject.contains("scratch")));
+        let merge = gr.commits.iter().find(|c| c.subject.starts_with("Merge")).expect("merge commit");
+        assert_eq!(merge.parents.len(), 2);
+        assert!(merge.refs.iter().any(|r| r == "dev"));
+        assert_eq!(merge.tickets, vec!["PLA-1234ABCD"], "ID taken from the merge subject");
+        let feat = gr.commits.iter().find(|c| c.subject.contains("add thing")).unwrap();
+        assert!(feat.refs.iter().any(|r| r == "feat/PLA-1234ABCD-thing"));
+        assert_eq!(gr.commits.first().map(|c| c.hash.clone()), Some(merge.hash.clone()), "topo order, newest first");
+        assert!(!gr.truncated);
+        let all = graph_for_repo("P", repo, &pre, 100, true);
+        assert!(all.commits.iter().any(|c| c.subject.contains("scratch")), "all_branches walks every branch");
+        let cut = graph_for_repo("P", repo, &pre, 2, false);
+        assert_eq!(cut.commits.len(), 2);
+        assert!(cut.truncated);
         let _ = fs::remove_dir_all(&root);
     }
 

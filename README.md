@@ -36,7 +36,12 @@ python cli/jefecito.py claim JEF-ABC123 --actor codex --harness opencode --sessi
 python cli/jefecito.py start JEF-ABC123 --actor codex --harness opencode
 python cli/jefecito.py done JEF-ABC123 --actor codex --harness opencode --note "tests pass"
 python cli/jefecito.py stats
+python cli/jefecito.py trace PLA-A257277D            # repos, branches, commits and stages for a ticket (app running)
+python cli/jefecito.py project repos PRJ-078DF088    # repos in a project, from its *.repos manifest (app running)
 ```
+
+## Workspaces with many repos
+If a project path (or its parent folder) contains a vcstool-style `*.repos` manifest in JSON form, Jefecito reads the project's repos and their branch stages from it. Otherwise it uses the project paths that are git repos. Worktrees are grouped with their repo. The task's **Git & Log** tab shows an **Across repos** section that finds the ticket by its ID in branch names and commit messages, and flags a ticket that reached a stage in one repo but not another.
 
 ## Agent convention
 Ask any harness: "use `jefecito next --repo <path> --format json`, then `claim/start`, then `done` with note".

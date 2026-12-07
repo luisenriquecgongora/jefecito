@@ -28,14 +28,18 @@ flowchart LR
     api --> apij["~/.jefecito/api.json token"]
     db --> git["Local git log/read"]
     git --> repo["Task repoPath"]
+    tauri --> ws["Workspace layer<br/>src-tauri/src/workspace.rs"]
+    api --> ws
+    ws --> manifest["*.repos manifest<br/>(e.g. plaatoos.repos)"]
+    ws --> repos["Project repos<br/>+ worktrees"]
 
     classDef ours fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
     classDef input fill:#ede9fe,stroke:#7c3aed,color:#3b0764
     classDef output fill:#dcfce7,stroke:#16a34a,color:#14532d
     classDef external fill:#f3f4f6,stroke:#6b7280,color:#374151
     classDef risk fill:#fee2e2,stroke:#dc2626,color:#7f1d1d
-    class user,repo input
-    class ui,cli,tauri,api,db ours
+    class user,repo,manifest,repos input
+    class ui,cli,tauri,api,db,ws ours
     class sqlite output
     class git external
     class apij risk
@@ -48,6 +52,7 @@ flowchart LR
 | HTTP API | `src-tauri/src/api.rs` | Local token-protected API for CLI/agents | DB layer, `api.json` |
 | DB layer | `src-tauri/src/db.rs` | Schema/migrations, projects/status workflows, tasks/events, git history | SQLite, local git |
 | CLI | `cli/` | Harness-agnostic task operations | HTTP API or SQLite |
+| Workspace layer | `src-tauri/src/workspace.rs` | Finds a project's repos (from a `*.repos` manifest in a project path or its parent, else git project paths; worktrees grouped by git common dir) and traces a ticket ID across them: branches, commits, and which promotion stages (`dev`, `master`, ...) contain it | Local git, manifest file |
 
 ## Where to change what
 
@@ -57,3 +62,4 @@ flowchart LR
 | Task/project workflow behavior | `src-tauri/src/db.rs`, `src-tauri/src/main.rs` | Update migrations/defaults carefully; DB is user-local. |
 | Local API contract | `src-tauri/src/api.rs`, `cli/jefecito.py`, `src/api.ts` | Keep Tauri/API/CLI behavior aligned. |
 | Git/branch history | `src-tauri/src/db.rs`, `src/App.tsx` | Degrade gracefully when repoPath is missing/invalid. |
+| Cross-repo ticket trace, project repos | `src-tauri/src/workspace.rs`, `src/TicketTracePanel.tsx`, `src/ticketTrace.ts` | The manifest is read, never written. Repos are matched by ticket ID, not `task.repoPath`. Stage refs prefer `origin/<stage>`, so run a fetch for fresh results. |

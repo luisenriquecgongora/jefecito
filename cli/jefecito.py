@@ -452,6 +452,21 @@ def cmd_project_repos(args):
         stale = f"  stale: {', '.join(r['staleBranches'])}" if r.get("staleBranches") else ""
         print(f"  {r['name']:<20} {' -> '.join(r.get('stages', [])) or '-':<16} worktrees:{len(r.get('worktrees', []))}{stale}{state}")
 
+def cmd_project_graph(args):
+    """One repo's history (stage + ticket branches) with ticket IDs per commit."""
+    qs = f"limit={args.limit}" + (f"&repo={urllib.request.quote(args.repo)}" if args.repo else "") + ("&all=1" if args.all else "")
+    res = api_request("GET", f"/api/projects/{urllib.request.quote(args.id)}/graph?{qs}", timeout=60)
+    if res is None: print(json.dumps(NEEDS_APP)); return
+    if args.format == "json": print(json.dumps(res, ensure_ascii=False)); return
+    stages = ", ".join(f"{s['stage']}={s['gitRef']}" for s in res.get("stages", []))
+    print(f"{res.get('repo')}: {len(res.get('commits', []))}{'+' if res.get('truncated') else ''} commits, {res.get('refsWalked', 0)} branches ({stages}); repos: {', '.join(res.get('repos', []))}")
+    for w in res.get("warnings", []): print(f"  warning: {w}")
+    for c in res.get("commits", []):
+        mark = "M" if len(c.get("parents", [])) > 1 else "*"
+        refs = f" ({', '.join(c['refs'])})" if c.get("refs") else ""
+        tickets = f" [{' '.join(c['tickets'])}]" if c.get("tickets") else ""
+        print(f"  {mark} {c['shortHash']}{refs}{tickets} {c['subject']}")
+
 def cmd_move(args):
     """Set (--parent ID) or clear (--parent none) a ticket's parent."""
     tid = args.id.strip().upper()
@@ -637,6 +652,7 @@ def main():
     prc=prsub.add_parser("current"); prc.set_defaults(fn=cmd_project)
     prp=prsub.add_parser("path-add"); prp.add_argument("id"); prp.add_argument("path"); prp.set_defaults(fn=cmd_project)
     prr=prsub.add_parser("repos", help="repos in the project (needs the app running)"); prr.add_argument("id"); prr.add_argument("--format", choices=["json","text"], default="text"); prr.set_defaults(fn=cmd_project_repos)
+    prg=prsub.add_parser("graph", help="one repo's commit history with ticket IDs (needs the app running)"); prg.add_argument("id"); prg.add_argument("--repo"); prg.add_argument("--limit", type=int, default=100); prg.add_argument("--all", action="store_true", help="every branch, not only stage and ticket branches"); prg.add_argument("--format", choices=["json","text"], default="text"); prg.set_defaults(fn=cmd_project_graph)
     prm=prsub.add_parser("matrix", help="ticket x stage across repos (needs the app running)"); prm.add_argument("id"); prm.add_argument("--limit", type=int, default=50); prm.add_argument("--format", choices=["json","text"], default="text"); prm.set_defaults(fn=cmd_project_matrix)
     tr=sub.add_parser("trace", help="where a ticket's work is across repos and stages (needs the app running)"); tr.add_argument("id"); tr.add_argument("--format", choices=["json","text"], default="text"); tr.set_defaults(fn=cmd_trace)
     gt=sub.add_parser("gate"); gtsub=gt.add_subparsers(dest="gate_cmd", required=True)

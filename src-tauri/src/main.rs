@@ -108,6 +108,14 @@ async fn ticket_trace(task_id: String) -> Result<workspace::TicketTrace, ApiErro
     run_blocking(move || workspace::ticket_trace(&task_id).map_err(Into::into)).await
 }
 #[tauri::command]
+async fn set_task_parent(id: String, parent_id: Option<String>) -> Result<Option<Task>, ApiError> {
+    run_blocking(move || db::set_task_parent(&id, parent_id, "user", "ui").map_err(Into::into)).await
+}
+#[tauri::command]
+async fn list_children(parent_id: String) -> Result<Vec<Task>, ApiError> {
+    run_blocking(move || db::list_children(&parent_id).map_err(Into::into)).await
+}
+#[tauri::command]
 async fn project_matrix(project_id: String) -> Result<workspace::PromotionMatrix, ApiError> {
     run_blocking(move || workspace::project_matrix(&project_id).map_err(Into::into)).await
 }
@@ -333,6 +341,8 @@ fn main() {
             project_repos,
             ticket_trace,
             project_matrix,
+            set_task_parent,
+            list_children,
             db_info,
             list_projects,
             create_project,

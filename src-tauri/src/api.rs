@@ -225,6 +225,18 @@ fn handle(mut req: tiny_http::Request, token: &str) {
             let lease = body.get("lease_minutes").or(body.get("leaseMinutes")).and_then(|v|v.as_i64()).unwrap_or(60);
             match db::claim_task(id, actor, harness, session, lease) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e.to_string()})) }
         }
+        (Method::Get, ["api","tasks", id, "children"]) => match db::list_children(id) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e.to_string()})) },
+        (Method::Post, ["api","tasks", id, "parent"]) => {
+            let body = read_body(&mut req);
+            let parent = body.get("parentId").or(body.get("parent_id")).and_then(|v| v.as_str()).map(str::to_string);
+            let actor = body.get("actor").and_then(|v|v.as_str()).unwrap_or("agent");
+            let harness = body.get("harness").and_then(|v|v.as_str()).unwrap_or("api");
+            match db::set_task_parent(id, parent, actor, harness) {
+                Ok(Some(v))=>json_resp(200,json!(v)),
+                Ok(None)=>json_resp(404,json!({"error":"task not found"})),
+                Err(e)=>json_resp(400,json!({"error":e.to_string()})),
+            }
+        }
         (Method::Post, ["api","tasks", id, "note"]) => {
             let body = read_body(&mut req);
             let note = body.get("note").and_then(|v|v.as_str()).unwrap_or("");

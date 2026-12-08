@@ -2365,4 +2365,45 @@ mod tests {
         });
     }
 
+    #[test]
+    fn priority_aliases_map_to_word_keys() {
+        assert_eq!(normalize_priority("P0"), Some("urgent"));
+        assert_eq!(normalize_priority(" Critical "), Some("urgent"));
+        assert_eq!(normalize_priority("p1"), Some("high"));
+        assert_eq!(normalize_priority("medium"), Some("normal"));
+        assert_eq!(normalize_priority("P3"), Some("low"));
+        assert_eq!(normalize_priority("whenever"), None);
+    }
+
+    #[test]
+    fn tasks_store_words_reject_unknown_and_sort_urgent_first() {
+        with_temp_db("priority_words", || {
+            let a = new_task("A", "task", "ready", None); // created with "P1"
+            assert_eq!(a.priority, "high");
+            let mut bad = empty_patch();
+            bad.priority = Some("whenever".into());
+            assert!(update_task(&a.id, bad, "user", "ui").is_err(), "unknown priority must be rejected");
+            let b = new_task("B", "task", "ready", None);
+            let mut up = empty_patch();
+            up.priority = Some("urgent".into());
+            update_task(&b.id, up, "user", "ui").expect("update");
+            let ids: Vec<String> = list_tasks(Some("ready".into()), None, None, None).unwrap().into_iter().map(|t| t.id).collect();
+            assert_eq!(ids, vec![b.id.clone(), a.id.clone()]);
+        });
+    }
+
+    #[test]
+    fn migration_rewrites_old_codes_and_unknown_values() {
+        with_temp_db("priority_migration", || {
+            let a = new_task("A", "task", "ready", None);
+            let b = new_task("B", "task", "ready", None);
+            let conn = open().unwrap();
+            conn.execute("UPDATE tasks SET priority='P0' WHERE id=?1", params![a.id]).unwrap();
+            conn.execute("UPDATE tasks SET priority='someday' WHERE id=?1", params![b.id]).unwrap();
+            migrate_priorities(&conn).unwrap();
+            let stored = |id: &str| conn.query_row("SELECT priority FROM tasks WHERE id=?1", params![id], |r| r.get::<_, String>(0)).unwrap();
+            assert_eq!(stored(&a.id), "urgent");
+            assert_eq!(stored(&b.id), "normal");
+        });
+    }
 }

@@ -37,6 +37,10 @@ flowchart LR
     dep --> db
     dep -->|gh api graphql| gh["GitHub Deployments<br/>(Vercel, Render...)"]
     script["Deploy / build script"] -->|POST /api/projects/id/deployments<br/>or jefecito deploy mark| api
+    tauri --> scr["Screens<br/>src-tauri/src/screens.rs"]
+    api --> scr
+    scr --> db
+    scr --> att["attachments/&lt;ticket&gt;/*.png<br/>beside the DB"]
 
     classDef ours fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
     classDef input fill:#ede9fe,stroke:#7c3aed,color:#3b0764
@@ -44,20 +48,21 @@ flowchart LR
     classDef external fill:#f3f4f6,stroke:#6b7280,color:#374151
     classDef risk fill:#fee2e2,stroke:#dc2626,color:#7f1d1d
     class user,repo,manifest,repos,script input
-    class ui,cli,tauri,api,db,ws,dep ours
-    class sqlite output
+    class ui,cli,tauri,api,db,ws,dep,scr ours
+    class sqlite,att output
     class git,gh external
     class apij risk
 ```
 
 | Part | Folder | What it does | Talks to |
 | :--- | :--- | :--- | :--- |
-| Desktop UI | `src/` | Command board, project workflow config, tabbed task detail (`Details`, `Latest Updates`, `Git & Log`), continuation/handoff prompt builder (`src/ticketUpdates.ts`) | Tauri commands |
+| Desktop UI | `src/` | Command board, project workflow config, tabbed task detail (`Details`, `Plan`, `Latest Updates`, `Git & Log`, `Screens`), continuation/handoff prompt builder (`src/ticketUpdates.ts`) | Tauri commands |
 | Tauri backend | `src-tauri/src/main.rs` | Native app, commands, menu, API startup | DB layer, API |
 | HTTP API | `src-tauri/src/api.rs` | Local token-protected API for CLI/agents | DB layer, `api.json` |
 | DB layer | `src-tauri/src/db.rs` | Schema/migrations, projects/status workflows, tasks/events, git history | SQLite, local git |
 | CLI | `cli/` | Harness-agnostic task operations | HTTP API or SQLite |
 | Workspace layer | `src-tauri/src/workspace.rs` | Finds a project's repos (from a `*.repos` manifest in a project path or its parent, else git project paths; worktrees grouped by git common dir) and traces a ticket ID across them: branches, commits, and which promotion stages (`dev`, `master`, ...) contain it. Also builds the project's promotion matrix (every ticket × stage) with one `git log` per stage per repo | Local git, manifest file |
+| Screens | `src-tauri/src/screens.rs`, `src/ScreensPanel.tsx` | Before/after screenshots per ticket. Rows in `task_screens`; image files in `attachments/<ticket>/` beside the DB, deleted with their row or ticket. Added from the window (paste, drop, file picker), `POST /api/tasks/<id>/screens` (local `path` or base64 `data`) or `jefecito shot add` | DB layer, local files |
 | Deployments | `src-tauri/src/deploy.rs` | Fills the `deployments` table (what commit is live per repo and environment) from GitHub Deployments via the `gh` CLI, from scripts via the API, or by hand; the promotion matrix turns them into 🚀 environment columns | `gh` CLI, DB layer, local git |
 
 ## Where to change what
@@ -75,3 +80,4 @@ flowchart LR
 | Commit graph (Graph view) | `src-tauri/src/workspace.rs` (`project_graph`), `src/graphLayout.ts`, `src/CommitGraph.tsx`, `src/GraphView.tsx` | Backend returns commits in `--topo-order` with parents, refs and ticket IDs (subject, branch names, `Ref:` trailers), capped by `limit`. Lane layout is a pure function in `graphLayout.ts` (tested); keep rendering out of it. |
 | In flight (Graph view, default tab) | `src/matrixState.ts` (`buildInFlight`, `ticketParts`), `src/InFlightView.tsx`, `src/GraphView.tsx` | Built on the promotion matrix, no new backend call. One row per ticket; each repo part sits at the furthest stage that has it (else Working/Review by status), and parts at the same station share one copy of the ticket. Shipped (`fullyPromoted`), cancelled and not-started tickets are hidden. Rescans every 30 s; boxes slide when `flightSignature` changes. Review/not-started detection matches status keys by name. |
 | Deployments / prod column | `src-tauri/src/deploy.rs`, `db.rs` (`record_deployment`, `latest_deployments`), `workspace.rs` (env columns), `src/deployState.ts` | GitHub env names map via the manifest's `workspace.repos.<repo>.deployEnvironments` (glob patterns), else `*production*` → prod; previews ignored. Synced rows dedupe on (source, externalId); manual ones never do. SHAs must be resolved before `record_deployment`. `gh` uses the user's own login; never store tokens. |
+| Ticket screenshots | `src-tauri/src/screens.rs`, `cli/jefecito.py` (`cmd_shot`), `src/ScreensPanel.tsx`, `src/screensState.ts`, `.agents/skills/ux-screenshots/` | Only PNG/JPEG/GIF/WebP, recognised by their first bytes, up to 20 MB: a `path` sent to the API cannot be used to read other files. Ticket ids are filtered to safe characters before they become folder names. The window loads each image as a `data:` URL on demand. The CLI mirrors the schema and storage for its direct-DB fallback; keep both in step. |

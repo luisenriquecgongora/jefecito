@@ -55,6 +55,25 @@ test("code fences keep content verbatim and escaped", () => {
   assert.equal(html, "<pre><code>const a = &#39;&lt;b&gt;**x**&lt;/b&gt;&#39;;</code></pre>");
 });
 
+test("non-mermaid language fences still render plain code blocks", () => {
+  const html = renderMarkdown("```ts\nconst x: number = 1;\n```");
+  assert.equal(html, "<pre><code>const x: number = 1;</code></pre>");
+});
+
+test("mermaid code fences emit escaped placeholder with code fallback", () => {
+  const html = renderMarkdown('```mermaid\nflowchart LR\n  A["User"] --> B["<script>x</script>"]\n```');
+  assert.ok(html.startsWith('<div class="md-mermaid" data-mermaid="'));
+  assert.ok(html.includes("<pre><code>flowchart LR"));
+  assert.ok(!html.includes("<script>"));
+  assert.ok(html.includes("&lt;script&gt;x&lt;/script&gt;"));
+  assert.ok(html.includes("&quot;User&quot;"));
+});
+
+test("mermaid fence matching is case-insensitive", () => {
+  const html = renderMarkdown("```MERMAID\ngraph TD\n  A --> B\n```");
+  assert.ok(html.includes('class="md-mermaid"'));
+});
+
 test("paragraph lines join and stop at the next block", () => {
   const html = renderMarkdown("line one\nline two\n# Next");
   assert.equal(html, "<p>line one line two</p>\n<h1>Next</h1>");

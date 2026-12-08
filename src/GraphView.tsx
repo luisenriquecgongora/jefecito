@@ -1,20 +1,25 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { Task } from "./types";
 import { PromotionMatrix } from "./PromotionMatrix";
 import { CommitGraph } from "./CommitGraph";
 import { InFlightView } from "./InFlightView";
 
-type Mode = "flight" | "matrix" | "commits";
+export type GraphMode = "flight" | "matrix" | "commits";
 
-/** Graph button: what is in flight, "what is where" (promotion matrix) or the commit graph of one repo. */
-export function GraphView({ projectId, tasks, query, statusMeta, onOpen }: {
+/** Delivery / Graph view: what is in flight, "what is where" (promotion matrix) or the commit graph of one repo. */
+export function GraphView({ projectId, tasks, query, statusMeta, onOpen, initialMode, modeVersion }: {
   projectId: string;
   tasks: Task[];
   query: string;
   statusMeta: Record<string, { label: string; color: string; isDone?: boolean; isCancelled?: boolean } | undefined>;
   onOpen: (taskId: string) => void;
+  initialMode?: GraphMode;
+  modeVersion?: number;
 }) {
-  const [mode, setMode] = useState<Mode>("flight");
+  const [mode, setMode] = useState<GraphMode>(initialMode || "flight");
+  useEffect(() => {
+    if (initialMode) setMode(initialMode);
+  }, [initialMode, modeVersion]);
   return (
     <div>
       <div style={{ display: "flex", gap: 4, marginBottom: 8 }} role="tablist" aria-label="Graph mode">

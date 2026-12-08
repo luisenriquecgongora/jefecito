@@ -3,6 +3,8 @@ import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
 import { BoardStats, CopyMode, DetailTab, GitCommit, PRIORITIES, Priority, Project, ProjectStatus, Task, TaskApproval, TaskEvent, TaskPlan } from "./types";
 import { TicketTracePanel } from "./TicketTracePanel";
+import { TabStrip } from "./TabStrip";
+import { escLeavesFullView } from "./tabStripState";
 import { PriorityBadge } from "./PriorityBadge";
 import { PRIORITY_LABELS } from "./priority";
 import { TerminalPanel } from "./TerminalPanel";
@@ -144,12 +146,29 @@ export default function App() {
   const [gitHistory, setGitHistory] = useState<GitCommit[]>([]);
   const [showHistoryDetail, setShowHistoryDetail] = useState(false);
   const [detailTab, setDetailTab] = useState<DetailTab>("details");
+  const [detailFull, setDetailFull] = useState(false); // ticket panel fills the window
   const [runningTerminals, setRunningTerminals] = useState<string[]>([]);
   const [screenCount, setScreenCount] = useState(0);
   const [plan, setPlan] = useState<TaskPlan | null>(null);
   const [planDraft, setPlanDraft] = useState<string | null>(null); // null = viewing, string = editing
   const [planSaving, setPlanSaving] = useState(false);
   const [planFull, setPlanFull] = useState(false); // full-window reading view of the plan
+  useEffect(() => { if (!selectedId) setDetailFull(false); }, [selectedId]);
+  useEffect(() => {
+    if (!detailFull) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.shiftKey) return;
+      const t = e.target as HTMLElement | null;
+      const ok = escLeavesFullView({
+        inTerminal: !!t?.closest?.(".terminal-host"),
+        inEditable: !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable),
+        overlayOpen: planFull || !!document.querySelector(".screens-viewer, .terminal-panel.expanded"),
+      });
+      if (ok) setDetailFull(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [detailFull, planFull]);
   const selectedIdRef = useRef<string | null>(null); // drops plan responses for a ticket no longer selected
   const planHtml = useMemo(() => (plan?.content.trim() ? renderMarkdown(plan.content) : ""), [plan]);
   const [updatesFilter, setUpdatesFilter] = useState<"all"|"note"|"status"|"commit"|"gate">("all");
@@ -1359,13 +1378,22 @@ export default function App() {
         </main>
 
         {selected && (
-          <aside className="detail">
+          <aside className={`detail ${detailFull ? "detail-full" : ""}`}>
             <div className="detail-head" style={{alignItems:"flex-start"}}>
               <div style={{minWidth:0, flex:1}}>
                 <div className="mono muted" style={{fontSize:11, marginBottom:4}}>{selected.id}</div>
                 <h2 style={{margin:0, fontSize:16, lineHeight:1.3, wordBreak:"break-word"}}>{selected.title}</h2>
               </div>
-              <button className="ghost" title="Close" onClick={() => { setSelectedId(null); setEvents([]); }} style={{padding:"2px 8px", fontSize:18, lineHeight:1}}>×</button>
+              <div style={{display:"flex", gap:4, flexShrink:0}}>
+                <button
+                  className="ghost"
+                  title={detailFull ? "Back to the side panel (Esc)" : "Full view: show this ticket across the whole window"}
+                  aria-pressed={detailFull}
+                  onClick={() => setDetailFull(v => !v)}
+                  style={{padding:"2px 8px", fontSize:15, lineHeight:1}}
+                >{detailFull ? "⤡" : "⤢"}</button>
+                <button className="ghost" title="Close" onClick={() => { setSelectedId(null); setEvents([]); }} style={{padding:"2px 8px", fontSize:18, lineHeight:1}}>×</button>
+              </div>
             </div>
             {(() => {
               const taskApprovals = approvals.filter(a => a.taskId === selected.id);
@@ -1463,7 +1491,7 @@ export default function App() {
                 </>
               );
             })()}
-            <div className="detail-tabs" role="tablist" aria-label="Ticket detail sections">
+            <TabStrip activeKey={`${selected.id}:${detailTab}`} label="Ticket detail sections">
               <button
                 type="button"
                 role="tab"
@@ -1491,7 +1519,7 @@ export default function App() {
                 className={`detail-tab ${detailTab === "updates" ? "active" : ""}`}
                 onClick={() => setDetailTab("updates")}
               >
-                <span>Latest Updates</span>
+                <span title="Latest Updates">Updates</span>
                 <span className="detail-tab-badge">{latestUpdates.length}</span>
               </button>
               <button
@@ -1501,7 +1529,7 @@ export default function App() {
                 className={`detail-tab ${detailTab === "git" ? "active" : ""}`}
                 onClick={() => setDetailTab("git")}
               >
-                <span>Git &amp; Log</span>
+                <span title="Git &amp; Log">Git</span>
                 <span className="detail-tab-badge">{linkedCommitCount || gitHistory.length}</span>
               </button>
               <button
@@ -1526,7 +1554,7 @@ export default function App() {
                 <span>Screens</span>
                 {screenCount > 0 ? <span className="detail-tab-badge">{screenCount}</span> : null}
               </button>
-            </div>
+            </TabStrip>
 
             {detailTab === "details" && (
               <>

@@ -4,6 +4,7 @@ mod api;
 mod db;
 mod logger;
 mod deploy;
+mod terminal;
 mod workspace;
 
 use db::{BoardStats, GateCheckResult, Project, ProjectInput, Task, TaskApproval, TaskEvent, TaskInput, TaskPatch, TaskPlan};
@@ -317,6 +318,41 @@ fn open_logs_folder() -> Result<(), ApiError> {
     Ok(())
 }
 
+#[tauri::command]
+async fn terminal_open(app: tauri::AppHandle, task_id: String, cols: u16, rows: u16) -> Result<terminal::Snapshot, ApiError> {
+    run_blocking(move || {
+        let task = db::get_task(&task_id)?.ok_or_else(|| ApiError { message: format!("task {task_id} not found") })?;
+        let project_paths = db::list_projects()?
+            .into_iter()
+            .find(|p| p.id == task.project_id)
+            .map(|p| std::iter::once(p.primary_path).chain(p.paths).collect::<Vec<_>>())
+            .unwrap_or_default();
+        let cwd = terminal::resolve_cwd(&task.repo_path, &project_paths, dirs::home_dir());
+        let env = terminal::ticket_env(&task.id, &task.project_id, &task.branch, &cwd.to_string_lossy());
+        terminal::open(app, &task.id, cwd, env, cols, rows).map_err(Into::into)
+    }).await
+}
+
+#[tauri::command]
+fn terminal_write(task_id: String, data: String) -> Result<(), ApiError> {
+    terminal::write(&task_id, &data).map_err(Into::into)
+}
+
+#[tauri::command]
+fn terminal_resize(task_id: String, cols: u16, rows: u16) -> Result<(), ApiError> {
+    terminal::resize(&task_id, cols, rows).map_err(Into::into)
+}
+
+#[tauri::command]
+fn terminal_close(task_id: String) -> Result<bool, ApiError> {
+    terminal::close(&task_id).map_err(Into::into)
+}
+
+#[tauri::command]
+fn terminal_list() -> Vec<String> {
+    terminal::running()
+}
+
 fn main() {
     logger::init();
     logger::info("lifecycle", "Initializing Tauri application...");
@@ -423,7 +459,12 @@ fn main() {
             set_active_project,
             reorder_projects,
             log_from_ui,
-            open_logs_folder
+            open_logs_folder,
+            terminal_open,
+            terminal_write,
+            terminal_resize,
+            terminal_close,
+            terminal_list
         ])
         .build(tauri::generate_context!())
         .expect("error while building Jefecito app")
@@ -434,6 +475,7 @@ fn main() {
                 }
                 tauri::RunEvent::Exit => {
                     logger::info("lifecycle", "RunEvent::Exit - application shutting down");
+                    terminal::close_all();
                 }
                 tauri::RunEvent::Ready => {
                     logger::info("lifecycle", "RunEvent::Ready - main event loop running");

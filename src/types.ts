@@ -221,7 +221,17 @@ export interface RepoGraph {
 
 export type CopyMode = "ref" | "prompt" | "continuation" | "handoff" | "coordinator";
 
-export type DetailTab = "details" | "plan" | "updates" | "git";
+export type DetailTab = "details" | "plan" | "updates" | "git" | "terminal";
+
+/** What the backend returns when the Terminal tab attaches to (or starts) a ticket's shell. */
+export interface TerminalSnapshot {
+  taskId: string;
+  cwd: string;
+  shell: string;
+  data: string;
+  end: number;
+  started: boolean;
+}
 
 /** A ticket's plan or proposal: one Markdown document, shown in the Plan tab. */
 export interface TaskPlan {

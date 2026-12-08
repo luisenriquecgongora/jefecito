@@ -5,6 +5,8 @@ import { BoardStats, CopyMode, DetailTab, GitCommit, PRIORITIES, Priority, Proje
 import { TicketTracePanel } from "./TicketTracePanel";
 import { PriorityBadge } from "./PriorityBadge";
 import { PRIORITY_LABELS } from "./priority";
+import { TerminalPanel } from "./TerminalPanel";
+import { withRunning } from "./terminalState";
 import { GraphMode, GraphView } from "./GraphView";
 import { EpicPanel } from "./EpicPanel";
 import { InboxView } from "./InboxView";
@@ -141,6 +143,7 @@ export default function App() {
   const [gitHistory, setGitHistory] = useState<GitCommit[]>([]);
   const [showHistoryDetail, setShowHistoryDetail] = useState(false);
   const [detailTab, setDetailTab] = useState<DetailTab>("details");
+  const [runningTerminals, setRunningTerminals] = useState<string[]>([]);
   const [plan, setPlan] = useState<TaskPlan | null>(null);
   const [planDraft, setPlanDraft] = useState<string | null>(null); // null = viewing, string = editing
   const [planSaving, setPlanSaving] = useState(false);
@@ -410,6 +413,7 @@ export default function App() {
   }
 
   useEffect(() => { refresh(); }, []); // eslint-disable-line
+  useEffect(() => { api.terminalList().then(setRunningTerminals).catch(() => {}); }, [selectedId]);
   useEffect(() => { const t = setTimeout(() => refresh(), 150); return () => clearTimeout(t); }, [q, repoFilter, activeProjectId]); // eslint-disable-line
 
   useEffect(() => {
@@ -1497,6 +1501,17 @@ export default function App() {
                 <span>Git &amp; Log</span>
                 <span className="detail-tab-badge">{linkedCommitCount || gitHistory.length}</span>
               </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={detailTab === "terminal"}
+                className={`detail-tab ${detailTab === "terminal" ? "active" : ""}`}
+                onClick={() => setDetailTab("terminal")}
+                title="A shell in this ticket's repo, for running claude, agy or any harness"
+              >
+                <span>Terminal</span>
+                {runningTerminals.includes(selected.id) ? <span className="detail-tab-badge" title="Shell running">●</span> : null}
+              </button>
             </div>
 
             {detailTab === "details" && (
@@ -1757,6 +1772,10 @@ export default function App() {
                   </div>
                 )}
               </div>
+            )}
+
+            {detailTab === "terminal" && (
+              <TerminalPanel task={selected} onRunningChange={(id, alive) => setRunningTerminals(r => withRunning(r, id, alive))} />
             )}
 
             {detailTab === "git" && (

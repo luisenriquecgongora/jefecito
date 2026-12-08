@@ -65,6 +65,7 @@ flowchart LR
 | To change... | Look in | Notes |
 | :--- | :--- | :--- |
 | Board/detail UX, continuation prompts, bulk import & column migration | `src/App.tsx`, `src/ticketUpdates.ts`, `src/bulkImport.ts`, `src/workflowMigration.ts`, `src/styles.css` | Keep status rendering dynamic per project; keep Latest Updates & continuation prompt unified; support multi-format bulk import with staging preview & dedup; migrate affected tickets before removing/re-keying columns. |
+| Left-rail scopes, Inbox triage, Epics view & swimlanes | `src/viewState.ts`, `src/InboxView.tsx`, `src/EpicsView.tsx`, `src/App.tsx` | Left rail separates **scopes** (`Inbox`, `Now`, `Epics`, `Tasks`, `Delivery`, `Archive`) from the header **layout** toggle (`Board \| List`) and **Epic swimlanes**. Status classification (`isTriageStatus`, `isNotStartedStatus`, `isBlockedStatus`, `isTerminalStatus`) is dynamic per project workflow. `Inbox` surfaces pending confirmation gates, blocked tickets, and untriaged items; `Now` shows strictly in-motion, claimed, or gated work. |
 | Task/project workflow behavior | `src-tauri/src/db.rs`, `src-tauri/src/main.rs` | Update migrations/defaults carefully; DB is user-local. |
 | Local API contract | `src-tauri/src/api.rs`, `cli/jefecito.py`, `src/api.ts` | Keep Tauri/API/CLI behavior aligned. |
 | Git/branch history | `src-tauri/src/db.rs`, `src/App.tsx` | Degrade gracefully when repoPath is missing/invalid. |

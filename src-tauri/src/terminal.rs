@@ -304,3 +304,108 @@ pub fn close_all() {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scrollback_counts_every_byte_and_keeps_the_tail() {
+        let mut sb = Scrollback::default();
+        assert_eq!(sb.push("hello", 8), 0);
+        assert_eq!(sb.push(" world", 8), 5);
+        assert_eq!(sb.total, 11);
+        assert_eq!(sb.data, "lo world");
+    }
+
+    #[test]
+    fn scrollback_trims_on_a_char_boundary() {
+        let mut sb = Scrollback::default();
+        sb.push("aé", 2); // 'é' is two bytes: cutting one byte would split it
+        assert_eq!(sb.data, "é");
+    }
+
+    #[test]
+    fn utf8_carry_joins_a_character_split_across_reads() {
+        let mut c = Utf8Carry::default();
+        let bytes = "ñ!".as_bytes();
+        assert_eq!(c.push(&bytes[..1]), "");
+        assert_eq!(c.push(&bytes[1..]), "ñ!");
+        assert_eq!(c.push(&[0xFF, b'a']), "\u{FFFD}a");
+    }
+
+    #[test]
+    fn cwd_prefers_repo_then_project_then_home() {
+        let dir = std::env::temp_dir();
+        let d = dir.to_string_lossy().to_string();
+        let home = Some(PathBuf::from("HOME"));
+        assert_eq!(resolve_cwd(&d, &[], home.clone()), dir);
+        assert_eq!(resolve_cwd("/no/such/dir", &["".into(), d.clone()], home.clone()), dir);
+        assert_eq!(resolve_cwd("", &["/no/such/dir".into()], home), PathBuf::from("HOME"));
+    }
+
+    #[test]
+    fn shell_choice() {
+        assert_eq!(pick_shell(Some("nu".into()), true, true, None), vec!["nu"]);
+        assert_eq!(pick_shell(None, true, true, None)[0], "pwsh.exe");
+        assert_eq!(pick_shell(None, true, false, None)[0], "powershell.exe");
+        assert_eq!(pick_shell(Some(" ".into()), false, false, Some("/bin/zsh".into())), vec!["/bin/zsh"]);
+        assert_eq!(pick_shell(None, false, false, None), vec!["/bin/bash"]);
+    }
+
+    #[test]
+    fn env_names_the_ticket() {
+        let env = ticket_env("JEF-1", "P", "feat/x", "/repo");
+        assert!(env.contains(&("JEFECITO_TASK_ID".into(), "JEF-1".into())));
+        assert!(env.contains(&("JEFECITO_BRANCH".into(), "feat/x".into())));
+    }
+    #[test]
+    fn a_real_shell_sees_the_ticket_env_and_cwd() {
+        let dir = std::env::temp_dir();
+        let pair = native_pty_system().openpty(size(120, 30)).unwrap();
+        let argv = default_shell();
+        let mut cmd = CommandBuilder::new(&argv[0]);
+        cmd.args(&argv[1..]);
+        cmd.cwd(&dir);
+        for (k, v) in ticket_env("JEF-PTY", "P", "b", "r") {
+            cmd.env(k, v);
+        }
+        let mut child = pair.slave.spawn_command(cmd).unwrap();
+        drop(pair.slave);
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        let mut writer = pair.master.take_writer().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            let mut utf8 = Utf8Carry::default();
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 || tx.send(utf8.push(&buf[..n])).is_err() { break; }
+            }
+        });
+        let line = if cfg!(windows) { "echo \"id=$env:JEFECITO_TASK_ID\"" } else { "echo \"id=$JEFECITO_TASK_ID\"" };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let mut seen = String::new();
+        let send_at = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut sent = false;
+        while std::time::Instant::now() < deadline && !seen.contains("id=JEF-PTY") {
+            if !sent && std::time::Instant::now() >= send_at {
+                writer.write_all(line.as_bytes()).unwrap();
+                writer.write_all(&[13u8]).unwrap(); // Enter
+                writer.flush().unwrap();
+                sent = true;
+            }
+            if let Ok(chunk) = rx.recv_timeout(std::time::Duration::from_millis(200)) {
+                // ConPTY asks for the cursor position and waits; xterm.js answers it in the app.
+                if chunk.contains("[6n") {
+                    let mut reply = vec![27u8]; // ESC, sent in one write with the rest
+                    reply.extend_from_slice(b"[1;1R");
+                    writer.write_all(&reply).unwrap();
+                    writer.flush().unwrap();
+                }
+                seen.push_str(&chunk);
+            }
+        }
+        let _ = child.kill();
+        assert!(seen.contains("id=JEF-PTY"), "shell output was: {seen:?}");
+    }
+}
+

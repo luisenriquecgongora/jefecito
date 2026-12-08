@@ -220,7 +220,22 @@ export interface RepoGraph {
 
 export type CopyMode = "ref" | "prompt" | "continuation" | "handoff" | "coordinator";
 
-export type DetailTab = "details" | "plan" | "updates" | "git";
+export type DetailTab = "details" | "plan" | "updates" | "git" | "screens";
+
+/** A screenshot attached to a ticket (Screens tab). */
+export interface TaskScreen {
+  id: string;
+  taskId: string;
+  /** "before", "after" or "other". */
+  kind: string;
+  caption: string;
+  fileName: string;
+  mime: string;
+  bytes: number;
+  createdBy: string;
+  harness: string;
+  createdAt: string;
+}
 
 /** A ticket's plan or proposal: one Markdown document, shown in the Plan tab. */
 export interface TaskPlan {

@@ -762,12 +762,12 @@ fn row_to_event(row: &Row<'_>) -> SqlResult<TaskEvent> {
     })
 }
 
-fn now() -> String {
+pub(crate) fn now() -> String {
     Utc::now().to_rfc3339()
 }
 
 
-fn log_event(conn: &Connection, task_id: &str, event_type: &str, from: Option<&str>, to: Option<&str>, actor: &str, harness: &str, note: &str) -> SqlResult<()> {
+pub(crate) fn log_event(conn: &Connection, task_id: &str, event_type: &str, from: Option<&str>, to: Option<&str>, actor: &str, harness: &str, note: &str) -> SqlResult<()> {
     conn.execute(
         "INSERT INTO task_events (task_id, event_type, from_status, to_status, actor, harness, note, created_at)
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",

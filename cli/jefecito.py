@@ -78,7 +78,7 @@ def init(conn):
     CREATE TABLE IF NOT EXISTS app_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS tasks (
         id TEXT PRIMARY KEY, project_id TEXT NOT NULL DEFAULT '', title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
-        status TEXT NOT NULL DEFAULT 'backlog', priority TEXT NOT NULL DEFAULT 'P2',
+        status TEXT NOT NULL DEFAULT 'backlog', priority TEXT NOT NULL DEFAULT 'normal',
         kind TEXT NOT NULL DEFAULT 'task', repo_path TEXT NOT NULL DEFAULT '',
         branch TEXT NOT NULL DEFAULT '', owner TEXT NOT NULL DEFAULT '',
         source_harness TEXT NOT NULL DEFAULT 'cli', session_id TEXT NOT NULL DEFAULT '',
@@ -276,6 +276,27 @@ def project_prefix(conn, pid):
     r = conn.execute("SELECT ticket_prefix FROM projects WHERE id=?", (pid,)).fetchone()
     return normalize_prefix(r["ticket_prefix"] if r else "JEF")
 
+PRIORITIES = ("urgent", "high", "normal", "low")
+_PRIORITY_ALIASES = {
+    "urgent": ("urgent", "p0", "0", "critical", "blocker", "sev0", "sev1", "highest"),
+    "high": ("high", "p1", "1", "important", "major"),
+    "normal": ("normal", "p2", "2", "medium", "med", "default", "moderate", ""),
+    "low": ("low", "p3", "3", "minor", "trivial", "lowest"),
+}
+# Sorts most urgent first; also ranks P0-P3 for a database the app has not migrated yet.
+PRIORITY_ORDER_SQL = ("CASE WHEN priority IN ('urgent','P0') THEN 0 WHEN priority IN ('high','P1') THEN 1 "
+                      "WHEN priority IN ('normal','P2') THEN 2 ELSE 3 END")
+
+
+def normalize_priority(raw):
+    """Stored priority key for raw input (P0-P3 and synonyms accepted), or None if unknown."""
+    s = (raw or "").strip().lower()
+    for key, names in _PRIORITY_ALIASES.items():
+        if s in names:
+            return key
+    return None
+
+
 def cmd_add(args):
     conn = connect()
     ts = now()
@@ -290,12 +311,15 @@ def cmd_add(args):
     prefix = project_prefix(conn, pid)
     tid = f"{prefix}-" + uuid.uuid4().hex[:8].upper()
     status = norm_status(conn,pid,args.status)
+    priority = normalize_priority(args.priority)
+    if not priority:
+        print(json.dumps({"error": f"unknown priority {args.priority!r}: use urgent, high, normal or low (P0-P3 also work)"}), file=sys.stderr); sys.exit(2)
     repo = args.repo or ""
     if repo:
         conn.execute("INSERT OR IGNORE INTO project_paths(project_id,path,created_at) VALUES(?,?,?)", (pid, repo, ts))
     conn.execute("""INSERT INTO tasks(id,project_id,title,description,status,priority,kind,repo_path,branch,owner,source_harness,session_id,acceptance,notes,claimed_by,lease_expires_at,created_at,updated_at,started_at,completed_at)
                  VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'',NULL,?,?,?,?)""",
-                 (tid,pid,args.title,args.description or "",status,args.priority,args.kind,repo,args.branch or "",args.owner or "",args.harness,args.session or "",args.acceptance or "",args.notes or "",ts,ts, ts if status=="in_progress" else None, ts if any(x["key"]==status and x["is_done"] for x in project_statuses(conn,pid)) else None))
+                 (tid,pid,args.title,args.description or "",status,priority,args.kind,repo,args.branch or "",args.owner or "",args.harness,args.session or "",args.acceptance or "",args.notes or "",ts,ts, ts if status=="in_progress" else None, ts if any(x["key"]==status and x["is_done"] for x in project_statuses(conn,pid)) else None))
     if parent:
         conn.execute("UPDATE tasks SET parent_id=?, position=? WHERE id=?", (parent, next_child_position(conn, parent), tid))
     log_event(conn, tid, "created", None, status, args.actor, args.harness, f"parent: {parent}" if parent else "")
@@ -330,7 +354,7 @@ def cmd_list(args):
         pid=resolve_project(conn,getattr(args,"project",None)) or ensure_default_project(conn); sql += " AND status=?"; p.append(norm_status(conn,pid,args.status))
     if args.repo: sql += " AND repo_path=?"; p.append(args.repo)
     if args.q: sql += " AND (LOWER(title) LIKE ? OR LOWER(id) LIKE ? OR LOWER(repo_path) LIKE ?)"; like=f"%{args.q.lower()}%"; p += [like,like,like]
-    sql += " ORDER BY CASE status WHEN 'in_progress' THEN 0 WHEN 'ready' THEN 1 WHEN 'review' THEN 2 WHEN 'blocked' THEN 3 WHEN 'backlog' THEN 4 WHEN 'done' THEN 5 ELSE 6 END, CASE priority WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 WHEN 'P2' THEN 2 ELSE 3 END, updated_at DESC"
+    sql += " ORDER BY CASE status WHEN 'in_progress' THEN 0 WHEN 'ready' THEN 1 WHEN 'review' THEN 2 WHEN 'blocked' THEN 3 WHEN 'backlog' THEN 4 WHEN 'done' THEN 5 ELSE 6 END, " + PRIORITY_ORDER_SQL + ", updated_at DESC"
     rows = [row(r) for r in conn.execute(sql,p).fetchall()]
     if args.format == "json": print(json.dumps(rows, ensure_ascii=False))
     else:
@@ -351,7 +375,7 @@ def cmd_next(args):
             pid = resolve_project(conn, proj)
             if pid: sql += " AND project_id=?"; p.append(pid)
         if args.repo: sql += " AND repo_path=?"; p.append(args.repo)
-        sql += " ORDER BY CASE priority WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 WHEN 'P2' THEN 2 ELSE 3 END, updated_at ASC"
+        sql += " ORDER BY " + PRIORITY_ORDER_SQL + ", updated_at ASC"
         r = next((x for x in conn.execute(sql,p).fetchall() if not epic or epic in ancestors(conn, x["id"])), None)
         if r:
             if args.format == "json": print(json.dumps(row(r), ensure_ascii=False))
@@ -743,7 +767,7 @@ def main():
         sp.add_argument("--actor", default=os.environ.get("JEFECITO_ACTOR","agent"))
         sp.add_argument("--harness", default=os.environ.get("JEFECITO_HARNESS","cli"))
         sp.add_argument("--session", default=os.environ.get("JEFECITO_SESSION",""))
-    a=sub.add_parser("add"); a.add_argument("title"); a.add_argument("--description"); a.add_argument("--status", default="backlog"); a.add_argument("--priority", default="P2"); a.add_argument("--kind", default="task"); a.add_argument("--project"); a.add_argument("--repo"); a.add_argument("--branch"); a.add_argument("--owner"); a.add_argument("--acceptance"); a.add_argument("--notes"); a.add_argument("--parent", help="create as a child of this ticket (epic)"); common(a); a.set_defaults(fn=cmd_add)
+    a=sub.add_parser("add"); a.add_argument("title"); a.add_argument("--description"); a.add_argument("--status", default="backlog"); a.add_argument("--priority", default="normal", help="urgent, high, normal or low (P0-P3 also work)"); a.add_argument("--kind", default="task"); a.add_argument("--project"); a.add_argument("--repo"); a.add_argument("--branch"); a.add_argument("--owner"); a.add_argument("--acceptance"); a.add_argument("--notes"); a.add_argument("--parent", help="create as a child of this ticket (epic)"); common(a); a.set_defaults(fn=cmd_add)
     l=sub.add_parser("list"); l.add_argument("--status"); l.add_argument("--project"); l.add_argument("--repo"); l.add_argument("-q"); l.add_argument("--parent", help="only direct children of this ticket"); l.add_argument("--format", choices=["json","text"], default="text"); l.set_defaults(fn=cmd_list)
     n=sub.add_parser("next"); n.add_argument("--project"); n.add_argument("--repo"); n.add_argument("--epic", help="only tickets under this epic"); n.add_argument("--format", choices=["json","text"], default="text"); n.set_defaults(fn=cmd_next)
     mv=sub.add_parser("move", help="set or clear a ticket's parent epic"); mv.add_argument("id"); mv.add_argument("--parent", required=True, help="parent ticket ID, or 'none' to clear"); mv.add_argument("--direct-db", action="store_true"); common(mv); mv.set_defaults(fn=cmd_move)

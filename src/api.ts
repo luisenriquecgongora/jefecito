@@ -56,6 +56,11 @@ export const api = {
   ticketTrace: (taskId: string) => invoke<import("./types").TicketTrace>("ticket_trace", { taskId }),
   logFromUi: (level: string, message: string, context?: string) => invoke<void>("log_from_ui", { level, message, context }),
   openLogsFolder: () => invoke<void>("open_logs_folder"),
+  terminalOpen: (taskId: string, cols: number, rows: number) => invoke<import("./types").TerminalSnapshot>("terminal_open", { taskId, cols, rows }),
+  terminalWrite: (taskId: string, data: string) => invoke<void>("terminal_write", { taskId, data }),
+  terminalResize: (taskId: string, cols: number, rows: number) => invoke<void>("terminal_resize", { taskId, cols, rows }),
+  terminalClose: (taskId: string) => invoke<boolean>("terminal_close", { taskId }),
+  terminalList: () => invoke<string[]>("terminal_list"),
   listTaskScreens: (taskId: string) => invoke<import("./types").TaskScreen[]>("list_task_screens", { taskId }),
   addTaskScreenFile: (taskId: string, path: string, kind: string, caption = "") =>
     invoke<import("./types").TaskScreen | null>("add_task_screen_file", { taskId, path, kind, caption }),

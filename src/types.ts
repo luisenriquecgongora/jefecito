@@ -1,4 +1,5 @@
-export type Priority = "P0" | "P1" | "P2" | "P3";
+import type { Priority } from "./priority";
+export type { Priority };
 
 export interface ProjectStatus {
   key: string;
@@ -220,7 +221,17 @@ export interface RepoGraph {
 
 export type CopyMode = "ref" | "prompt" | "continuation" | "handoff" | "coordinator";
 
-export type DetailTab = "details" | "plan" | "updates" | "git" | "screens";
+export type DetailTab = "details" | "plan" | "updates" | "git" | "terminal" | "screens";
+
+/** What the backend returns when the Terminal tab attaches to (or starts) a ticket's shell. */
+export interface TerminalSnapshot {
+  taskId: string;
+  cwd: string;
+  shell: string;
+  data: string;
+  end: number;
+  started: boolean;
+}
 
 /** A screenshot attached to a ticket (Screens tab). */
 export interface TaskScreen {
@@ -266,4 +277,4 @@ export interface BoardStats {
   byStatus: Record<string, number>;
 }
 
-export const PRIORITIES: Priority[] = ["P0","P1","P2","P3"];
+export const PRIORITIES: Priority[] = ["urgent", "high", "normal", "low"];

@@ -3,6 +3,10 @@ import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
 import { BoardStats, CopyMode, DetailTab, GitCommit, PRIORITIES, Priority, Project, ProjectStatus, Task, TaskApproval, TaskEvent, TaskPlan } from "./types";
 import { TicketTracePanel } from "./TicketTracePanel";
+import { PriorityBadge } from "./PriorityBadge";
+import { PRIORITY_LABELS } from "./priority";
+import { TerminalPanel } from "./TerminalPanel";
+import { withRunning } from "./terminalState";
 import { ScreensPanel } from "./ScreensPanel";
 import { GraphMode, GraphView } from "./GraphView";
 import { EpicPanel } from "./EpicPanel";
@@ -117,7 +121,7 @@ export default function App() {
   const [err, setErr] = useState("");
   const [storedDraft] = useState(() => parseStoredDraft(readLocal(NEW_TASK_DRAFT_KEY)));
   const [newTitle, setNewTitle] = useState(storedDraft.title);
-  const [newPriority, setNewPriority] = useState("P2");
+  const [newPriority, setNewPriority] = useState<Priority>("normal");
   const [newStatus, setNewStatus] = useState<string>("ready");
   const [newRepo, setNewRepo] = useState("");
   const [newDescription, setNewDescription] = useState(storedDraft.description);
@@ -140,6 +144,7 @@ export default function App() {
   const [gitHistory, setGitHistory] = useState<GitCommit[]>([]);
   const [showHistoryDetail, setShowHistoryDetail] = useState(false);
   const [detailTab, setDetailTab] = useState<DetailTab>("details");
+  const [runningTerminals, setRunningTerminals] = useState<string[]>([]);
   const [screenCount, setScreenCount] = useState(0);
   const [plan, setPlan] = useState<TaskPlan | null>(null);
   const [planDraft, setPlanDraft] = useState<string | null>(null); // null = viewing, string = editing
@@ -199,7 +204,7 @@ export default function App() {
   const [bulkDrafts, setBulkDrafts] = useState<BulkDraftTicket[]>([]);
   const [bulkExistingTasks, setBulkExistingTasks] = useState<Task[]>([]);
   const [bulkDefaultStatus, setBulkDefaultStatus] = useState("ready");
-  const [bulkDefaultPriority, setBulkDefaultPriority] = useState<Priority>("P2");
+  const [bulkDefaultPriority, setBulkDefaultPriority] = useState<Priority>("normal");
   const [bulkDefaultRepo, setBulkDefaultRepo] = useState("");
   const [bulkSkipDuplicates, setBulkSkipDuplicates] = useState(true);
   const [bulkExpandedRowId, setBulkExpandedRowId] = useState<string | null>(null);
@@ -311,7 +316,7 @@ export default function App() {
     setBulkParseError("");
     setBulkDrafts([]);
     setBulkDefaultStatus(defStatus);
-    setBulkDefaultPriority("P2");
+    setBulkDefaultPriority("normal");
     setBulkDefaultRepo(defRepo);
     setBulkSkipDuplicates(true);
     setBulkExpandedRowId(null);
@@ -410,6 +415,7 @@ export default function App() {
   }
 
   useEffect(() => { refresh(); }, []); // eslint-disable-line
+  useEffect(() => { api.terminalList().then(setRunningTerminals).catch(() => {}); }, [selectedId]);
   useEffect(() => { setScreenCount(0); if (selectedId) api.listTaskScreens(selectedId).then(s => setScreenCount(s.length)).catch(() => {}); }, [selectedId]);
   useEffect(() => { const t = setTimeout(() => refresh(), 150); return () => clearTimeout(t); }, [q, repoFilter, activeProjectId]); // eslint-disable-line
 
@@ -1001,7 +1007,7 @@ export default function App() {
                   })()}
                   <div className="card-meta">
                     {t.parentId && groupBy !== "epic" && <span className="mono" title={`Part of ${t.parentId}${projectTasks.find(x=>x.id===t.parentId)?.title ? ": " + projectTasks.find(x=>x.id===t.parentId)?.title : ""}`} style={{color:"#7c3aed"}}>↳ {t.parentId}</span>}
-                    <span className={`badge ${t.priority.toLowerCase()}`}>{t.priority}</span>
+                    <PriorityBadge priority={t.priority} quiet />
                     <span className="mono">{t.id}</span>
                     {t.repoPath && <span title={t.repoPath}>{relRepo(t.repoPath)}</span>}
                     {t.branch && <span className="mono" title={t.branch}>⎇ {t.branch}</span>}
@@ -1039,7 +1045,7 @@ export default function App() {
                             {t.claimedBy && <span className="badge" style={{marginLeft:6}}>claimed</span>}
                           </td>
                           <td><span className="status-dot" style={{background:smap[t.status]?.color||"#999"}} />{smap[t.status]?.label||t.status}</td>
-                          <td><span className={`badge ${t.priority.toLowerCase()}`}>{t.priority}</span></td>
+                          <td><PriorityBadge priority={t.priority} quiet /></td>
                           <td className="mono" title={t.repoPath}>{relRepo(t.repoPath)}</td>
                           <td className="mono">{t.sourceHarness || "-"}</td>
                           <td className="mono muted">{fmtDate(t.updatedAt)}</td>
@@ -1501,6 +1507,17 @@ export default function App() {
               <button
                 type="button"
                 role="tab"
+                aria-selected={detailTab === "terminal"}
+                className={`detail-tab ${detailTab === "terminal" ? "active" : ""}`}
+                onClick={() => setDetailTab("terminal")}
+                title="A shell in this ticket's repo, for running claude, agy or any harness"
+              >
+                <span>Terminal</span>
+                {runningTerminals.includes(selected.id) ? <span className="detail-tab-badge" title="Shell running">●</span> : null}
+              </button>
+              <button
+                type="button"
+                role="tab"
                 aria-selected={detailTab === "screens"}
                 className={`detail-tab ${detailTab === "screens" ? "active" : ""}`}
                 onClick={() => setDetailTab("screens")}
@@ -1552,7 +1569,7 @@ export default function App() {
                   </div>
                   <div className="field"><label>Priority</label>
                     <select value={selected.priority} onChange={e => patch(selected.id, { priority: e.target.value as any })}>
-                      {PRIORITIES.map(p => <option key={p} value={p}>{p}</option>)}
+                      {PRIORITIES.map(p => <option key={p} value={p}>{PRIORITY_LABELS[p]}</option>)}
                     </select>
                   </div>
                 </div>
@@ -1632,7 +1649,7 @@ export default function App() {
                       <div style={{display:"flex", alignItems:"center", gap:6, fontSize:12, fontWeight:600}}>
                         <span className="status-dot" style={{background: smap[selected.status]?.color || "#999", marginRight:0}} />
                         <span>{smap[selected.status]?.label || selected.status}</span>
-                        <span className={`badge ${selected.priority.toLowerCase()}`}>{selected.priority}</span>
+                        <PriorityBadge priority={selected.priority} />
                       </div>
                       <span className="mono muted" style={{fontSize:10}} title={selected.updatedAt}>
                         {lastRel ? `Updated ${lastRel}` : fmtDate(selected.updatedAt)}
@@ -1769,6 +1786,10 @@ export default function App() {
                   </div>
                 )}
               </div>
+            )}
+
+            {detailTab === "terminal" && (
+              <TerminalPanel task={selected} onRunningChange={(id, alive) => setRunningTerminals(r => withRunning(r, id, alive))} />
             )}
 
             {detailTab === "screens" && (
@@ -1922,7 +1943,7 @@ export default function App() {
                 </div>
               )}
               <div className="grid2">
-                <div className="field"><label>Priority</label><select value={newPriority} onChange={e=>setNewPriority(e.target.value)}>{PRIORITIES.map(p=><option key={p}>{p}</option>)}</select></div>
+                <div className="field"><label>Priority</label><select value={newPriority} onChange={e=>setNewPriority(e.target.value as Priority)}>{PRIORITIES.map(p=><option key={p} value={p}>{PRIORITY_LABELS[p]}</option>)}</select></div>
                 <div className="field"><label>Status</label><select value={effectiveNewStatus} onChange={e=>setNewStatus(e.target.value)}>{statuses.map(s=><option key={s.key} value={s.key}>{s.label}</option>)}</select></div>
               </div>
               <div className="field">
@@ -2974,7 +2995,7 @@ ${path}`)) return; await api.removeProjectPath(p.id,path); await refresh(); }}>R
                 <div className="field" style={{minWidth:90}}>
                   <label>Default Priority</label>
                   <select value={bulkDefaultPriority} onChange={e => setBulkDefaultPriority(e.target.value as Priority)} style={{fontSize:12, padding:"4px 7px"}}>
-                    {PRIORITIES.map(p => <option key={p} value={p}>{p}</option>)}
+                    {PRIORITIES.map(p => <option key={p} value={p}>{PRIORITY_LABELS[p]}</option>)}
                   </select>
                 </div>
                 <div className="field" style={{flex:1, minWidth:180}}>
@@ -3185,7 +3206,7 @@ ${path}`)) return; await api.removeProjectPath(p.id,path); await refresh(); }}>R
                                 style={{fontSize:11, padding:"4px 6px"}}
                                 onChange={e => setBulkDrafts(prev => prev.map(d => d.rowId === row.rowId ? { ...d, priority: e.target.value as Priority } : d))}
                               >
-                                {PRIORITIES.map(p => <option key={p} value={p}>{p}</option>)}
+                                {PRIORITIES.map(p => <option key={p} value={p}>{PRIORITY_LABELS[p]}</option>)}
                               </select>
                             </td>
                             <td>

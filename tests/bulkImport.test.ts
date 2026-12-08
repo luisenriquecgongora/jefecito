@@ -17,7 +17,7 @@ const STATUSES: ProjectStatus[] = [
 
 const OPTS = {
   defaultStatus: "ready",
-  defaultPriority: "P2" as const,
+  defaultPriority: "normal" as const,
   defaultRepoPath: "/repo/app",
   statuses: STATUSES,
 };
@@ -29,7 +29,7 @@ function makeExistingTask(id: string, title: string): Task {
     title,
     description: "",
     status: "ready",
-    priority: "P2",
+    priority: "normal",
     kind: "task",
     repoPath: "",
     branch: "",
@@ -61,13 +61,13 @@ test("parses Markdown checklist with inline priority, done status, and indented 
   assert.equal(res.drafts.length, 3);
 
   assert.equal(res.drafts[0].title, "Fix auth token refresh deadlock");
-  assert.equal(res.drafts[0].priority, "P0");
+  assert.equal(res.drafts[0].priority, "urgent");
   assert.equal(res.drafts[0].status, "ready");
   assert.match(res.drafts[0].description, /Inspect middleware retry loop/);
   assert.match(res.drafts[0].acceptance, /Zero deadlocks/);
 
   assert.equal(res.drafts[1].title, "Ship onboarding banner");
-  assert.equal(res.drafts[1].priority, "P3");
+  assert.equal(res.drafts[1].priority, "low");
   assert.equal(res.drafts[1].status, "done");
 
   assert.equal(res.drafts[2].title, "Add CSV importer");
@@ -87,12 +87,12 @@ test("auto-detects CSV with fuzzy header & enum mapping including quoted commas"
   assert.equal(res.drafts.length, 2);
 
   assert.equal(res.drafts[0].title, "Fix billing, retry logic");
-  assert.equal(res.drafts[0].priority, "P0");
+  assert.equal(res.drafts[0].priority, "urgent");
   assert.equal(res.drafts[0].status, "review");
   assert.equal(res.drafts[0].description, "Handles 429, 503 responses");
 
   assert.equal(res.drafts[1].title, "Refactor footer");
-  assert.equal(res.drafts[1].priority, "P3");
+  assert.equal(res.drafts[1].priority, "low");
   assert.equal(res.drafts[1].status, "done");
 });
 
@@ -107,10 +107,10 @@ test("parses JSON array or wrapped tasks object", () => {
   assert.equal(res.detectedFormat, "json");
   assert.equal(res.drafts.length, 2);
   assert.equal(res.drafts[0].title, "Build search index");
-  assert.equal(res.drafts[0].priority, "P1");
+  assert.equal(res.drafts[0].priority, "high");
   assert.equal(res.drafts[0].status, "in_progress");
   assert.equal(res.drafts[1].title, "Write smoke test");
-  assert.equal(res.drafts[1].priority, "P2");
+  assert.equal(res.drafts[1].priority, "normal");
 });
 
 test("evaluateBulkDrafts detects both existing project duplicates and intra-batch duplicates", () => {

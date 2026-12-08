@@ -1,4 +1,5 @@
 import type { ProjectStatus, Task, TaskApproval } from "./types";
+import { priorityRank } from "./priority.ts";
 
 function isEpicLikeTask(t: Pick<Task, "kind" | "childCount">): boolean {
   return t.kind === "epic" || (t.childCount || 0) > 0;
@@ -45,14 +46,8 @@ const NOT_STARTED_TOKENS = new Set([
   "open",
 ]);
 
-const PRIORITY_RANK: Record<string, number> = { P0: 0, P1: 1, P2: 2, P3: 3 };
-
 function normToken(raw?: string | null): string {
   return (raw || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
-}
-
-function priorityRank(p?: string): number {
-  return PRIORITY_RANK[p || "P2"] ?? 9;
 }
 
 export function isTerminalStatus(st?: StatusLike | null): boolean {

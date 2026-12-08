@@ -37,6 +37,9 @@ flowchart LR
     dep --> db
     dep -->|gh api graphql| gh["GitHub Deployments<br/>(Vercel, Render...)"]
     script["Deploy / build script"] -->|POST /api/projects/id/deployments<br/>or jefecito deploy mark| api
+    tauri --> term["Ticket terminals<br/>src-tauri/src/terminal.rs"]
+    term -->|PTY: ConPTY / Unix pty| shell["Shell in task repoPath<br/>claude, agy, codex..."]
+    term -->|terminal-output events| ui
 
     classDef ours fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
     classDef input fill:#ede9fe,stroke:#7c3aed,color:#3b0764
@@ -44,7 +47,8 @@ flowchart LR
     classDef external fill:#f3f4f6,stroke:#6b7280,color:#374151
     classDef risk fill:#fee2e2,stroke:#dc2626,color:#7f1d1d
     class user,repo,manifest,repos,script input
-    class ui,cli,tauri,api,db,ws,dep ours
+    class shell risk
+    class ui,cli,tauri,api,db,ws,dep,term ours
     class sqlite output
     class git,gh external
     class apij risk
@@ -52,12 +56,13 @@ flowchart LR
 
 | Part | Folder | What it does | Talks to |
 | :--- | :--- | :--- | :--- |
-| Desktop UI | `src/` | Command board, project workflow config, tabbed task detail (`Details`, `Latest Updates`, `Git & Log`), continuation/handoff prompt builder (`src/ticketUpdates.ts`) | Tauri commands |
+| Desktop UI | `src/` | Command board, project workflow config, tabbed task detail (`Details`, `Plan`, `Latest Updates`, `Git & Log`, `Terminal`), continuation/handoff prompt builder (`src/ticketUpdates.ts`) | Tauri commands |
 | Tauri backend | `src-tauri/src/main.rs` | Native app, commands, menu, API startup | DB layer, API |
 | HTTP API | `src-tauri/src/api.rs` | Local token-protected API for CLI/agents | DB layer, `api.json` |
 | DB layer | `src-tauri/src/db.rs` | Schema/migrations, projects/status workflows, tasks/events, git history | SQLite, local git |
 | CLI | `cli/` | Harness-agnostic task operations | HTTP API or SQLite |
 | Workspace layer | `src-tauri/src/workspace.rs` | Finds a project's repos (from a `*.repos` manifest in a project path or its parent, else git project paths; worktrees grouped by git common dir) and traces a ticket ID across them: branches, commits, and which promotion stages (`dev`, `master`, ...) contain it. Also builds the project's promotion matrix (every ticket × stage) with one `git log` per stage per repo | Local git, manifest file |
+| Ticket terminals | `src-tauri/src/terminal.rs`, `src/TerminalPanel.tsx` | One shell per ticket in a pseudo-terminal, started in the ticket's `repoPath` (else the first project folder that exists, else home) with `JEFECITO_TASK_ID`, `JEFECITO_PROJECT_ID`, `JEFECITO_BRANCH`, `JEFECITO_REPO` set, so a harness run there knows its ticket. Output streams as `terminal-output` events; the last 512 KB is kept so a reopened tab redraws. Shown in red in the diagram because it is a full shell with the user's rights: only the window can start one, never the HTTP API | OS pseudo-terminal, Tauri events |
 | Deployments | `src-tauri/src/deploy.rs` | Fills the `deployments` table (what commit is live per repo and environment) from GitHub Deployments via the `gh` CLI, from scripts via the API, or by hand; the promotion matrix turns them into 🚀 environment columns | `gh` CLI, DB layer, local git |
 
 ## Where to change what
@@ -75,3 +80,4 @@ flowchart LR
 | Commit graph (Graph view) | `src-tauri/src/workspace.rs` (`project_graph`), `src/graphLayout.ts`, `src/CommitGraph.tsx`, `src/GraphView.tsx` | Backend returns commits in `--topo-order` with parents, refs and ticket IDs (subject, branch names, `Ref:` trailers), capped by `limit`. Lane layout is a pure function in `graphLayout.ts` (tested); keep rendering out of it. |
 | In flight (Graph view, default tab) | `src/matrixState.ts` (`buildInFlight`, `ticketParts`), `src/InFlightView.tsx`, `src/GraphView.tsx` | Built on the promotion matrix, no new backend call. One row per ticket; each repo part sits at the furthest stage that has it (else Working/Review by status), and parts at the same station share one copy of the ticket. Shipped (`fullyPromoted`), cancelled and not-started tickets are hidden. Rescans every 30 s; boxes slide when `flightSignature` changes. Review/not-started detection matches status keys by name. |
 | Deployments / prod column | `src-tauri/src/deploy.rs`, `db.rs` (`record_deployment`, `latest_deployments`), `workspace.rs` (env columns), `src/deployState.ts` | GitHub env names map via the manifest's `workspace.repos.<repo>.deployEnvironments` (glob patterns), else `*production*` → prod; previews ignored. Synced rows dedupe on (source, externalId); manual ones never do. SHAs must be resolved before `record_deployment`. `gh` uses the user's own login; never store tokens. |
+| Ticket terminal | `src-tauri/src/terminal.rs`, `src/TerminalPanel.tsx`, `src/terminalState.ts` | Sessions are keyed by ticket id and survive tab switches; all are killed on app exit. Events carry a byte `offset` so output that races the snapshot is not drawn twice (`chunksAfterSnapshot`). Windows ConPTY asks for the cursor position (`ESC[6n`) and waits for the answer before the shell starts: xterm.js answers it, and anything else driving the PTY must send `ESC[1;1R` in a single write. `JEFECITO_SHELL` overrides the shell (default `pwsh`, else Windows PowerShell; `$SHELL` on Unix). Keep terminal commands off `api.rs`. |

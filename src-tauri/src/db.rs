@@ -83,6 +83,47 @@ pub struct GateCheckResult {
     pub approval_id: Option<String>,
 }
 
+/// Ticket priorities, most urgent first. Stored as these words; P0-P3 and common
+/// synonyms (critical, medium, minor...) are accepted as input and converted.
+pub const PRIORITIES: [&str; 4] = ["urgent", "high", "normal", "low"];
+pub const DEFAULT_PRIORITY: &str = "normal";
+
+/// The stored priority key for `raw`, or None when it is not a priority at all.
+pub fn normalize_priority(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "urgent" | "p0" | "0" | "critical" | "blocker" | "sev0" | "sev1" | "highest" => Some("urgent"),
+        "high" | "p1" | "1" | "important" | "major" => Some("high"),
+        "normal" | "p2" | "2" | "medium" | "med" | "default" | "moderate" | "" => Some("normal"),
+        "low" | "p3" | "3" | "minor" | "trivial" | "lowest" => Some("low"),
+        _ => None,
+    }
+}
+
+fn priority_or_err(raw: Option<String>) -> SqlResult<String> {
+    match raw {
+        None => Ok(DEFAULT_PRIORITY.into()),
+        Some(r) => normalize_priority(&r)
+            .map(String::from)
+            .ok_or_else(|| rule_err(format!("unknown priority \"{r}\": use urgent, high, normal or low (P0-P3 also work)"))),
+    }
+}
+
+/// SQL that sorts tickets by priority, most urgent first.
+const PRIORITY_ORDER_SQL: &str = "CASE priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END";
+
+/// Rewrites stored priorities to the word keys (P0 -> urgent ...); anything unknown becomes normal.
+fn migrate_priorities(conn: &Connection) -> SqlResult<()> {
+    let found: Vec<String> = conn
+        .prepare("SELECT DISTINCT priority FROM tasks")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for old in found.into_iter().filter(|p| !PRIORITIES.contains(&p.as_str())) {
+        let new = normalize_priority(&old).unwrap_or(DEFAULT_PRIORITY);
+        conn.execute("UPDATE tasks SET priority=?1 WHERE priority=?2", params![new, old])?;
+    }
+    Ok(())
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Task {
@@ -383,7 +424,7 @@ fn init(conn: &Connection) -> SqlResult<()> {
             title TEXT NOT NULL,
             description TEXT NOT NULL DEFAULT '',
             status TEXT NOT NULL DEFAULT 'backlog',
-            priority TEXT NOT NULL DEFAULT 'P2',
+            priority TEXT NOT NULL DEFAULT 'normal',
             kind TEXT NOT NULL DEFAULT 'task',
             repo_path TEXT NOT NULL DEFAULT '',
             branch TEXT NOT NULL DEFAULT '',
@@ -506,6 +547,7 @@ fn init(conn: &Connection) -> SqlResult<()> {
     ensure_default_project(conn)?;
     conn.execute("UPDATE project_paths SET is_primary=1 WHERE rowid IN (SELECT MIN(rowid) FROM project_paths GROUP BY project_id HAVING SUM(is_primary)=0)", [])?;
     ensure_default_statuses_all(&conn)?;
+    migrate_priorities(conn)?;
     Ok(())
 }
 
@@ -596,7 +638,7 @@ fn row_to_task(row: &Row<'_>) -> SqlResult<Task> {
         title: row.get("title")?,
         description: row.get("description")?,
         status: row.get("status")?,
-        priority: row.get("priority")?,
+        priority: normalize_priority(&row.get::<_, String>("priority")?).unwrap_or(DEFAULT_PRIORITY).into(),
         kind: row.get("kind")?,
         repo_path: row.get("repo_path")?,
         branch: row.get("branch")?,
@@ -800,7 +842,9 @@ pub fn list_tasks(status: Option<String>, repo: Option<String>, q: Option<String
         p.push(Box::new(like.clone()));
         p.push(Box::new(like));
     }
-    sql.push_str(" ORDER BY CASE status WHEN 'in_progress' THEN 0 WHEN 'ready' THEN 1 WHEN 'review' THEN 2 WHEN 'blocked' THEN 3 WHEN 'backlog' THEN 4 WHEN 'done' THEN 5 ELSE 6 END, CASE priority WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 WHEN 'P2' THEN 2 ELSE 3 END, updated_at DESC");
+    sql.push_str(" ORDER BY CASE status WHEN 'in_progress' THEN 0 WHEN 'ready' THEN 1 WHEN 'review' THEN 2 WHEN 'blocked' THEN 3 WHEN 'backlog' THEN 4 WHEN 'done' THEN 5 ELSE 6 END, ");
+    sql.push_str(PRIORITY_ORDER_SQL);
+    sql.push_str(", updated_at DESC");
     let mut stmt = conn.prepare(&sql)?;
     let params_refs: Vec<&dyn rusqlite::ToSql> = p.iter().map(|b| b.as_ref()).collect();
     let rows = stmt.query_map(params_refs.as_slice(), row_to_task)?;
@@ -869,7 +913,7 @@ pub fn create_task(input: TaskInput, actor: &str, harness: &str) -> SqlResult<Ta
             input.title.trim(),
             input.description.unwrap_or_default(),
             status,
-            input.priority.unwrap_or_else(|| "P2".into()),
+            priority_or_err(input.priority)?,
             input.kind.unwrap_or_else(|| "task".into()),
             repo_path,
             input.branch.unwrap_or_default(),
@@ -935,7 +979,7 @@ pub fn create_tasks_bulk(inputs: Vec<TaskInput>, actor: &str, harness: &str) -> 
                 input.title.trim(),
                 input.description.unwrap_or_default(),
                 status,
-                input.priority.unwrap_or_else(|| "P2".into()),
+                priority_or_err(input.priority)?,
                 input.kind.unwrap_or_else(|| "task".into()),
                 repo_path,
                 input.branch.unwrap_or_default(),
@@ -1061,7 +1105,7 @@ pub fn update_task(id: &str, patch: TaskPatch, actor: &str, harness: &str) -> Sq
     let from_status = existing.status.clone();
     let title = patch.title.unwrap_or_else(|| existing.title.clone());
     let description = patch.description.unwrap_or_else(|| existing.description.clone());
-    let priority = patch.priority.unwrap_or_else(|| existing.priority.clone());
+    let priority = match patch.priority { Some(p) => priority_or_err(Some(p))?, None => existing.priority.clone() };
     let kind = patch.kind.unwrap_or_else(|| existing.kind.clone());
     let branch = patch.branch.unwrap_or_else(|| existing.branch.clone());
     let owner = patch.owner.unwrap_or_else(|| existing.owner.clone());
@@ -2063,7 +2107,7 @@ mod tests {
             let events = list_events(&task.id).expect("events");
             assert_eq!(events.len(), before_count + 1);
             assert_eq!(events[0].event_type, "updated");
-            assert!(events[0].note.contains("priority: P2 -> P0"));
+            assert!(events[0].note.contains("priority: normal -> urgent"));
             assert!(events[0].note.contains("branch: feat/JEF-123-updates"));
         });
     }
@@ -2194,7 +2238,7 @@ mod tests {
 
             assert_eq!(created.len(), 2);
             assert!(created[0].id.starts_with("BLK-"));
-            assert_eq!(created[0].priority, "P1");
+            assert_eq!(created[0].priority, "high");
             assert_eq!(created[1].status, "done");
             assert!(created[1].completed_at.is_some());
 
@@ -2321,4 +2365,45 @@ mod tests {
         });
     }
 
+    #[test]
+    fn priority_aliases_map_to_word_keys() {
+        assert_eq!(normalize_priority("P0"), Some("urgent"));
+        assert_eq!(normalize_priority(" Critical "), Some("urgent"));
+        assert_eq!(normalize_priority("p1"), Some("high"));
+        assert_eq!(normalize_priority("medium"), Some("normal"));
+        assert_eq!(normalize_priority("P3"), Some("low"));
+        assert_eq!(normalize_priority("whenever"), None);
+    }
+
+    #[test]
+    fn tasks_store_words_reject_unknown_and_sort_urgent_first() {
+        with_temp_db("priority_words", || {
+            let a = new_task("A", "task", "ready", None); // created with "P1"
+            assert_eq!(a.priority, "high");
+            let mut bad = empty_patch();
+            bad.priority = Some("whenever".into());
+            assert!(update_task(&a.id, bad, "user", "ui").is_err(), "unknown priority must be rejected");
+            let b = new_task("B", "task", "ready", None);
+            let mut up = empty_patch();
+            up.priority = Some("urgent".into());
+            update_task(&b.id, up, "user", "ui").expect("update");
+            let ids: Vec<String> = list_tasks(Some("ready".into()), None, None, None).unwrap().into_iter().map(|t| t.id).collect();
+            assert_eq!(ids, vec![b.id.clone(), a.id.clone()]);
+        });
+    }
+
+    #[test]
+    fn migration_rewrites_old_codes_and_unknown_values() {
+        with_temp_db("priority_migration", || {
+            let a = new_task("A", "task", "ready", None);
+            let b = new_task("B", "task", "ready", None);
+            let conn = open().unwrap();
+            conn.execute("UPDATE tasks SET priority='P0' WHERE id=?1", params![a.id]).unwrap();
+            conn.execute("UPDATE tasks SET priority='someday' WHERE id=?1", params![b.id]).unwrap();
+            migrate_priorities(&conn).unwrap();
+            let stored = |id: &str| conn.query_row("SELECT priority FROM tasks WHERE id=?1", params![id], |r| r.get::<_, String>(0)).unwrap();
+            assert_eq!(stored(&a.id), "urgent");
+            assert_eq!(stored(&b.id), "normal");
+        });
+    }
 }

@@ -1,6 +1,8 @@
 import { useMemo, useState } from "react";
 import { api } from "./api";
 import { PRIORITIES, Priority, ProjectStatus, Task, TaskApproval } from "./types";
+import { PriorityBadge } from "./PriorityBadge";
+import { PRIORITY_LABELS } from "./priority";
 import { buildEpicSummaries, isTerminalStatus, pickReadyStatus } from "./viewState";
 
 function relRepo(p: string) {
@@ -48,7 +50,7 @@ export function EpicsView({
   const [showArchived, setShowArchived] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [newEpicTitle, setNewEpicTitle] = useState("");
-  const [newEpicPriority, setNewEpicPriority] = useState<Priority>("P1");
+  const [newEpicPriority, setNewEpicPriority] = useState<Priority>("high");
   const [childDrafts, setChildDrafts] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -174,7 +176,7 @@ export function EpicsView({
               {child.claimedBy}
             </span>
           )}
-          <span className={`badge ${child.priority.toLowerCase()}`}>{child.priority}</span>
+          <PriorityBadge priority={child.priority} quiet />
           <select
             className="epic-status-select"
             value={child.status}
@@ -208,7 +210,7 @@ export function EpicsView({
             style={{ width: 72 }}
             title="Epic priority"
           >
-            {PRIORITIES.map(p => <option key={p} value={p}>{p}</option>)}
+            {PRIORITIES.map(p => <option key={p} value={p}>{PRIORITY_LABELS[p]}</option>)}
           </select>
           <button
             className="primary"
@@ -284,7 +286,7 @@ export function EpicsView({
                       {isOpen ? "▾" : "▸"}
                     </button>
                     <span className="badge" style={{ borderColor: "#7c3aed", color: "#7c3aed" }}>epic</span>
-                    <span className={`badge ${epic.priority.toLowerCase()}`}>{epic.priority}</span>
+                    <PriorityBadge priority={epic.priority} quiet />
                     <span className="mono muted" style={{ fontSize: 11 }}>{epic.id}</span>
                     <strong className="epic-title">{epic.title}</strong>
                     {st && (

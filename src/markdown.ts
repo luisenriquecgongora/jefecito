@@ -83,13 +83,19 @@ export function renderMarkdown(source: string): string {
 
     if (!line.trim()) { i++; continue; }
 
-    const fence = /^\s*```/.exec(line);
+    const fence = /^\s*```([a-zA-Z0-9_-]*)/.exec(line);
     if (fence) {
+      const lang = (fence[1] || "").toLowerCase();
       const body: string[] = [];
       i++;
       while (i < lines.length && !/^\s*```/.test(lines[i])) body.push(lines[i++]);
       i++; // closing fence (or end of input)
-      out.push(`<pre><code>${escapeHtml(body.join("\n"))}</code></pre>`);
+      const escaped = escapeHtml(body.join("\n"));
+      if (lang === "mermaid") {
+        out.push(`<div class="md-mermaid" data-mermaid="${escaped}"><pre><code>${escaped}</code></pre></div>`);
+      } else {
+        out.push(`<pre><code>${escaped}</code></pre>`);
+      }
       continue;
     }
 

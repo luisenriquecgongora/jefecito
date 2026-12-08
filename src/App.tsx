@@ -22,6 +22,7 @@ import {
   nowBoardStatuses,
 } from "./viewState";
 import { renderMarkdown } from "./markdown";
+import { PlanMarkdown } from "./PlanMarkdown";
 import { buildLatestUpdates, COPY_MODE_INFO, copyModeTooltip, formatRelativeTime, formatTaskCopyText, isCommitLinkedToTask } from "./ticketUpdates";
 import { ColumnMigrationItem, computeColumnMigrations, moveWorkflowStatus, normalizeWorkflowStatuses } from "./workflowMigration";
 import { buildNewTaskInput, EMPTY_STORED_DRAFT, hasDraftText, NEW_TASK_CREATE_MORE_KEY, NEW_TASK_DRAFT_KEY, parseStoredDraft } from "./newTask";
@@ -1742,7 +1743,7 @@ export default function App() {
                   />
                 ) : planHtml ? (
                   <>
-                    <div className="markdown-body" onClick={onPlanClick} dangerouslySetInnerHTML={{ __html: planHtml }} />
+                    <PlanMarkdown className="markdown-body" html={planHtml} onClick={onPlanClick} />
                     <div className="muted" style={{fontSize:11, marginTop:8}}>
                       Updated {fmtDate(plan!.updatedAt)} by {plan!.updatedBy || "?"}/{plan!.updatedHarness || "?"}
                     </div>
@@ -1835,7 +1836,7 @@ export default function App() {
             </span>
           </div>
           <div className="plan-fullscreen-body">
-            <div className="markdown-body plan-fullscreen-doc" onClick={onPlanClick} dangerouslySetInnerHTML={{ __html: planHtml }} />
+            <PlanMarkdown className="markdown-body plan-fullscreen-doc" html={planHtml} onClick={onPlanClick} />
             <div className="muted" style={{fontSize:11, marginTop:16}}>
               Updated {fmtDate(plan!.updatedAt)} by {plan!.updatedBy || "?"}/{plan!.updatedHarness || "?"}
             </div>

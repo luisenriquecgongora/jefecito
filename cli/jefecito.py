@@ -360,26 +360,102 @@ def cmd_next(args):
     if args.format == "json": print("null")
     else: print("NO_TASK")
 
-def cmd_set_status(args, status):
+def intermediate_review_statuses(statuses):
+    """Ordered review/release columns strictly between in_progress and done."""
+    in_prog_pos = next((s["position"] for s in statuses if s["key"] == "in_progress"), -1)
+    done_pos = next((s["position"] for s in statuses if s.get("is_done") or s["key"] == "done"), 10**9)
+    return [
+        s for s in statuses
+        if s["position"] > in_prog_pos
+        and s["position"] < done_pos
+        and not s.get("is_done")
+        and not s.get("is_cancelled")
+        and s["key"] != "blocked"
+    ]
+
+def resolve_status_arg(statuses, raw):
+    if not raw: return None
+    norm = raw.strip().lower().replace("-", "_").replace(" ", "_")
+    for s in statuses:
+        if s["key"].lower() == norm: return s
+    raw_low = raw.strip().lower()
+    for s in statuses:
+        if s["label"].strip().lower() == raw_low: return s
+    return None
+
+def cmd_set_status(args, status, strict=False):
+    conn = connect()
+    existing = conn.execute("SELECT * FROM tasks WHERE id=?", (args.id,)).fetchone()
+    target_status = status
+    if existing:
+        statuses = project_statuses(conn, existing["project_id"])
+        keys = [s["key"] for s in statuses]
+        if target_status == "review" and "review" not in keys:
+            review_cols = intermediate_review_statuses(statuses)
+            if review_cols:
+                target_status = review_cols[0]["key"]
+        resolved = resolve_status_arg(statuses, target_status)
+        if strict and not resolved:
+            print(json.dumps({
+                "error": "invalid_status",
+                "status": status,
+                "validStatuses": [{"key": s["key"], "label": s["label"]} for s in statuses],
+            }, ensure_ascii=False))
+            raise SystemExit(2)
+        if resolved:
+            target_status = resolved["key"]
+        is_target_done = bool(resolved and resolved.get("is_done")) or target_status == "done"
+        if is_target_done and not getattr(args, "force", False):
+            review_cols = intermediate_review_statuses(statuses)
+            if len(review_cols) >= 2:
+                last_stage = review_cols[-1]["key"]
+                if existing["status"] not in (last_stage, target_status):
+                    suggested = review_cols[0]["key"]
+                    print(json.dumps({
+                        "error": "skipped_review_stages",
+                        "currentStatus": existing["status"],
+                        "targetStatus": target_status,
+                        "requiredPriorStage": last_stage,
+                        "pipeline": [s["key"] for s in review_cols],
+                        "hint": (
+                            f"This project has multi-stage review columns ({' -> '.join(s['key'] for s in review_cols)}). "
+                            f"Move the ticket with `jefecito status {args.id} {suggested} --note \"...\"` "
+                            f"(or the appropriate review column) instead of jumping straight to `{target_status}`, "
+                            f"or pass --force only after verifying in production."
+                        ),
+                    }, ensure_ascii=False))
+                    raise SystemExit(2)
     if not getattr(args,"direct_db",False):
-        api=api_request("PATCH", f"/api/tasks/{urllib.request.quote(args.id)}", {"status":status})
+        api=api_request("PATCH", f"/api/tasks/{urllib.request.quote(args.id)}", {"status":target_status})
         if api is not None:
             # note in event log via note endpoint? patch does not log note; do separate note if provided
             if args.note:
                 api_request("POST", f"/api/tasks/{urllib.request.quote(args.id)}/note", {"note":args.note,"append":True,"actor":args.actor,"harness":args.harness})
                 api=api_request("GET", f"/api/tasks/{urllib.request.quote(args.id)}") or api
             print(json.dumps(api, ensure_ascii=False)); return
-    conn = connect()
-    r = conn.execute("SELECT * FROM tasks WHERE id=?", (args.id,)).fetchone()
+    r = existing
     if not r: print(json.dumps({"error":"not_found"})); return
     ts = now(); old=r["status"]
-    started = r["started_at"] or (ts if status=="in_progress" else None)
-    done = ts if status=="done" else None
-    conn.execute("UPDATE tasks SET status=?, updated_at=?, started_at=?, completed_at=? WHERE id=?", (status,ts,started,done,args.id))
-    log_event(conn, args.id, "status_changed", old, status, args.actor, args.harness, args.note or "")
+    started = r["started_at"] or (ts if target_status=="in_progress" else None)
+    done = ts if target_status=="done" else None
+    conn.execute("UPDATE tasks SET status=?, updated_at=?, started_at=?, completed_at=? WHERE id=?", (target_status,ts,started,done,args.id))
+    log_event(conn, args.id, "status_changed", old, target_status, args.actor, args.harness, args.note or "")
     conn.commit()
     r2 = conn.execute("SELECT * FROM tasks WHERE id=?", (args.id,)).fetchone()
     print(json.dumps(row(r2), ensure_ascii=False))
+
+def cmd_statuses(args):
+    conn = connect()
+    pid = resolve_project(conn, getattr(args, "project", None)) or ensure_default_project(conn)
+    statuses = project_statuses(conn, pid)
+    if getattr(args, "format", "text") == "json":
+        print(json.dumps(statuses, ensure_ascii=False)); return
+    for s in statuses:
+        flags = []
+        if s.get("is_done"): flags.append("done")
+        if s.get("is_cancelled"): flags.append("cancelled")
+        suffix = f"  [{','.join(flags)}]" if flags else ""
+        print(f"{s['position']}: {s['key']:<28} {s['label']}{suffix}")
 
 def cmd_claim(args):
     if not getattr(args,"direct_db",False):
@@ -477,12 +553,14 @@ def cmd_stats(args):
     conn = connect()
     proj=getattr(args,"project",None)
     sql="SELECT status, COUNT(*) c FROM tasks"; p=[]
+    pid = None
     if proj != "all":
         pid = resolve_project(conn, proj)
         if pid: sql += " WHERE project_id=?"; p.append(pid)
     sql += " GROUP BY status"
     rows = conn.execute(sql,p).fetchall()
-    out = {s:0 for s in STATUSES}; total=0
+    keys = [s["key"] for s in project_statuses(conn, pid)] if pid else [s[0] for s in DEFAULT_STATUSES]
+    out = {s:0 for s in keys}; total=0
     for r in rows: out[r["status"]] = r["c"]; total += r["c"]
     out["total"] = total
     print(json.dumps(out, ensure_ascii=False))
@@ -755,7 +833,11 @@ def main():
     pl.add_argument("--raw", action="store_true", help="when reading, print only the Markdown"); common(pl); pl.set_defaults(fn=cmd_plan)
     c=sub.add_parser("claim"); c.add_argument("id"); c.add_argument("--lease", type=int, default=60); common(c); c.set_defaults(fn=cmd_claim)
     for name,status in [("start","in_progress"),("block","blocked"),("review","review"),("done","done"),("cancel","cancelled"),("ready","ready")]:
-        sp=sub.add_parser(name); sp.add_argument("id"); sp.add_argument("--note"); common(sp); sp.set_defaults(fn=lambda a,st=status: cmd_set_status(a,st))
+        sp=sub.add_parser(name); sp.add_argument("id"); sp.add_argument("--note"); sp.add_argument("--direct-db", action="store_true")
+        if name == "done": sp.add_argument("--force", action="store_true", help="allow marking done even when project has intermediate review stages")
+        common(sp); sp.set_defaults(fn=lambda a,st=status: cmd_set_status(a,st))
+    sts=sub.add_parser("status", help="move a ticket to any column defined by its project"); sts.add_argument("id"); sts.add_argument("status", help="target column key or label (run `jefecito statuses` to list)"); sts.add_argument("--note"); sts.add_argument("--force", action="store_true"); sts.add_argument("--direct-db", action="store_true"); common(sts); sts.set_defaults(fn=lambda a: cmd_set_status(a, a.status, strict=True))
+    stlist=sub.add_parser("statuses", help="list board columns for a project in order"); stlist.add_argument("--project"); stlist.add_argument("--format", choices=["text","json"], default="text"); stlist.set_defaults(fn=cmd_statuses)
     st=sub.add_parser("stats"); st.add_argument("--project"); st.set_defaults(fn=cmd_stats)
     pr=sub.add_parser("project"); prsub=pr.add_subparsers(dest="project_cmd", required=True)
     prl=prsub.add_parser("list"); prl.set_defaults(fn=cmd_project)

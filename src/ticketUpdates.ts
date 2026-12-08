@@ -332,6 +332,70 @@ function categoryTag(category: TicketUpdateCategory): string {
   }
 }
 
+function orderedProjectStatuses(ctx: CopyPromptContext): ProjectStatus[] {
+  const list = ctx.project?.statuses?.length
+    ? ctx.project.statuses
+    : Object.values(ctx.statusMap || {});
+  return [...list].sort((a, b) => a.position - b.position || a.key.localeCompare(b.key));
+}
+
+function intermediateReviewStatuses(statuses: ProjectStatus[]): ProjectStatus[] {
+  const inProgPos = statuses.find(s => s.key === "in_progress")?.position ?? -1;
+  const donePos = statuses.find(s => s.isDone || s.key === "done")?.position ?? Number.MAX_SAFE_INTEGER;
+  return statuses.filter(
+    s =>
+      s.position > inProgPos &&
+      s.position < donePos &&
+      !s.isDone &&
+      !s.isCancelled &&
+      s.key !== "blocked",
+  );
+}
+
+function buildStatusCompletionLines(
+  taskId: string,
+  ctx: CopyPromptContext,
+  opts: { prefix?: string; extraFlags?: string } = {},
+): string[] {
+  const pre = opts.prefix ?? "- ";
+  const flags = opts.extraFlags ? ` ${opts.extraFlags}` : "";
+  const statuses = orderedProjectStatuses(ctx);
+  const reviewCols = intermediateReviewStatuses(statuses);
+
+  if (reviewCols.length >= 2) {
+    const first = reviewCols[0];
+    const devCol = reviewCols.find(s => /dev/i.test(s.key) || /\bdev\b/i.test(s.label));
+    const last = reviewCols[reviewCols.length - 1];
+    const pipeline = reviewCols.map(s => `${s.key} (${s.label})`).join(" -> ");
+    const out: string[] = [
+      `${pre}Board review pipeline: ${pipeline} -> done`,
+      `${pre}When ready on branch: jefecito status ${taskId} ${first.key}${flags} --note "summary of changes & verification"`,
+    ];
+    if (devCol && devCol.key !== first.key) {
+      out.push(
+        `${pre}When integrated in dev: jefecito status ${taskId} ${devCol.key}${flags} --note "summary of changes & verification"`,
+      );
+    }
+    out.push(
+      `${pre}Do NOT run \`jefecito done\` while work is only on a branch or dev — \`done\` is only after \`${last.key}\` (${last.label}).`,
+    );
+    return out;
+  }
+
+  if (reviewCols.length === 1) {
+    const only = reviewCols[0];
+    const cmd = only.key === "review" ? `jefecito review ${taskId}` : `jefecito status ${taskId} ${only.key}`;
+    return [
+      `${pre}Ready for review: ${cmd}${flags} --note "summary of changes & verification"`,
+      `${pre}Only when accepted/complete: jefecito done ${taskId}${flags} --note "summary of changes & verification"`,
+    ];
+  }
+
+  return [
+    `${pre}When done:     jefecito done ${taskId}${flags} --note "summary of changes & verification"`,
+  ];
+}
+
 function formatContinuationPrompt(t: Task, ctx: CopyPromptContext): string {
   const p = ctx.project;
   const folder = t.repoPath || p?.primaryPath || "";
@@ -446,8 +510,7 @@ function formatContinuationPrompt(t: Task, ctx: CopyPromptContext): string {
     "6. Keep Jefecito updated with concrete evidence:",
     `   - Progress update: jefecito note ${t.id} --append --note "what changed + verification evidence"`,
     `   - If blocked:      jefecito block ${t.id} --note "exact blocker & what was tried"`,
-    `   - Ready to review: jefecito review ${t.id} --note "summary + verification"`,
-    `   - When complete:   jefecito done ${t.id} --note "summary of changes & verification"`,
+    ...buildStatusCompletionLines(t.id, ctx, { prefix: "   - " }),
     `   - If stopping early: jefecito note ${t.id} --append --note "Resume point: <exact next step & files>"`,
     `   - Live full state: jefecito show ${t.id}`,
   );
@@ -531,7 +594,7 @@ export function formatTaskCopyText(t: Task, mode: CopyMode, ctx: CopyPromptConte
     "Ticket Status Updates (run via terminal as you progress):",
     `- When starting: jefecito start ${t.id}`,
     `- If blocked:    jefecito block ${t.id} --note "reason"`,
-    `- When done:     jefecito done ${t.id} --note "summary of changes & verification"`,
+    ...buildStatusCompletionLines(t.id, ctx, { prefix: "- " }),
     "",
     "Read task details, implement/fix, run relevant verification, and report what changed."
   );
@@ -555,7 +618,7 @@ export function formatTaskCopyText(t: Task, mode: CopyMode, ctx: CopyPromptConte
       `- Claim/start: jefecito claim ${t.id} --harness <agent> --actor <agent> && jefecito start ${t.id} --harness <agent> --actor <agent>`,
       `- Progress note: jefecito note ${t.id} --append --harness <agent> --actor <agent> --note "analysis/progress..."`,
       `- Blocked: jefecito block ${t.id} --harness <agent> --actor <agent> --note "reason"`,
-      `- Done: jefecito done ${t.id} --harness <agent> --actor <agent> --note "summary + verification"`,
+      ...buildStatusCompletionLines(t.id, ctx, { prefix: "- ", extraFlags: "--harness <agent> --actor <agent>" }),
       "- Record in task notes: theme/scope, analysis/findings, files changed, commands/tests run, screenshots/artifacts paths, open risks, next step.",
       "- If task stops/resumes: add a note with current state and resume point before ending session.",
     );

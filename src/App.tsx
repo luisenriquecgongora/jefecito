@@ -7,6 +7,7 @@ import { PriorityBadge } from "./PriorityBadge";
 import { PRIORITY_LABELS } from "./priority";
 import { TerminalPanel } from "./TerminalPanel";
 import { withRunning } from "./terminalState";
+import { ScreensPanel } from "./ScreensPanel";
 import { GraphMode, GraphView } from "./GraphView";
 import { EpicPanel } from "./EpicPanel";
 import { InboxView } from "./InboxView";
@@ -144,6 +145,7 @@ export default function App() {
   const [showHistoryDetail, setShowHistoryDetail] = useState(false);
   const [detailTab, setDetailTab] = useState<DetailTab>("details");
   const [runningTerminals, setRunningTerminals] = useState<string[]>([]);
+  const [screenCount, setScreenCount] = useState(0);
   const [plan, setPlan] = useState<TaskPlan | null>(null);
   const [planDraft, setPlanDraft] = useState<string | null>(null); // null = viewing, string = editing
   const [planSaving, setPlanSaving] = useState(false);
@@ -414,6 +416,7 @@ export default function App() {
 
   useEffect(() => { refresh(); }, []); // eslint-disable-line
   useEffect(() => { api.terminalList().then(setRunningTerminals).catch(() => {}); }, [selectedId]);
+  useEffect(() => { setScreenCount(0); if (selectedId) api.listTaskScreens(selectedId).then(s => setScreenCount(s.length)).catch(() => {}); }, [selectedId]);
   useEffect(() => { const t = setTimeout(() => refresh(), 150); return () => clearTimeout(t); }, [q, repoFilter, activeProjectId]); // eslint-disable-line
 
   useEffect(() => {
@@ -1512,6 +1515,17 @@ export default function App() {
                 <span>Terminal</span>
                 {runningTerminals.includes(selected.id) ? <span className="detail-tab-badge" title="Shell running">●</span> : null}
               </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={detailTab === "screens"}
+                className={`detail-tab ${detailTab === "screens" ? "active" : ""}`}
+                onClick={() => setDetailTab("screens")}
+                title="Before / after screenshots of this ticket's UI change"
+              >
+                <span>Screens</span>
+                {screenCount > 0 ? <span className="detail-tab-badge">{screenCount}</span> : null}
+              </button>
             </div>
 
             {detailTab === "details" && (
@@ -1776,6 +1790,10 @@ export default function App() {
 
             {detailTab === "terminal" && (
               <TerminalPanel task={selected} onRunningChange={(id, alive) => setRunningTerminals(r => withRunning(r, id, alive))} />
+            )}
+
+            {detailTab === "screens" && (
+              <ScreensPanel taskId={selected.id} onCount={setScreenCount} />
             )}
 
             {detailTab === "git" && (

@@ -61,4 +61,12 @@ export const api = {
   terminalResize: (taskId: string, cols: number, rows: number) => invoke<void>("terminal_resize", { taskId, cols, rows }),
   terminalClose: (taskId: string) => invoke<boolean>("terminal_close", { taskId }),
   terminalList: () => invoke<string[]>("terminal_list"),
+  listTaskScreens: (taskId: string) => invoke<import("./types").TaskScreen[]>("list_task_screens", { taskId }),
+  addTaskScreenFile: (taskId: string, path: string, kind: string, caption = "") =>
+    invoke<import("./types").TaskScreen | null>("add_task_screen_file", { taskId, path, kind, caption }),
+  addTaskScreenData: (taskId: string, data: string, kind: string, caption = "") =>
+    invoke<import("./types").TaskScreen | null>("add_task_screen_data", { taskId, data, kind, caption }),
+  readTaskScreen: (id: string) => invoke<string | null>("read_task_screen", { id }),
+  updateTaskScreen: (id: string, kind: string, caption: string) => invoke<import("./types").TaskScreen | null>("update_task_screen", { id, kind, caption }),
+  deleteTaskScreen: (id: string) => invoke<boolean>("delete_task_screen", { id }),
 };

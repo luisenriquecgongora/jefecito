@@ -482,7 +482,21 @@ fn init(conn: &Connection) -> SqlResult<()> {
             updated_harness TEXT NOT NULL DEFAULT '',
             updated_at TEXT NOT NULL,
             FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE
-        );",
+        );
+        CREATE TABLE IF NOT EXISTS task_screens (
+            id TEXT PRIMARY KEY,
+            task_id TEXT NOT NULL,
+            kind TEXT NOT NULL DEFAULT 'after',
+            caption TEXT NOT NULL DEFAULT '',
+            file_name TEXT NOT NULL,
+            mime TEXT NOT NULL,
+            bytes INTEGER NOT NULL DEFAULT 0,
+            created_by TEXT NOT NULL DEFAULT '',
+            harness TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_screens_task ON task_screens(task_id, created_at);",
     )?;
     // migration for existing DBs
     let has_project_id: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name='project_id'", [], |r| r.get(0)).unwrap_or(0);
@@ -804,12 +818,12 @@ fn row_to_event(row: &Row<'_>) -> SqlResult<TaskEvent> {
     })
 }
 
-fn now() -> String {
+pub(crate) fn now() -> String {
     Utc::now().to_rfc3339()
 }
 
 
-fn log_event(conn: &Connection, task_id: &str, event_type: &str, from: Option<&str>, to: Option<&str>, actor: &str, harness: &str, note: &str) -> SqlResult<()> {
+pub(crate) fn log_event(conn: &Connection, task_id: &str, event_type: &str, from: Option<&str>, to: Option<&str>, actor: &str, harness: &str, note: &str) -> SqlResult<()> {
     conn.execute(
         "INSERT INTO task_events (task_id, event_type, from_status, to_status, actor, harness, note, created_at)
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
@@ -1229,6 +1243,10 @@ pub fn delete_task(id: &str) -> SqlResult<bool> {
     // Never delete children silently: they become top-level tickets.
     conn.execute("UPDATE tasks SET parent_id=NULL WHERE parent_id=?1", params![id])?;
     let n = conn.execute("DELETE FROM tasks WHERE id = ?1", params![id])?;
+    if n > 0 {
+        // Screenshot rows go with the ticket (ON DELETE CASCADE); their files go here.
+        let _ = fs::remove_dir_all(crate::screens::task_dir(id));
+    }
     Ok(n > 0)
 }
 
@@ -2392,6 +2410,55 @@ mod tests {
         });
     }
 
+    const PNG_1PX: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89,
+    ];
+
+    #[test]
+    fn screens_sniff_images_and_normalize_kinds() {
+        use crate::screens::{normalize_kind, sniff_image};
+        assert_eq!(sniff_image(PNG_1PX), Some(("png", "image/png")));
+        assert_eq!(sniff_image(&[0xFF, 0xD8, 0xFF, 0xE0]), Some(("jpg", "image/jpeg")));
+        assert_eq!(sniff_image(b"GIF89a..."), Some(("gif", "image/gif")));
+        assert_eq!(sniff_image(b"RIFF\0\0\0\0WEBPVP8 "), Some(("webp", "image/webp")));
+        assert_eq!(sniff_image(b"[core]\nsecret=1"), None);
+        assert_eq!(normalize_kind("Before"), "before");
+        assert_eq!(normalize_kind("misc"), "other");
+        assert_eq!(normalize_kind("anything"), "after");
+    }
+
+    #[test]
+    fn screens_store_files_beside_the_db_and_clean_up() {
+        use crate::screens::*;
+        with_temp_db("screens", || {
+            let t = new_task("UI change", "task", "ready", None);
+            let before = add_screen(&t.id, PNG_1PX, "before", " old header ", "agent", "cli").unwrap().unwrap();
+            assert_eq!((before.kind.as_str(), before.caption.as_str(), before.mime.as_str()), ("before", "old header", "image/png"));
+            let file = task_dir(&t.id).join(&before.file_name);
+            assert!(file.is_file(), "image saved under attachments/<ticket>/");
+            assert!(screen_data_url(&before.id).unwrap().unwrap().starts_with("data:image/png;base64,iVBOR"));
+
+            // Not an image, and an unknown ticket
+            assert!(add_screen(&t.id, b"hello", "after", "", "a", "h").is_err());
+            assert!(add_screen("JEF-NOPE", PNG_1PX, "after", "", "a", "h").unwrap().is_none());
+
+            // base64 with a data URL prefix, then a kind/caption change
+            let b64 = format!("data:image/png;base64,{}", base64::Engine::encode(&base64::engine::general_purpose::STANDARD, PNG_1PX));
+            let after = add_screen_base64(&t.id, &b64, "after", "", "user", "ui").unwrap().unwrap();
+            let moved = update_screen(&after.id, "other", "spare").unwrap().unwrap();
+            assert_eq!((moved.kind.as_str(), moved.caption.as_str()), ("other", "spare"));
+            assert_eq!(list_screens(&t.id).unwrap().len(), 2);
+            assert!(list_events(&t.id).unwrap().iter().any(|e| e.event_type == "screen" && e.note.contains("before screenshot added: old header")));
+
+            assert!(delete_screen(&before.id, "user", "ui").unwrap());
+            assert!(!file.exists(), "file removed with its row");
+            assert!(delete_task(&t.id).unwrap());
+            assert!(!task_dir(&t.id).exists(), "ticket folder removed with the ticket");
+            assert!(list_screens(&t.id).unwrap().is_empty());
+        });
+    }
+
     #[test]
     fn migration_rewrites_old_codes_and_unknown_values() {
         with_temp_db("priority_migration", || {
@@ -2405,5 +2472,11 @@ mod tests {
             assert_eq!(stored(&a.id), "urgent");
             assert_eq!(stored(&b.id), "normal");
         });
+    }
+
+    #[test]
+    fn screens_dir_ignores_path_tricks_in_ids() {
+        let d = crate::screens::task_dir("../../etc");
+        assert!(d.ends_with("attachments/etc"), "{}", d.display());
     }
 }

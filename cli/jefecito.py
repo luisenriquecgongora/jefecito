@@ -130,6 +130,14 @@ def init(conn):
         updated_at TEXT NOT NULL,
         FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE
     );
+    CREATE TABLE IF NOT EXISTS task_screens (
+        id TEXT PRIMARY KEY, task_id TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'after',
+        caption TEXT NOT NULL DEFAULT '', file_name TEXT NOT NULL, mime TEXT NOT NULL,
+        bytes INTEGER NOT NULL DEFAULT 0, created_by TEXT NOT NULL DEFAULT '', harness TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_screens_task ON task_screens(task_id, created_at);
     """)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id)")
     tcols=[r[1] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()]
@@ -497,6 +505,79 @@ def cmd_plan(args):
     r = conn.execute("SELECT * FROM task_plans WHERE task_id=?", (args.id,)).fetchone()
     print(json.dumps(plan_row(r), ensure_ascii=False))
 
+SCREEN_MAX_BYTES = 20 * 1024 * 1024
+
+def sniff_image(data):
+    """(extension, mime) of a PNG/JPEG/GIF/WebP image from its first bytes, else None."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"): return ("png", "image/png")
+    if data.startswith(b"\xff\xd8\xff"): return ("jpg", "image/jpeg")
+    if data.startswith(b"GIF87a") or data.startswith(b"GIF89a"): return ("gif", "image/gif")
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP": return ("webp", "image/webp")
+    return None
+
+def screen_kind(raw):
+    s = (raw or "").strip().lower()
+    if s in ("before", "old", "current"): return "before"
+    if s in ("other", "misc", "reference"): return "other"
+    return "after"
+
+def screens_dir(task_id):
+    safe = "".join(c for c in task_id if c.isalnum() or c in "-_")
+    return db_path().parent / "attachments" / safe
+
+def screen_row(r):
+    return {"id": r["id"], "taskId": r["task_id"], "kind": r["kind"], "caption": r["caption"], "fileName": r["file_name"],
+            "mime": r["mime"], "bytes": r["bytes"], "createdBy": r["created_by"], "harness": r["harness"], "createdAt": r["created_at"],
+            "path": str(screens_dir(r["task_id"]) / r["file_name"])}
+
+def cmd_shot(args):
+    """Screenshots on a ticket (Screens tab): add, list, rm."""
+    if args.action == "list":
+        api = api_request("GET", f"/api/tasks/{urllib.request.quote(args.id)}/screens")
+        if api is not None: print(json.dumps(api, ensure_ascii=False)); return
+        conn = connect()
+        rows = conn.execute("SELECT * FROM task_screens WHERE task_id=? ORDER BY created_at, id", (args.id,)).fetchall()
+        print(json.dumps([screen_row(r) for r in rows], ensure_ascii=False)); return
+    if args.action == "rm":
+        api = api_request("DELETE", f"/api/screens/{urllib.request.quote(args.id)}")
+        if api is not None: print(json.dumps(api)); return
+        conn = connect()
+        r = conn.execute("SELECT * FROM task_screens WHERE id=?", (args.id,)).fetchone()
+        if not r: print(json.dumps({"error": "not_found"})); sys.exit(1)
+        conn.execute("DELETE FROM task_screens WHERE id=?", (args.id,))
+        try: (screens_dir(r["task_id"]) / r["file_name"]).unlink()
+        except OSError: pass
+        t = conn.execute("SELECT status FROM tasks WHERE id=?", (r["task_id"],)).fetchone()
+        if t: log_event(conn, r["task_id"], "screen", t["status"], t["status"], args.actor, args.harness, f"{r['kind']} screenshot removed")
+        conn.commit(); print(json.dumps({"deleted": True})); return
+    # add
+    if not args.file:
+        print(json.dumps({"error": "shot add needs an image file"}), file=sys.stderr); sys.exit(2)
+    src = Path(args.file).expanduser().resolve()
+    kind = "before" if args.before else "other" if args.other else "after"
+    api = api_request("POST", f"/api/tasks/{urllib.request.quote(args.id)}/screens",
+                      {"path": str(src), "kind": kind, "caption": args.caption or "", "actor": args.actor, "harness": args.harness}, timeout=30)
+    if api is not None: print(json.dumps(api, ensure_ascii=False)); return
+    try: data = src.read_bytes()
+    except OSError as e: print(json.dumps({"error": f"cannot read {src}: {e}"}), file=sys.stderr); sys.exit(2)
+    if len(data) > SCREEN_MAX_BYTES: print(json.dumps({"error": "image larger than 20 MB"}), file=sys.stderr); sys.exit(2)
+    sniff = sniff_image(data)
+    if not sniff: print(json.dumps({"error": "not an image: PNG, JPEG, GIF or WebP expected"}), file=sys.stderr); sys.exit(2)
+    conn = connect()
+    t = conn.execute("SELECT * FROM tasks WHERE id=?", (args.id,)).fetchone()
+    if not t: print(json.dumps({"error": "not_found"})); sys.exit(1)
+    sid = "SCR-" + uuid.uuid4().hex[:10].upper()
+    fname = f"{sid}.{sniff[0]}"
+    d = screens_dir(args.id); d.mkdir(parents=True, exist_ok=True)
+    (d / fname).write_bytes(data)
+    ts = now(); caption = (args.caption or "").strip()
+    conn.execute("INSERT INTO task_screens(id,task_id,kind,caption,file_name,mime,bytes,created_by,harness,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                 (sid, args.id, kind, caption, fname, sniff[1], len(data), args.actor, args.harness, ts))
+    conn.execute("UPDATE tasks SET updated_at=? WHERE id=?", (ts, args.id))
+    log_event(conn, args.id, "screen", t["status"], t["status"], args.actor, args.harness, f"{kind} screenshot added" + (f": {caption}" if caption else ""))
+    conn.commit()
+    print(json.dumps(screen_row(conn.execute("SELECT * FROM task_screens WHERE id=?", (sid,)).fetchone()), ensure_ascii=False))
+
 def cmd_stats(args):
     conn = connect()
     proj=getattr(args,"project",None)
@@ -777,6 +858,10 @@ def main():
     pl=sub.add_parser("plan", help="show or replace a ticket's Markdown plan (Plan tab)"); pl.add_argument("id")
     plg=pl.add_mutually_exclusive_group(); plg.add_argument("--file", help="Markdown file to store as the plan ('-' reads stdin)"); plg.add_argument("--set", help="plan text to store"); plg.add_argument("--clear", action="store_true", help="empty the plan")
     pl.add_argument("--raw", action="store_true", help="when reading, print only the Markdown"); common(pl); pl.set_defaults(fn=cmd_plan)
+    sh=sub.add_parser("shot", help="screenshots on a ticket (Screens tab): add ID FILE, list ID, rm SCREEN_ID")
+    sh.add_argument("action", choices=["add","list","rm"]); sh.add_argument("id", help="ticket id (screen id for rm)"); sh.add_argument("file", nargs="?", help="image file for add (PNG, JPEG, GIF, WebP)")
+    shk=sh.add_mutually_exclusive_group(); shk.add_argument("--before", action="store_true", help="shot of the UI before the change"); shk.add_argument("--after", action="store_true", help="shot after the change (default)"); shk.add_argument("--other", action="store_true")
+    sh.add_argument("--caption"); common(sh); sh.set_defaults(fn=cmd_shot)
     c=sub.add_parser("claim"); c.add_argument("id"); c.add_argument("--lease", type=int, default=60); common(c); c.set_defaults(fn=cmd_claim)
     for name,status in [("start","in_progress"),("block","blocked"),("review","review"),("done","done"),("cancel","cancelled"),("ready","ready")]:
         sp=sub.add_parser(name); sp.add_argument("id"); sp.add_argument("--note"); common(sp); sp.set_defaults(fn=lambda a,st=status: cmd_set_status(a,st))

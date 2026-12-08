@@ -347,11 +347,13 @@ fn main() {
                 .quit()
                 .build()?;
             let view = SubmenuBuilder::new(app, "View")
-                .text("view_board", "Board")
-                .text("view_list", "List")
-                .text("view_graph", "Graph")
-                .text("view_now", "Now")
                 .text("view_inbox", "Inbox")
+                .text("view_now", "Now")
+                .text("view_epics", "Epics")
+                .text("view_board", "Tasks (Board)")
+                .text("view_list", "Tasks (List)")
+                .text("view_graph", "Delivery (Graph)")
+                .separator()
                 .text("view_archive", "Archive")
                 .build()?;
             let task = SubmenuBuilder::new(app, "Task")

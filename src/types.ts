@@ -1,4 +1,5 @@
-export type Priority = "P0" | "P1" | "P2" | "P3";
+import type { Priority } from "./priority";
+export type { Priority };
 
 export interface ProjectStatus {
   key: string;
@@ -251,4 +252,4 @@ export interface BoardStats {
   byStatus: Record<string, number>;
 }
 
-export const PRIORITIES: Priority[] = ["P0","P1","P2","P3"];
+export const PRIORITIES: Priority[] = ["urgent", "high", "normal", "low"];

@@ -1,4 +1,5 @@
 import type { Priority, ProjectStatus, Task } from "./types";
+import { priorityKey } from "./priority.ts";
 
 export type BulkInputFormat = "auto" | "list" | "csv" | "json";
 export type DetectedBulkFormat = "list" | "csv" | "json";
@@ -110,10 +111,8 @@ export function normalizePriority(raw: unknown, fallback: Priority): { value: Pr
   if (raw === null || raw === undefined) return { value: fallback, matched: true };
   const s = String(raw).trim().toLowerCase();
   if (!s) return { value: fallback, matched: true };
-  if (["p0", "0", "urgent", "critical", "blocker", "sev0", "sev1", "highest"].includes(s)) return { value: "P0", matched: true };
-  if (["p1", "1", "high", "important", "major"].includes(s)) return { value: "P1", matched: true };
-  if (["p2", "2", "medium", "med", "normal", "default", "moderate"].includes(s)) return { value: "P2", matched: true };
-  if (["p3", "3", "low", "minor", "trivial", "lowest"].includes(s)) return { value: "P3", matched: true };
+  const key = priorityKey(s);
+  if (key) return { value: key, matched: true };
   return { value: fallback, matched: false };
 }
 
@@ -385,15 +384,14 @@ function parseInlineMetadata(
   }
 
   // Inline priority prefix/tag: [P0], (P1), P1:, P2 -
-  const prioPrefix = text.match(/^(?:\[(P[0-3])\]|\((P[0-3])\)|(P[0-3])[:\-])\s+(.*)$/i);
+  const prioPrefix = text.match(/^(?:\[(P[0-3]|urgent|high|normal|low)\]|\((P[0-3]|urgent|high|normal|low)\)|(P[0-3])[:\-])\s+(.*)$/i);
   if (prioPrefix) {
-    const code = (prioPrefix[1] || prioPrefix[2] || prioPrefix[3]).toUpperCase() as Priority;
-    priority = code;
+    priority = priorityKey(prioPrefix[1] || prioPrefix[2] || prioPrefix[3]) ?? priority;
     text = prioPrefix[4].trim();
   } else {
-    const prioSuffix = text.match(/^(.*?)\s+(?:\[(P[0-3])\]|\((P[0-3])\))$/i);
+    const prioSuffix = text.match(/^(.*?)\s+(?:\[(P[0-3]|urgent|high|normal|low)\]|\((P[0-3]|urgent|high|normal|low)\))$/i);
     if (prioSuffix) {
-      priority = (prioSuffix[2] || prioSuffix[3]).toUpperCase() as Priority;
+      priority = priorityKey(prioSuffix[2] || prioSuffix[3]) ?? priority;
       text = prioSuffix[1].trim();
     }
   }

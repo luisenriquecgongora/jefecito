@@ -3,9 +3,24 @@ import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
 import { BoardStats, CopyMode, DetailTab, GitCommit, PRIORITIES, Priority, Project, ProjectStatus, Task, TaskApproval, TaskEvent, TaskPlan } from "./types";
 import { TicketTracePanel } from "./TicketTracePanel";
-import { GraphView } from "./GraphView";
+import { GraphMode, GraphView } from "./GraphView";
 import { EpicPanel } from "./EpicPanel";
+import { InboxView } from "./InboxView";
+import { EpicsView } from "./EpicsView";
 import { progress as epicProgress } from "./epics";
+import {
+  BoardGroupBy,
+  EpicFilterValue,
+  NavScope,
+  TaskLayout,
+  buildEpicSummaries,
+  buildEpicSwimlanes,
+  buildInboxItems,
+  computeRailCounts,
+  filterTasksByEpic,
+  filterTasksForScope,
+  nowBoardStatuses,
+} from "./viewState";
 import { renderMarkdown } from "./markdown";
 import { buildLatestUpdates, COPY_MODE_INFO, copyModeTooltip, formatRelativeTime, formatTaskCopyText, isCommitLinkedToTask } from "./ticketUpdates";
 import { ColumnMigrationItem, computeColumnMigrations, moveWorkflowStatus, normalizeWorkflowStatuses } from "./workflowMigration";
@@ -79,12 +94,19 @@ function statusMap(statuses: ProjectStatus[]) { const m: Record<string, ProjectS
 
 export default function App() {
   const [tasks, setTasks] = useState<Task[]>([]);
+  const [allProjectTasks, setAllProjectTasks] = useState<Task[]>([]);
   const [stats, setStats] = useState<BoardStats>(emptyStats);
   const [projects, setProjects] = useState<Project[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string>("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [events, setEvents] = useState<TaskEvent[]>([]);
-  const [view, setView] = useState<"board"|"list"|"graph"|"now"|"inbox"|"archive">("board");
+  const [scope, setScope] = useState<NavScope>("tasks");
+  const [layout, setLayout] = useState<TaskLayout>("board");
+  const [groupBy, setGroupBy] = useState<BoardGroupBy>("none");
+  const [epicFilter, setEpicFilter] = useState<EpicFilterValue>("all");
+  const [graphInitialMode, setGraphInitialMode] = useState<GraphMode>("flight");
+  const [graphModeVersion, setGraphModeVersion] = useState(0);
+  const [collapsedLanes, setCollapsedLanes] = useState<Record<string, boolean>>({});
   const [q, setQ] = useState("");
   const [repoFilter, setRepoFilter] = useState("all");
   const [dbPath, setDbPath] = useState("");
@@ -214,13 +236,13 @@ export default function App() {
     setShowProjectConfig(true);
   }
 
-  const selected = useMemo(() => tasks.find(t => t.id === selectedId) || null, [tasks, selectedId]);
+  const selected = useMemo(() => tasks.find(t => t.id === selectedId) || allProjectTasks.find(t => t.id === selectedId) || null, [tasks, allProjectTasks, selectedId]);
   const activeProject = useMemo(() => projects.find(p => p.id === activeProjectId) || projects[0] || null, [projects, activeProjectId]);
   const statuses = useMemo(() => (activeProject?.statuses?.length ? [...activeProject.statuses].sort((a,b)=>a.position-b.position) : DEFAULT_STATUSES), [activeProject]);
   const smap = useMemo(() => statusMap(statuses), [statuses]);
   const boardStatuses = useMemo(() => statuses.map(s=>s.key), [statuses]);
   const doneKeys = useMemo(() => statuses.filter(s => s.isDone || s.isCancelled).map(s=>s.key), [statuses]);
-  const menuRef = useRef<{refresh:()=>void;claimNext:()=>void;setView:(v:any)=>void;setShowProjectForm:(v:any)=>void;focusNew:()=>void;openProject:()=>void}>({refresh:()=>{},claimNext:()=>{},setView:()=>{},setShowProjectForm:()=>{},focusNew:()=>{},openProject:()=>{}});
+  const menuRef = useRef<{refresh:()=>void;claimNext:()=>void;setScope:(s:NavScope)=>void;setLayout:(l:TaskLayout)=>void;setShowProjectForm:(v:any)=>void;focusNew:()=>void;openProject:()=>void}>({refresh:()=>{},claimNext:()=>{},setScope:()=>{},setLayout:()=>{},setShowProjectForm:()=>{},focusNew:()=>{},openProject:()=>{}});
   function openBoardSettings(targetProject?: Project) {
     const proj = targetProject || activeProject;
     const baseStatuses = proj?.statuses?.length
@@ -307,7 +329,8 @@ export default function App() {
   menuRef.current = {
     refresh: () => refresh(),
     claimNext: () => claimNext(),
-    setView: (v:any) => setView(v),
+    setScope: (s: NavScope) => setScope(s),
+    setLayout: (l: TaskLayout) => setLayout(l),
     setShowProjectForm: (v:any) => setShowProjectForm(v),
     focusNew: () => setShowNewTask(true),
     openProject: () => { setPaletteOpen(true); setPaletteQ("Switch project:"); },
@@ -325,12 +348,13 @@ export default function App() {
       else if (a === "project_paths") (menuRef.current as any).openPaths();
       else if (a === "project_workflow") (menuRef.current as any).openWorkflow();
       else if (a === "reload") menuRef.current.refresh();
-      else if (a === "view_board") menuRef.current.setView("board");
-      else if (a === "view_list") menuRef.current.setView("list");
-      else if (a === "view_graph") menuRef.current.setView("graph");
-      else if (a === "view_now") menuRef.current.setView("now");
-      else if (a === "view_inbox") menuRef.current.setView("inbox");
-      else if (a === "view_archive") menuRef.current.setView("archive");
+      else if (a === "view_board") { menuRef.current.setScope("tasks"); menuRef.current.setLayout("board"); }
+      else if (a === "view_list") { menuRef.current.setScope("tasks"); menuRef.current.setLayout("list"); }
+      else if (a === "view_graph") menuRef.current.setScope("delivery");
+      else if (a === "view_epics") menuRef.current.setScope("epics");
+      else if (a === "view_now") menuRef.current.setScope("now");
+      else if (a === "view_inbox") menuRef.current.setScope("inbox");
+      else if (a === "view_archive") menuRef.current.setScope("archive");
       else if (a === "new_task") menuRef.current.focusNew();
       else if (a === "claim_next") menuRef.current.claimNext();
     }).then(u => { unlisten = u; });
@@ -360,20 +384,23 @@ export default function App() {
       if (resolvedPid && active === "all") {
         api.setActiveProject(resolvedPid).catch(() => {});
       }
-      const scope = resolvedPid || undefined;
-      const [ts, st, aps] = await Promise.all([
-        api.listTasks(undefined, repoFilter === "all" ? undefined : repoFilter, q || undefined, scope),
-        api.stats(scope),
-        api.listTaskApprovals(undefined, scope, undefined).catch(() => [] as TaskApproval[]),
+      const projScope = resolvedPid || undefined;
+      const hasServerFilter = repoFilter !== "all" || Boolean(q.trim());
+      const [ts, allTs, st, aps] = await Promise.all([
+        api.listTasks(undefined, repoFilter === "all" ? undefined : repoFilter, q || undefined, projScope),
+        hasServerFilter ? api.listTasks(undefined, undefined, undefined, projScope) : Promise.resolve(null),
+        api.stats(projScope),
+        api.listTaskApprovals(undefined, projScope, undefined).catch(() => [] as TaskApproval[]),
       ]);
-      setTasks(ts); setStats(st); setDbPath(info); setProjects(ps); setApprovals(aps);
+      const fullTasks = allTs ?? ts;
+      setTasks(ts); setAllProjectTasks(fullTasks); setStats(st); setDbPath(info); setProjects(ps); setApprovals(aps);
       const sid = selectId !== undefined ? selectId : selectedId;
-      if (sid && ts.some(t => t.id === sid)) {
+      if (sid && fullTasks.some(t => t.id === sid)) {
         setSelectedId(sid);
         api.events(sid).then(ev => setEvents(ev)).catch(() => setEvents([]));
         api.gitHistory(sid).then(gh => setGitHistory(gh)).catch(() => setGitHistory([]));
         loadPlan(sid);
-      } else if (sid && !ts.some(t => t.id === sid)) {
+      } else if (sid && !fullTasks.some(t => t.id === sid)) {
         setSelectedId(null); setEvents([]); setGitHistory([]); setPlan(null); setPlanDraft(null);
       }
     } catch (e: any) { setErr(String(e?.message || e)); }
@@ -524,6 +551,7 @@ export default function App() {
   }
   async function switchProject(id: string) {
     setRepoFilter("all");
+    setEpicFilter("all");
     await api.setActiveProject(id);
     setActiveProjectId(id);
     await refresh(null, id);
@@ -604,26 +632,45 @@ export default function App() {
     } catch (e: any) { setErr(String(e?.message || e)); }
   }
 
+  const projectTasks = useMemo(() => (allProjectTasks.length || !tasks.length ? allProjectTasks : tasks), [allProjectTasks, tasks]);
   const repos = useMemo(() => {
-    const taskRepos = tasks.map(t => t.repoPath).filter(Boolean) as string[];
+    const taskRepos = projectTasks.map(t => t.repoPath).filter(Boolean) as string[];
     const projectRepos = activeProject?.paths || [];
     return Array.from(new Set([...taskRepos, ...projectRepos])).sort();
-  }, [tasks, activeProject]);
-  const visible = useMemo(() => {
-    let ts = tasks;
-    if (view === "now") ts = ts.filter(t => { const st=smap[t.status]; return st ? (!st.isDone && !st.isCancelled) : ["in_progress","blocked","review","ready"].includes(t.status); });
-    if (view === "inbox") ts = ts.filter(t => ["backlog","ready"].includes(t.status) || (!smap[t.status] && false));
-    if (view === "archive") ts = ts.filter(t => { const st=smap[t.status]; return st ? (st.isDone || st.isCancelled) : ["done","cancelled"].includes(t.status); });
-    if (view === "board") ts = ts; // show all statuses as columns; unknown handled below
-    return ts;
-  }, [tasks, view, smap, boardStatuses]);
+  }, [projectTasks, activeProject]);
+  const railCounts = useMemo(() => computeRailCounts(projectTasks, statuses, approvals), [projectTasks, statuses, approvals]);
+  const epicSummaries = useMemo(() => buildEpicSummaries(projectTasks, statuses, approvals), [projectTasks, statuses, approvals]);
+  const activeEpic = useMemo(
+    () => (epicFilter !== "all" && epicFilter !== "__standalone__" ? epicSummaries.find(e => e.epic.id === epicFilter)?.epic || null : null),
+    [epicFilter, epicSummaries],
+  );
+  const scopedTasks = useMemo(
+    () => filterTasksForScope(scope, layout, tasks, statuses, approvals),
+    [scope, layout, tasks, statuses, approvals],
+  );
+  const visible = useMemo(
+    () => filterTasksByEpic(scopedTasks, projectTasks, epicFilter),
+    [scopedTasks, projectTasks, epicFilter],
+  );
+  const inboxItems = useMemo(() => {
+    const items = buildInboxItems(tasks, statuses, approvals);
+    if (epicFilter === "all") return items;
+    const allowed = new Set(filterTasksByEpic(tasks, projectTasks, epicFilter).map(t => t.id));
+    return items.filter(i => allowed.has(i.task.id));
+  }, [tasks, projectTasks, statuses, approvals, epicFilter]);
+  const swimlanes = useMemo(
+    () => (layout === "board" && groupBy === "epic" && (scope === "tasks" || scope === "now")
+      ? buildEpicSwimlanes(visible, projectTasks, statuses, approvals)
+      : []),
+    [layout, groupBy, scope, visible, projectTasks, statuses, approvals],
+  );
 
   const grouped = useMemo(() => {
     const m: Record<string, Task[]> = {};
     for (const s of statuses) m[s.key] = [];
     for (const t of visible) (m[t.status] ||= []).push(t);
     return m;
-  }, [visible]);
+  }, [visible, statuses]);
 
   const commands = [
     { name: "New task", hint: "modal", run: () => setShowNewTask(true) },
@@ -634,12 +681,15 @@ export default function App() {
     { name: "Project paths / location", hint: "folder ref", run: () => setShowProjectPaths(true) },
     { name: "Board settings: Configure columns & workflow", hint: "settings/columns", run: openBoardSettings },
     { name: "Open logs folder", hint: "jefecito.log / diagnostics", run: () => api.openLogsFolder() },
-    { name: "View: Board", hint: "kanban", run: () => setView("board") },
-    { name: "View: List", hint: "table", run: () => setView("list") },
-    { name: "View: Graph", hint: "ticket x stage across repos", run: () => setView("graph") },
-    { name: "View: Now", hint: "active", run: () => setView("now") },
-    { name: "View: Inbox", hint: "backlog+ready", run: () => setView("inbox") },
-    { name: "View: Archive", hint: "done/cancelled", run: () => setView("archive") },
+    { name: "View: Inbox", hint: "gates/blocked/triage", run: () => setScope("inbox") },
+    { name: "View: Now", hint: "in-motion", run: () => setScope("now") },
+    { name: "View: Epics", hint: "feature rollups", run: () => setScope("epics") },
+    { name: "View: Tasks (Board)", hint: "kanban", run: () => { setScope("tasks"); setLayout("board"); } },
+    { name: "View: Tasks (List)", hint: "table", run: () => { setScope("tasks"); setLayout("list"); } },
+    { name: "View: Delivery (Graph)", hint: "in flight / matrix / commits", run: () => setScope("delivery") },
+    { name: "View: Archive", hint: "done/cancelled", run: () => setScope("archive") },
+    { name: groupBy === "epic" ? "Board: Turn off epic swimlanes" : "Board: Group by epic swimlanes", hint: "swimlanes", run: () => { setGroupBy(g => (g === "epic" ? "none" : "epic")); setLayout("board"); if (scope !== "tasks" && scope !== "now") setScope("tasks"); } },
+    ...(epicFilter !== "all" ? [{ name: "Clear epic filter", hint: "all epics", run: () => setEpicFilter("all") }] : []),
     ...projects.map(pj => ({ name: `Switch project: ${pj.name}`, hint: "project", run: () => switchProject(pj.id) })),
     ...repos.slice(0,8).map(r => ({ name: `Filter repo: ${relRepo(r)}`, hint: "repo", run: () => setRepoFilter(r) })),
     { name: "Clear repo filter", hint: "all", run: () => setRepoFilter("all") },
@@ -751,6 +801,17 @@ export default function App() {
           <option value="all">All repos</option>
           {repos.map(r => <option key={r} value={r}>{relRepo(r)}</option>)}
         </select>
+        {(epicSummaries.length > 0 || epicFilter !== "all") && (
+          <select value={epicFilter} onChange={e => setEpicFilter(e.target.value)} title="Filter by epic">
+            <option value="all">All epics</option>
+            <option value="__standalone__">Standalone tasks</option>
+            {epicSummaries.map(s => (
+              <option key={s.epic.id} value={s.epic.id}>
+                {s.epic.id} · {s.epic.title.slice(0, 28)}{s.epic.title.length > 28 ? "…" : ""}
+              </option>
+            ))}
+          </select>
+        )}
         <button className="ghost" onClick={() => openBoardSettings()} title="Configure board columns & workflow">⚙ Settings</button>
         <button className="ghost" onClick={() => setShowProjectPaths(true)}>Paths</button>
         <button className="ghost" onClick={() => openBulkAdd()} title="Mass add or import tickets from list, Markdown, CSV, or JSON">+ Bulk</button>
@@ -759,47 +820,362 @@ export default function App() {
 
       <div className={`layout ${selected ? "" : "no-detail"}`}>
         <aside className="rail">
-          {[
-            ["now","Now", (stats.byStatus.in_progress||0)+(stats.byStatus.blocked||0)+(stats.byStatus.review||0)+(stats.byStatus.ready||0)],
-            ["inbox","Inbox", (stats.byStatus.backlog||0)+(stats.byStatus.ready||0)],
-            ["board","Board", statuses.filter(s=>!s.isDone&&!s.isCancelled).reduce((a,s)=>a+(stats.byStatus[s.key]||0),0)],
-            ["list","List", stats.total],
-            ["archive","Archive", statuses.filter(s=>s.isDone||s.isCancelled).reduce((a,s)=>a+(stats.byStatus[s.key]||0),0)],
-          ].map(([k,label,count]) => (
-            <button key={k as string} className={`nav-item ${view===k?"active":""}`} onClick={() => setView(k as any)}>
-              <span>{label}</span><span className="nav-count">{count as number}</span>
+          {([
+            ["inbox", "Inbox", railCounts.inbox, railCounts.inboxGates > 0 ? `${railCounts.inboxGates} confirmation gate(s) waiting` : "Confirmation gates, blocked tickets, and untriaged backlog"],
+            ["now", "Now", railCounts.now, "Active work in motion (in progress, review, blocked, or claimed)"],
+            ["epics", "Epics", railCounts.epics, "Feature rollups and child task progress"],
+            ["tasks", "Tasks", railCounts.tasks, "All open tickets (switch between Board and List in header)"],
+            ["delivery", "Delivery", null, "In flight, promotion matrix, and commit graph across repos"],
+          ] as const).map(([k, label, count, hint]) => (
+            <button
+              key={k}
+              className={`nav-item ${scope === k ? "active" : ""}`}
+              title={hint}
+              onClick={() => setScope(k)}
+            >
+              <span>{label}</span>
+              {count !== null && (
+                <span className={`nav-count ${k === "inbox" && railCounts.inboxGates > 0 ? "alert" : ""}`}>
+                  {k === "inbox" && railCounts.inboxGates > 0 ? `⏳ ${count}` : count}
+                </span>
+              )}
             </button>
           ))}
+          <div className="rail-sep" />
+          <button
+            className={`nav-item ${scope === "archive" ? "active" : ""}`}
+            title="Completed and cancelled tickets"
+            onClick={() => setScope("archive")}
+          >
+            <span>Archive</span>
+            <span className="nav-count">{railCounts.archive}</span>
+          </button>
           {err && <div style={{marginTop:8, padding:8, border:"1px solid #E8B4AE", background:"#FDF1EF", color:"#8A1C13", borderRadius:4, fontSize:11}}>{err}</div>}
         </aside>
 
         <main className="main">
           <div className="main-head">
             <div className="main-head-left">
-              <strong style={{fontSize:14}}>{({now:"Now",inbox:"Inbox",board:"Board",list:"List",graph:"Graph",archive:"Archive"} as any)[view]}</strong>
-              <span className="pill">{visible.length} tasks</span>
+              <strong style={{fontSize:14}}>{({inbox:"Inbox",now:"Now",epics:"Epics",tasks:"Tasks",delivery:"Delivery",archive:"Archive"} as Record<NavScope, string>)[scope]}</strong>
+              {scope === "inbox" && <span className="pill">{inboxItems.length} needing attention</span>}
+              {scope === "epics" && <span className="pill">{railCounts.epics} active</span>}
+              {(scope === "now" || scope === "tasks" || scope === "archive") && <span className="pill">{visible.length} tasks</span>}
               <span className="pill">{activeProject?.name || "Project"}</span>
+              {epicFilter !== "all" && (
+                <span className="pill" style={{ borderColor: "#D6BCFA", color: "#6B46C1", display: "inline-flex", alignItems: "center", gap: 4 }}>
+                  {epicFilter === "__standalone__" ? "Standalone" : `Epic: ${activeEpic?.id || epicFilter}`}
+                  <button
+                    type="button"
+                    className="ghost"
+                    style={{ padding: "0 2px", fontSize: 11, lineHeight: 1, border: 0, color: "#6B46C1" }}
+                    onClick={() => setEpicFilter("all")}
+                    title="Clear epic filter"
+                  >
+                    ×
+                  </button>
+                </span>
+              )}
               {repoFilter !== "all" && <span className="pill">{relRepo(repoFilter)}</span>}
             </div>
             <div className="kbar">
-              <button className="ghost" onClick={() => setView("board")}>Board</button>
-              <button className="ghost" onClick={() => setView("list")}>List</button>
-              <button className="ghost" onClick={() => setView("graph")} title="Which tickets are on a branch, in dev, in master... across the project's repos">Graph</button>
-              <button className="ghost" onClick={() => openBoardSettings()} title="Configure board columns, WIP limits & workflow">⚙ Settings</button>
+              {(scope === "tasks" || scope === "now") && (
+                <>
+                  <div className="seg-toggle" role="group" aria-label="Task layout">
+                    <button type="button" className={layout === "board" ? "active" : ""} onClick={() => setLayout("board")}>Board</button>
+                    <button type="button" className={layout === "list" ? "active" : ""} onClick={() => setLayout("list")}>List</button>
+                  </div>
+                  {layout === "board" && epicSummaries.length > 0 && (
+                    <button
+                      type="button"
+                      className={groupBy === "epic" ? "primary" : "ghost"}
+                      style={{ padding: "4px 9px", fontSize: 12 }}
+                      onClick={() => setGroupBy(g => (g === "epic" ? "none" : "epic"))}
+                      title="Group board columns into horizontal swimlanes by epic"
+                    >
+                      {groupBy === "epic" ? "Swimlanes: Epic" : "Swimlanes"}
+                    </button>
+                  )}
+                </>
+              )}
               <button className="ghost" onClick={() => { setPaletteOpen(true); setPaletteQ(""); }}>Ctrl+K</button>
             </div>
           </div>
           <div className="content">
-            {view === "graph" ? (activeProject
-              ? <GraphView projectId={activeProject.id} tasks={tasks} query={q} statusMeta={smap} onOpen={selectTask} />
-              : <div className="empty">Open a project to see its promotion graph.</div>
+            {scope === "delivery" ? (activeProject
+              ? <GraphView
+                  projectId={activeProject.id}
+                  tasks={tasks}
+                  query={q || (activeEpic ? activeEpic.id : "")}
+                  statusMeta={smap}
+                  onOpen={selectTask}
+                  initialMode={graphInitialMode}
+                  modeVersion={graphModeVersion}
+                />
+              : <div className="empty">Open a project to see its delivery graph.</div>
+            ) : scope === "inbox" ? (
+              <InboxView
+                items={inboxItems}
+                statuses={statuses}
+                statusMap={smap}
+                allTasks={projectTasks}
+                selectedId={selectedId}
+                onSelect={selectTask}
+                onMoveStatus={(id, status) => patch(id, { status })}
+                onDecideGate={async (ap, decision) => {
+                  await api.decideTaskApproval(ap.id, decision, "");
+                  showToast(decision === "approved" ? `Approved ${ap.gateKey} (${ap.targetBranch || ap.id})` : `Requested changes on ${ap.id}`);
+                  await refresh(selectedId);
+                }}
+                onOpenTasks={() => setScope("tasks")}
+              />
+            ) : scope === "epics" ? (activeProject
+              ? <EpicsView
+                  projectId={activeProject.id}
+                  allTasks={projectTasks}
+                  filteredTasks={tasks}
+                  statuses={statuses}
+                  statusMap={smap}
+                  approvals={approvals}
+                  selectedId={selectedId}
+                  defaultRepoPath={(repoFilter !== "all" ? repoFilter : "") || activeProject.primaryPath || ""}
+                  onSelect={selectTask}
+                  onChanged={sid => refresh(sid)}
+                  onMoveStatus={(id, status) => patch(id, { status })}
+                  onOpenBoardForEpic={epicId => { setEpicFilter(epicId); setScope("tasks"); setLayout("board"); }}
+                  onOpenDeliveryForEpic={epicId => {
+                    setEpicFilter(epicId);
+                    setGraphInitialMode("matrix");
+                    setGraphModeVersion(v => v + 1);
+                    setScope("delivery");
+                  }}
+                  onOpenStandalone={() => { setEpicFilter("__standalone__"); setScope("tasks"); setLayout("board"); }}
+                />
+              : <div className="empty">Open a project to manage epics.</div>
             ) : (() => {
               const orphan = visible.filter(t => !smap[t.status]);
-              const cols = (view === "board" ? boardStatuses : view === "now" ? statuses.filter(s=>!s.isDone&&!s.isCancelled).map(s=>s.key) : view === "inbox" ? ["backlog","ready"].filter(k=>smap[k]) : doneKeys) as string[];
+              const cols = (scope === "tasks" ? boardStatuses : scope === "now" ? nowBoardStatuses(statuses, visible) : doneKeys) as string[];
               const renderCols = orphan.length ? [...cols, "__orphan__"] : cols;
-              const empty = visible.length === 0 && !["board","now","inbox"].includes(view);
-              return empty ? <div className="empty">No tasks in this view. Add one above or clear filters.</div> :
-             !["list","archive"].includes(view) ? (
+              const isBoardView = layout === "board" && (scope === "tasks" || scope === "now");
+              const empty = visible.length === 0 && !isBoardView;
+
+              const renderCard = (t: Task, isOrphan: boolean) => (
+                <div
+                  key={t.id}
+                  className={`card ${selectedId===t.id?"selected":""} ${dragId===t.id?"dragging":""}`}
+                  draggable
+                  onDragStart={e => {
+                    activeDragRef.current = { type: "task", id: t.id };
+                    setDragId(t.id);
+                    setDragCol(null);
+                    e.dataTransfer.setData("text/task-id", t.id);
+                    e.dataTransfer.setData("text/plain", t.id);
+                    e.dataTransfer.effectAllowed = "move";
+                  }}
+                  onDragEnd={() => {
+                    activeDragRef.current = { type: null, id: null };
+                    setDragId(null);
+                    setDragOverCol(null);
+                  }}
+                  onDragOver={e => {
+                    if (!isOrphan) {
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = "move";
+                    }
+                  }}
+                  onClick={() => selectTask(t.id)}
+                >
+                  <div className="card-title">{t.kind === "epic" && <span className="badge" style={{marginRight:4,borderColor:"#7c3aed",color:"#7c3aed"}}>epic</span>}{t.title}</div>
+                  {(() => {
+                    const pr = epicProgress(t);
+                    if (!pr) return null;
+                    return (
+                      <div title={`${pr.done} of ${pr.total} children done`} style={{display:"flex",alignItems:"center",gap:6,fontSize:11,margin:"2px 0"}}>
+                        <div style={{flex:1,height:4,background:"var(--border)",borderRadius:2}}><div style={{width:`${pr.pct}%`,height:4,background:"var(--green)",borderRadius:2}} /></div>
+                        <span className="muted">{pr.done}/{pr.total}</span>
+                      </div>
+                    );
+                  })()}
+                  <div className="card-meta">
+                    {t.parentId && groupBy !== "epic" && <span className="mono" title={`Part of ${t.parentId}${projectTasks.find(x=>x.id===t.parentId)?.title ? ": " + projectTasks.find(x=>x.id===t.parentId)?.title : ""}`} style={{color:"#7c3aed"}}>↳ {t.parentId}</span>}
+                    <span className={`badge ${t.priority.toLowerCase()}`}>{t.priority}</span>
+                    <span className="mono">{t.id}</span>
+                    {t.repoPath && <span title={t.repoPath}>{relRepo(t.repoPath)}</span>}
+                    {t.branch && <span className="mono" title={t.branch}>⎇ {t.branch}</span>}
+                    {isOrphan && <span className="badge" style={{borderColor:"#F2C6C2",background:"#FFF1F0",color:"#B42318"}}>{t.status}</span>}
+                  </div>
+                  {t.claimedBy && <div className="card-meta"><span className="badge" style={{borderColor:"#F0C9B5",background:"#FFF4ED",color:"#9A3412"}}>claimed: {t.claimedBy}</span></div>}
+                  {(() => {
+                    const pending = approvals.find(a => a.taskId === t.id && a.status === "pending");
+                    if (!pending) return null;
+                    return (
+                      <div className="card-meta">
+                        <span className="gate-card-badge">⏳ Confirm {pending.targetBranch || pending.gateKey}</span>
+                      </div>
+                    );
+                  })()}
+                </div>
+              );
+
+              if (empty) {
+                return <div className="empty">No tasks in this view. Add one above or clear filters.</div>;
+              }
+              if (!isBoardView) {
+                return (
+                  <table className="table">
+                    <thead><tr><th>ID</th><th>Title</th><th>Status</th><th>P</th><th>Repo</th><th>Harness</th><th>Updated</th></tr></thead>
+                    <tbody>
+                      {visible.map(t => (
+                        <tr key={t.id} className={selectedId===t.id?"selected":""} onClick={() => selectTask(t.id)}>
+                          <td className="mono">{t.id}</td>
+                          <td>
+                            {t.kind === "epic" && <span className="badge" style={{marginRight:6,borderColor:"#7c3aed",color:"#7c3aed"}}>epic</span>}
+                            {t.parentId && <span className="mono muted" style={{marginRight:6}} title={`Part of ${t.parentId}`}>↳</span>}
+                            {t.title}
+                            {(() => { const pr = epicProgress(t); return pr ? <span className="badge" style={{marginLeft:6}} title="children done">{pr.done}/{pr.total}</span> : null; })()}
+                            {t.claimedBy && <span className="badge" style={{marginLeft:6}}>claimed</span>}
+                          </td>
+                          <td><span className="status-dot" style={{background:smap[t.status]?.color||"#999"}} />{smap[t.status]?.label||t.status}</td>
+                          <td><span className={`badge ${t.priority.toLowerCase()}`}>{t.priority}</span></td>
+                          <td className="mono" title={t.repoPath}>{relRepo(t.repoPath)}</td>
+                          <td className="mono">{t.sourceHarness || "-"}</td>
+                          <td className="mono muted">{fmtDate(t.updatedAt)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                );
+              }
+
+              if (groupBy === "epic" && swimlanes.length > 0) {
+                return (
+                  <div className="swimlanes">
+                    {swimlanes.map(lane => {
+                      const isLaneOpen = !collapsedLanes[lane.id];
+                      const laneGrouped: Record<string, Task[]> = {};
+                      for (const s of cols) laneGrouped[s] = [];
+                      const laneOrphan: Task[] = [];
+                      for (const t of lane.tasks) {
+                        if (!smap[t.status]) laneOrphan.push(t);
+                        else (laneGrouped[t.status] ||= []).push(t);
+                      }
+                      const laneCols = laneOrphan.length ? [...cols, "__orphan__"] : cols;
+                      return (
+                        <div key={lane.id} className="swimlane">
+                          <div className="swimlane-head">
+                            <div className="swimlane-head-left">
+                              <button
+                                type="button"
+                                className="ghost epic-chevron"
+                                onClick={() => setCollapsedLanes(c => ({ ...c, [lane.id]: isLaneOpen }))}
+                                title={isLaneOpen ? "Collapse swimlane" : "Expand swimlane"}
+                              >
+                                {isLaneOpen ? "▾" : "▸"}
+                              </button>
+                              {lane.epic ? (
+                                <>
+                                  <span className="badge" style={{ borderColor: "#7c3aed", color: "#7c3aed" }}>epic</span>
+                                  <button
+                                    type="button"
+                                    className="ghost mono"
+                                    style={{ padding: "1px 5px", fontSize: 11, border: 0 }}
+                                    onClick={() => selectTask(lane.epic!.id)}
+                                  >
+                                    {lane.epic.id}
+                                  </button>
+                                  <strong style={{ cursor: "pointer" }} onClick={() => selectTask(lane.epic!.id)}>{lane.label}</strong>
+                                  <span className="pill">{lane.doneCount}/{lane.totalCount} done · {lane.pct}%</span>
+                                  {lane.pendingGates > 0 && <span className="gate-card-badge">⏳ {lane.pendingGates} gate{lane.pendingGates > 1 ? "s" : ""}</span>}
+                                </>
+                              ) : (
+                                <>
+                                  <strong>{lane.label}</strong>
+                                  <span className="pill">{lane.tasks.length}</span>
+                                </>
+                              )}
+                            </div>
+                            {lane.epic && (
+                              <button
+                                type="button"
+                                className="ghost"
+                                style={{ padding: "2px 8px", fontSize: 11 }}
+                                onClick={() => setEpicFilter(lane.epic!.id)}
+                              >
+                                Focus
+                              </button>
+                            )}
+                          </div>
+                          {isLaneOpen && (
+                            <div className="swimlane-body">
+                              <div className="kanban">
+                                {laneCols.map(status => {
+                                  const isOrphan = status === "__orphan__";
+                                  const label = isOrphan ? "Unknown status" : (smap[status]?.label || status);
+                                  const color = isOrphan ? "#B42318" : (smap[status]?.color || "#999");
+                                  const items = isOrphan ? laneOrphan : (laneGrouped[status] || []);
+                                  const dropKey = `${lane.id}:${status}`;
+                                  return (
+                                    <div
+                                      key={status}
+                                      className={`col ${dragOverCol === dropKey ? "drag-over" : ""}`}
+                                      onDragOver={e => { if (!isOrphan) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; } }}
+                                      onDragEnter={e => { if (!isOrphan) { e.preventDefault(); setDragOverCol(dropKey); } }}
+                                      onDragLeave={e => { if (e.currentTarget === e.target) setDragOverCol(null); }}
+                                      onDrop={async e => {
+                                        e.preventDefault();
+                                        setDragOverCol(null);
+                                        if (isOrphan) return;
+                                        const rawPlain = e.dataTransfer.getData("text/plain");
+                                        const taskId = activeDragRef.current.type === "task" ? activeDragRef.current.id : (e.dataTransfer.getData("text/task-id") || dragId || (!rawPlain?.startsWith("jefecito-col:") ? rawPlain : ""));
+                                        if (!taskId || rawPlain?.startsWith("jefecito-col:")) return;
+                                        activeDragRef.current = { type: null, id: null };
+                                        setDragId(null);
+                                        setDragCol(null);
+                                        const curTask = projectTasks.find(t => t.id === taskId);
+                                        if (!curTask) return;
+                                        const targetParent = lane.epic ? lane.epic.id : null;
+                                        const shouldReparent = curTask.kind !== "epic" && !(curTask.childCount || 0) && (curTask.parentId || null) !== targetParent;
+                                        if (curTask.status !== status) {
+                                          setTasks(prev => prev.map(t => t.id === taskId ? { ...t, status: status as any, updatedAt: new Date().toISOString() } : t));
+                                          await patch(taskId, { status });
+                                        }
+                                        if (shouldReparent) {
+                                          try {
+                                            await api.setTaskParent(taskId, targetParent);
+                                            await refresh(selectedId);
+                                          } catch (reparentErr: any) {
+                                            setErr(String(reparentErr?.message || reparentErr));
+                                          }
+                                        }
+                                      }}
+                                    >
+                                      <div className="col-head">
+                                        <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                                          <span className="status-dot" style={{ background: color }} />
+                                          <span>{label}</span>
+                                        </span>
+                                        <span className="count">{items.length}</span>
+                                      </div>
+                                      <div
+                                        className="col-body"
+                                        onDragOver={e => { if (!isOrphan) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; } }}
+                                        onDragEnter={e => { if (!isOrphan) { e.preventDefault(); setDragOverCol(dropKey); } }}
+                                      >
+                                        {items.map(t => renderCard(t, isOrphan))}
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              }
+
+              return (
               <div className="kanban">
                 {renderCols.map(status => {
                   const isOrphan = status === "__orphan__";
@@ -849,7 +1225,7 @@ export default function App() {
 
                       // 2. Otherwise check for Column Header Reorder
                       const colKey = activeDragRef.current.type === "col" ? activeDragRef.current.id : (dragCol || e.dataTransfer.getData("text/col-key") || (rawPlain?.startsWith("jefecito-col:") ? rawPlain.replace("jefecito-col:", "") : null));
-                      if (colKey && activeProject && view === "board") {
+                      if (colKey && activeProject && scope === "tasks") {
                         activeDragRef.current = { type: null, id: null };
                         setDragCol(null);
                         if (colKey === status) return;
@@ -868,7 +1244,7 @@ export default function App() {
                     <div
                       className="col-head"
                       title={isOrphan?"Task status not in this project's workflow":(smap[status]?.description||"")}
-                      draggable={view==="board" && !isOrphan && editingCol!==status}
+                      draggable={scope==="tasks" && !isOrphan && editingCol!==status}
                       onDragStart={e=>{ if(editingCol===status) return; activeDragRef.current={type:"col",id:status}; e.dataTransfer.setData("text/col-key",status); e.dataTransfer.setData("text/plain","jefecito-col:"+status); e.dataTransfer.effectAllowed="move"; setDragCol(status); }}
                       onDragEnd={()=>{ activeDragRef.current={type:null,id:null}; setDragCol(null); }}
                       onDragOver={e => {
@@ -877,10 +1253,10 @@ export default function App() {
                           e.dataTransfer.dropEffect = "move";
                         }
                       }}
-                      style={view==="board" && !isOrphan && editingCol!==status ? {cursor:"grab"} : {}}
+                      style={scope==="tasks" && !isOrphan && editingCol!==status ? {cursor:"grab"} : {}}
                     >
                       <span style={{display:"flex",alignItems:"center",gap:6}}>
-                        {view==="board" && !isOrphan && <span className="col-grip" title="Drag to reorder">⋮⋮</span>}
+                        {scope==="tasks" && !isOrphan && <span className="col-grip" title="Drag to reorder">⋮⋮</span>}
                         <span className="status-dot" style={{background:color}} />
                         {editingCol===status ? (
                           <input
@@ -923,7 +1299,7 @@ export default function App() {
                         >
                           {items.length}{(!isOrphan && (smap[status]?.wipLimit||0)>0)?`/${smap[status]?.wipLimit}`:""}
                         </span>
-                        {view==="board" && !isOrphan && activeProject && (
+                        {scope==="tasks" && !isOrphan && activeProject && (
                           <button
                             className="ghost"
                             title="Remove column"
@@ -961,86 +1337,13 @@ export default function App() {
                         }
                       }}
                     >
-                      {items.map(t => (
-                        <div
-                          key={t.id}
-                          className={`card ${selectedId===t.id?"selected":""} ${dragId===t.id?"dragging":""}`}
-                          draggable
-                          onDragStart={e => {
-                            activeDragRef.current = { type: "task", id: t.id };
-                            setDragId(t.id);
-                            setDragCol(null);
-                            e.dataTransfer.setData("text/task-id", t.id);
-                            e.dataTransfer.setData("text/plain", t.id);
-                            e.dataTransfer.effectAllowed = "move";
-                          }}
-                          onDragEnd={() => {
-                            activeDragRef.current = { type: null, id: null };
-                            setDragId(null);
-                            setDragOverCol(null);
-                          }}
-                          onDragOver={e => {
-                            if (!isOrphan) {
-                              e.preventDefault();
-                              e.dataTransfer.dropEffect = "move";
-                            }
-                          }}
-                          onClick={() => selectTask(t.id)}
-                        >
-                          <div className="card-title">{t.kind === "epic" && <span className="badge" style={{marginRight:4,borderColor:"#7c3aed",color:"#7c3aed"}}>epic</span>}{t.title}</div>
-                          {(() => {
-                            const pr = epicProgress(t);
-                            if (!pr) return null;
-                            return (
-                              <div title={`${pr.done} of ${pr.total} children done`} style={{display:"flex",alignItems:"center",gap:6,fontSize:11,margin:"2px 0"}}>
-                                <div style={{flex:1,height:4,background:"var(--border)",borderRadius:2}}><div style={{width:`${pr.pct}%`,height:4,background:"var(--green)",borderRadius:2}} /></div>
-                                <span className="muted">{pr.done}/{pr.total}</span>
-                              </div>
-                            );
-                          })()}
-                          <div className="card-meta">
-                            {t.parentId && <span className="mono" title={`Part of ${t.parentId}${tasks.find(x=>x.id===t.parentId)?.title ? ": " + tasks.find(x=>x.id===t.parentId)?.title : ""}`} style={{color:"#7c3aed"}}>↳ {t.parentId}</span>}
-                            <span className={`badge ${t.priority.toLowerCase()}`}>{t.priority}</span>
-                            <span className="mono">{t.id}</span>
-                            {t.repoPath && <span title={t.repoPath}>{relRepo(t.repoPath)}</span>}
-                            {t.branch && <span className="mono" title={t.branch}>⎇ {t.branch}</span>}
-                            {isOrphan && <span className="badge" style={{borderColor:"#F2C6C2",background:"#FFF1F0",color:"#B42318"}}>{t.status}</span>}
-                          </div>
-                          {t.claimedBy && <div className="card-meta"><span className="badge" style={{borderColor:"#F0C9B5",background:"#FFF4ED",color:"#9A3412"}}>claimed: {t.claimedBy}</span></div>}
-                          {(() => {
-                            const pending = approvals.find(a => a.taskId === t.id && a.status === "pending");
-                            if (!pending) return null;
-                            return (
-                              <div className="card-meta">
-                                <span className="gate-card-badge">⏳ Confirm {pending.targetBranch || pending.gateKey}</span>
-                              </div>
-                            );
-                          })()}
-                        </div>
-                      ))}
+                      {items.map(t => renderCard(t, isOrphan))}
                     </div>
                   </div>
                 );})}
-                {view==="board" && activeProject && <div className="col add-col"><div className="col-head"><span>Add column</span></div><div className="col-body" style={{display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:8,paddingTop:16}}><button className="ghost" onClick={async ()=>{ const n=statuses.length+1; const key=`status_${n}`; const active=statuses.filter(s=>!s.isDone&&!s.isCancelled); const terminal=statuses.filter(s=>s.isDone||s.isCancelled); const next=[...statuses,{key,label:`Status ${n}`,color:"#7A7F87",description:"",position:statuses.length,isDone:false,isCancelled:false,wipLimit:0}].map((s,i)=>({...s,position:i})); await api.setProjectStatuses(activeProject.id,next); await refresh(selectedId); }}>+ Add column</button><button className="ghost" style={{fontSize:11,color:"var(--muted)"}} onClick={() => openBoardSettings()}>⚙ Configure board</button></div></div>}
+                {scope==="tasks" && activeProject && <div className="col add-col"><div className="col-head"><span>Add column</span></div><div className="col-body" style={{display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:8,paddingTop:16}}><button className="ghost" onClick={async ()=>{ const n=statuses.length+1; const key=`status_${n}`; const next=[...statuses,{key,label:`Status ${n}`,color:"#7A7F87",description:"",position:statuses.length,isDone:false,isCancelled:false,wipLimit:0}].map((s,i)=>({...s,position:i})); await api.setProjectStatuses(activeProject.id,next); await refresh(selectedId); }}>+ Add column</button><button className="ghost" style={{fontSize:11,color:"var(--muted)"}} onClick={() => openBoardSettings()}>⚙ Configure board</button></div></div>}
               </div>
-             ) : (
-              <table className="table">
-                <thead><tr><th>ID</th><th>Title</th><th>Status</th><th>P</th><th>Repo</th><th>Harness</th><th>Updated</th></tr></thead>
-                <tbody>
-                  {visible.map(t => (
-                    <tr key={t.id} className={selectedId===t.id?"selected":""} onClick={() => selectTask(t.id)}>
-                      <td className="mono">{t.id}</td>
-                      <td>{t.parentId && <span className="mono muted" style={{marginRight:6}} title={`Part of ${t.parentId}`}>↳</span>}{t.title}{(() => { const pr = epicProgress(t); return pr ? <span className="badge" style={{marginLeft:6}} title="children done">{pr.done}/{pr.total}</span> : null; })()}{t.claimedBy && <span className="badge" style={{marginLeft:6}}>claimed</span>}</td>
-                      <td><span className="status-dot" style={{background:smap[t.status]?.color||"#999"}} />{smap[t.status]?.label||t.status}</td>
-                      <td><span className={`badge ${t.priority.toLowerCase()}`}>{t.priority}</span></td>
-                      <td className="mono" title={t.repoPath}>{relRepo(t.repoPath)}</td>
-                      <td className="mono">{t.sourceHarness || "-"}</td>
-                      <td className="mono muted">{fmtDate(t.updatedAt)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-             );
+              );
             })()}
           </div>
         </main>

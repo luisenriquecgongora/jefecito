@@ -1094,3 +1094,29 @@ input:focus, select:focus, textarea:focus, button:focus { outline: 2px solid var
 .swimlane .col {
   min-height: 96px;
 }
+
+/* Ticket Screens tab */
+.screens-panel { display: flex; flex-direction: column; gap: 10px; border-radius: 6px; }
+.screens-panel.dragging { outline: 2px dashed var(--accent); outline-offset: 4px; }
+.screens-toolbar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11px; }
+.screens-toolbar button, .screens-toolbar select { font-size: 11px; padding: 2px 8px; }
+.screens-hint { font-size: 11px; }
+.screens-error { font-size: 11px; color: var(--red, #C53030); }
+.screens-empty { font-size: 12px; line-height: 1.5; padding: 14px; border: 1px dashed var(--border); border-radius: 6px; }
+.screens-compare { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.screens-col-head { font-size: 11px; font-weight: 650; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.screens-pair { display: contents; }
+.screens-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 8px; }
+.shot { margin: 0; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; background: var(--panel, #fff); }
+.shot-img { display: block; width: 100%; padding: 0; border: 0; border-radius: 0; background: var(--panel-2); cursor: zoom-in; min-height: 80px; }
+.shot-img img { display: block; width: 100%; max-height: 260px; object-fit: contain; }
+.shot figcaption { padding: 6px 8px; display: grid; gap: 4px; font-size: 12px; }
+.shot-meta { font-size: 10px; }
+.shot-actions { display: flex; gap: 4px; flex-wrap: wrap; }
+.shot-actions button, .shot-actions select { font-size: 10px; padding: 1px 6px; }
+.shot-actions .danger { color: var(--red, #C53030); }
+.shot-caption-edit { display: flex; gap: 4px; }
+.shot-caption-edit input { flex: 1; font-size: 11px; }
+.screens-viewer { position: fixed; inset: 0; z-index: 70; background: rgba(20, 20, 20, .88); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; cursor: zoom-out; padding: 24px; }
+.screens-viewer img { max-width: 100%; max-height: calc(100% - 40px); object-fit: contain; box-shadow: 0 12px 40px rgba(0,0,0,.4); }
+.screens-viewer-caption { color: #eee; font-size: 13px; }

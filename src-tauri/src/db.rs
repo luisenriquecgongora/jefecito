@@ -441,7 +441,21 @@ fn init(conn: &Connection) -> SqlResult<()> {
             updated_harness TEXT NOT NULL DEFAULT '',
             updated_at TEXT NOT NULL,
             FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE
-        );",
+        );
+        CREATE TABLE IF NOT EXISTS task_screens (
+            id TEXT PRIMARY KEY,
+            task_id TEXT NOT NULL,
+            kind TEXT NOT NULL DEFAULT 'after',
+            caption TEXT NOT NULL DEFAULT '',
+            file_name TEXT NOT NULL,
+            mime TEXT NOT NULL,
+            bytes INTEGER NOT NULL DEFAULT 0,
+            created_by TEXT NOT NULL DEFAULT '',
+            harness TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_screens_task ON task_screens(task_id, created_at);",
     )?;
     // migration for existing DBs
     let has_project_id: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name='project_id'", [], |r| r.get(0)).unwrap_or(0);
@@ -1185,6 +1199,10 @@ pub fn delete_task(id: &str) -> SqlResult<bool> {
     // Never delete children silently: they become top-level tickets.
     conn.execute("UPDATE tasks SET parent_id=NULL WHERE parent_id=?1", params![id])?;
     let n = conn.execute("DELETE FROM tasks WHERE id = ?1", params![id])?;
+    if n > 0 {
+        // Screenshot rows go with the ticket (ON DELETE CASCADE); their files go here.
+        let _ = fs::remove_dir_all(crate::screens::task_dir(id));
+    }
     Ok(n > 0)
 }
 

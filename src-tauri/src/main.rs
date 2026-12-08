@@ -4,6 +4,7 @@ mod api;
 mod db;
 mod logger;
 mod deploy;
+mod screens;
 mod workspace;
 
 use db::{BoardStats, GateCheckResult, Project, ProjectInput, Task, TaskApproval, TaskEvent, TaskInput, TaskPatch, TaskPlan};
@@ -317,6 +318,36 @@ fn open_logs_folder() -> Result<(), ApiError> {
     Ok(())
 }
 
+#[tauri::command]
+async fn list_task_screens(task_id: String) -> Result<Vec<screens::TaskScreen>, ApiError> {
+    run_blocking(move || screens::list_screens(&task_id).map_err(Into::into)).await
+}
+
+#[tauri::command]
+async fn add_task_screen_file(task_id: String, path: String, kind: String, caption: String) -> Result<Option<screens::TaskScreen>, ApiError> {
+    run_blocking(move || screens::add_screen_file(&task_id, &path, &kind, &caption, "user", "ui").map_err(Into::into)).await
+}
+
+#[tauri::command]
+async fn add_task_screen_data(task_id: String, data: String, kind: String, caption: String) -> Result<Option<screens::TaskScreen>, ApiError> {
+    run_blocking(move || screens::add_screen_base64(&task_id, &data, &kind, &caption, "user", "ui").map_err(Into::into)).await
+}
+
+#[tauri::command]
+async fn read_task_screen(id: String) -> Result<Option<String>, ApiError> {
+    run_blocking(move || screens::screen_data_url(&id).map_err(Into::into)).await
+}
+
+#[tauri::command]
+async fn update_task_screen(id: String, kind: String, caption: String) -> Result<Option<screens::TaskScreen>, ApiError> {
+    run_blocking(move || screens::update_screen(&id, &kind, &caption).map_err(Into::into)).await
+}
+
+#[tauri::command]
+async fn delete_task_screen(id: String) -> Result<bool, ApiError> {
+    run_blocking(move || screens::delete_screen(&id, "user", "ui").map_err(Into::into)).await
+}
+
 fn main() {
     logger::init();
     logger::info("lifecycle", "Initializing Tauri application...");
@@ -423,7 +454,13 @@ fn main() {
             set_active_project,
             reorder_projects,
             log_from_ui,
-            open_logs_folder
+            open_logs_folder,
+            list_task_screens,
+            add_task_screen_file,
+            add_task_screen_data,
+            read_task_screen,
+            update_task_screen,
+            delete_task_screen
         ])
         .build(tauri::generate_context!())
         .expect("error while building Jefecito app")

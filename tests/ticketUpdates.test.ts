@@ -219,6 +219,45 @@ test("every copy mode has a label, contents and use-when tooltip", async () => {
     const tip = copyModeTooltip(m);
     assert.ok(tip.includes(COPY_MODE_INFO[m].label));
     assert.ok(tip.includes("Use when: "));
+    assert.ok(tip.includes(COPY_MODE_INFO[m].label));
     assert.ok(COPY_MODE_INFO[m].useWhen.length > 20);
   }
+});
+
+test("formatTaskCopyText uses project review pipeline columns and warns against premature done", () => {
+  const multiStatuses: ProjectStatus[] = [
+    { key: "backlog", label: "Backlog", color: "#9AA3AD", description: "", position: 0, isDone: false, isCancelled: false, wipLimit: 0 },
+    { key: "ready", label: "To Do", color: "#2F5DA9", description: "", position: 1, isDone: false, isCancelled: false, wipLimit: 0 },
+    { key: "in_progress", label: "In Progress", color: "#C2410C", description: "", position: 2, isDone: false, isCancelled: false, wipLimit: 0 },
+    { key: "blocked", label: "Blocked", color: "#B42318", description: "", position: 3, isDone: false, isCancelled: false, wipLimit: 0 },
+    { key: "review_in_branch", label: "Review in Branch", color: "#805AD5", description: "", position: 4, isDone: false, isCancelled: false, wipLimit: 0 },
+    { key: "review_in_local_dev", label: "Review in Local Dev", color: "#805AD5", description: "", position: 5, isDone: false, isCancelled: false, wipLimit: 0 },
+    { key: "ready_to_prod_master_local", label: "Ready to Prod in Master Local", color: "#D97706", description: "", position: 6, isDone: false, isCancelled: false, wipLimit: 0 },
+    { key: "review_in_production", label: "Review in Production", color: "#0284C7", description: "", position: 7, isDone: false, isCancelled: false, wipLimit: 0 },
+    { key: "done", label: "Done", color: "#2F7A4F", description: "", position: 8, isDone: true, isCancelled: false, wipLimit: 0 },
+  ];
+  const multiMap = Object.fromEntries(multiStatuses.map(s => [s.key, s]));
+  const multiProject: Project = { ...SAMPLE_PROJECT, statuses: multiStatuses };
+
+  const promptText = formatTaskCopyText(SAMPLE_TASK, "prompt", {
+    project: multiProject,
+    statusMap: multiMap,
+    events: [],
+    gitHistory: [],
+    approvals: [],
+  });
+
+  assert.match(promptText, /jefecito status JEF-99AA11BB review_in_branch/);
+  assert.match(promptText, /jefecito status JEF-99AA11BB review_in_local_dev/);
+  assert.match(promptText, /Do NOT run `jefecito done`/);
+  assert.doesNotMatch(promptText, /When done:\s+jefecito done/);
+
+  const coordText = formatTaskCopyText(SAMPLE_TASK, "coordinator", {
+    project: multiProject,
+    statusMap: multiMap,
+    events: [],
+    gitHistory: [],
+    approvals: [],
+  });
+  assert.match(coordText, /jefecito status JEF-99AA11BB review_in_local_dev --harness <agent> --actor <agent>/);
 });

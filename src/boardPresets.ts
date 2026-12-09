@@ -84,6 +84,23 @@ export const BOARD_PRESETS: BoardPreset[] = [
     terminalPreviewLines: 2,
   },
   {
+    key: "studies",
+    label: "Studies",
+    forWhat: "A degree or course: modules as epics, readings, assignments and coding projects",
+    columns: withPositions([
+      col("backlog", "To study", "#9AA3AD", "Readings, lectures, topics and ideas not scheduled yet."),
+      col("ready", "This week", "#2F5DA9", "Planned for this week."),
+      col("in_progress", "Working on", "#C2410C", "Studying, writing or coding right now.", { wipLimit: 3 }),
+      col("review", "Revise", "#805AD5", "Re-read, proofread, test or check against the brief and marking criteria."),
+      col("submitted", "Submitted", "#B7791F", "Handed in; waiting for feedback or marks."),
+      col("done", "Done", "#2F7A4F", "Finished, with feedback noted.", { isDone: true }),
+      col("cancelled", "Dropped", "#8B949E", "Not doing it.", { isCancelled: true }),
+    ]),
+    workflow: null,
+    disabledFeatures: ["gates"],
+    terminalPreviewLines: 2,
+  },
+  {
     key: "todos",
     label: "Personal todos",
     forWhat: "A simple to-do list: no repos, agents, branches or gates",

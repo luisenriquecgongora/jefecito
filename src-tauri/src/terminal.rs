@@ -2,36 +2,40 @@
 //!
 //! The shell starts in the ticket's repo, with the ticket's id, project and
 //! branch in its environment, so a harness started there (claude, agy, codex)
-//! knows which ticket it works on. Output reaches the window as
-//! `terminal-output` events; the last part is kept so a reopened tab can
-//! redraw it. Only the window can start a shell: the local HTTP API cannot.
+//! knows which ticket it works on. Shells run in the terminal daemon
+//! (`ptyd`), a separate process, so they keep running while Jefecito restarts;
+//! this module asks it to start, write to, resize and stop them, and mirrors
+//! their output, which reaches the window as `terminal-output` events. The
+//! last part is kept so a reopened tab can redraw it. Only the window can
+//! start a shell: the local HTTP API cannot.
 
 use std::collections::HashMap;
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 
-use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter};
 
-use crate::logger;
-
-/// How much recent output each terminal keeps for redrawing, in bytes.
-const SCROLLBACK_LIMIT: usize = 512 * 1024;
+use crate::{logger, ptyd};
 
 /// Recent output plus the count of every byte sent since the shell started.
 /// `total` lets the window drop events it already has from a snapshot.
 #[derive(Default)]
 pub struct Scrollback {
-    data: String,
-    total: u64,
+    pub(crate) data: String,
+    pub(crate) total: u64,
     /// When output last arrived; a quiet terminal may be waiting for the user.
-    last_output: Option<std::time::Instant>,
+    pub(crate) last_output: Option<std::time::Instant>,
 }
 
 impl Scrollback {
+    /// Recent output received from elsewhere, ending at stream offset `total`, last added `quiet` ago.
+    pub fn restored(data: String, total: u64, quiet: Option<std::time::Duration>) -> Self {
+        let last_output = quiet.and_then(|q| std::time::Instant::now().checked_sub(q));
+        Scrollback { data, total, last_output }
+    }
+
     /// Appends a chunk and returns the stream offset where it starts.
     pub fn push(&mut self, chunk: &str, limit: usize) -> u64 {
         let offset = self.total;
@@ -166,28 +170,56 @@ fn default_shell() -> Vec<String> {
     )
 }
 
-struct Session {
-    generation: u64,
-    master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
-    killer: Box<dyn ChildKiller + Send + Sync>,
-    scrollback: Arc<Mutex<Scrollback>>,
+/// What this process knows about a shell the terminal daemon runs: its recent
+/// output (kept current by the daemon's event stream) and where it runs.
+struct Mirror {
+    scrollback: Scrollback,
     cwd: String,
-    shell: String,
     /// The shell's process id: harnesses are found among its descendants.
     pid: Option<u32>,
     /// The harness last seen running, to record a new one once.
-    seen: Mutex<Option<&'static str>>,
+    seen: Option<&'static str>,
 }
 
-fn sessions() -> &'static Mutex<HashMap<String, Session>> {
-    static SESSIONS: OnceLock<Mutex<HashMap<String, Session>>> = OnceLock::new();
-    SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
+impl Mirror {
+    fn new(cwd: String, pid: Option<u32>) -> Self {
+        Mirror { scrollback: Scrollback::default(), cwd, pid, seen: None }
+    }
 }
 
-static GENERATION: AtomicU64 = AtomicU64::new(1);
+fn mirrors() -> &'static Mutex<HashMap<String, Mirror>> {
+    static MIRRORS: OnceLock<Mutex<HashMap<String, Mirror>>> = OnceLock::new();
+    MIRRORS.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
-#[derive(Serialize, Clone)]
+/// The connection requests go over; reopened (and the daemon restarted) when it breaks.
+fn requests() -> &'static Mutex<Option<ptyd::Conn>> {
+    static CONN: OnceLock<Mutex<Option<ptyd::Conn>>> = OnceLock::new();
+    CONN.get_or_init(|| Mutex::new(None))
+}
+
+fn call(req: Value) -> Result<Value, String> {
+    let mut guard = requests().lock().map_err(|e| e.to_string())?;
+    for attempt in 0..2 {
+        if guard.is_none() {
+            *guard = Some(ptyd::connect_or_spawn()?);
+        }
+        let conn = guard.as_mut().ok_or("no terminal daemon")?;
+        match conn.call(req.clone()) {
+            Ok(v) => return Ok(v),
+            Err(ptyd::CallError::Remote(e)) => return Err(e),
+            Err(ptyd::CallError::Io(e)) => {
+                *guard = None;
+                if attempt == 1 {
+                    return Err(e);
+                }
+            }
+        }
+    }
+    Err("terminal daemon unreachable".into())
+}
+
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     pub task_id: String,
@@ -216,110 +248,149 @@ struct ExitEvent {
     code: Option<u32>,
 }
 
-fn size(cols: u16, rows: u16) -> PtySize {
-    PtySize { rows: rows.max(2), cols: cols.max(10), pixel_width: 0, pixel_height: 0 }
-}
-
-/// Attaches to the ticket's running shell, or starts one in `cwd`.
-pub fn open(app: AppHandle, task_id: &str, cwd: PathBuf, env: Vec<(String, String)>, cols: u16, rows: u16) -> Result<Snapshot, String> {
-    let mut map = sessions().lock().map_err(|e| e.to_string())?;
-    if let Some(s) = map.get(task_id) {
-        let _ = s.master.resize(size(cols, rows));
-        let sb = s.scrollback.lock().map_err(|e| e.to_string())?;
-        return Ok(Snapshot { task_id: task_id.into(), cwd: s.cwd.clone(), shell: s.shell.clone(), data: sb.data.clone(), end: sb.total, started: false });
-    }
-
-    let pair = native_pty_system().openpty(size(cols, rows)).map_err(|e| e.to_string())?;
-    let argv = default_shell();
-    let mut cmd = CommandBuilder::new(&argv[0]);
-    cmd.args(&argv[1..]);
-    cmd.cwd(&cwd);
-    for (k, v) in env {
-        cmd.env(k, v);
-    }
-    let mut child = pair.slave.spawn_command(cmd).map_err(|e| format!("could not start {}: {e}", argv[0]))?;
-    drop(pair.slave);
-    let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
-    let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
-    let killer = child.clone_killer();
-    let pid = child.process_id();
-    let generation = GENERATION.fetch_add(1, Ordering::SeqCst);
-    let scrollback = Arc::new(Mutex::new(Scrollback::default()));
-    let cwd_s = cwd.to_string_lossy().to_string();
-    logger::info("terminal", &format!("started {} for {task_id} in {cwd_s}", argv[0]));
-
-    {
-        let app = app.clone();
-        let id = task_id.to_string();
-        let sb = scrollback.clone();
-        std::thread::spawn(move || {
-            let mut utf8 = Utf8Carry::default();
-            let mut buf = [0u8; 8192];
+/// Follows the terminal daemon's events for as long as the app runs: keeps the
+/// mirrors current and forwards output and exits to the windows.
+pub fn start(app: AppHandle) {
+    std::thread::spawn(move || {
+        let mut logged_wait = false;
+        loop {
+            let Some(conn) = ptyd::connect_existing() else {
+                // No daemon yet: the first terminal opened starts one.
+                if !logged_wait {
+                    logger::info("terminal", "no terminal daemon running yet");
+                    logged_wait = true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                continue;
+            };
+            logged_wait = false;
+            let Ok(mut events) = conn.subscribe() else { continue };
+            logger::info("terminal", "following the terminal daemon");
             loop {
-                match reader.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        let text = utf8.push(&buf[..n]);
-                        if text.is_empty() {
-                            continue;
-                        }
-                        let offset = match sb.lock() {
-                            Ok(mut s) => s.push(&text, SCROLLBACK_LIMIT),
-                            Err(_) => break,
-                        };
-                        let _ = app.emit("terminal-output", OutputEvent { task_id: id.clone(), offset, data: text });
+                match events.next() {
+                    Ok(ev) => apply_event(&app, &ev),
+                    Err(e) => {
+                        logger::warn("terminal", &format!("lost the terminal daemon: {e}"));
+                        break;
                     }
                 }
             }
-        });
-    }
-    {
-        let id = task_id.to_string();
-        std::thread::spawn(move || {
-            let code = child.wait().ok().map(|s| s.exit_code());
-            logger::info("terminal", &format!("shell for {id} exited ({code:?})"));
-            // Dropping the session closes the PTY, which ends the reader thread.
-            if let Ok(mut map) = sessions().lock() {
-                if map.get(&id).map(|s| s.generation) == Some(generation) {
-                    map.remove(&id);
-                }
-            }
-            let _ = app.emit("terminal-exit", ExitEvent { task_id: id, code });
-        });
-    }
+            std::thread::sleep(std::time::Duration::from_millis(400));
+        }
+    });
+}
 
-    map.insert(
-        task_id.to_string(),
-        Session { generation, master: pair.master, writer, killer, scrollback, cwd: cwd_s.clone(), shell: argv[0].clone(), pid, seen: Mutex::new(None) },
-    );
-    Ok(Snapshot { task_id: task_id.into(), cwd: cwd_s, shell: argv[0].clone(), data: String::new(), end: 0, started: true })
+fn as_pid(v: &Value) -> Option<u32> {
+    v.as_u64().map(|p| p as u32)
+}
+
+fn apply_event(app: &AppHandle, ev: &Value) {
+    let id = ev["taskId"].as_str().unwrap_or("").to_string();
+    match ev["ev"].as_str().unwrap_or("") {
+        "sync" => {
+            let empty = vec![];
+            let list = ev["sessions"].as_array().unwrap_or(&empty);
+            let mut outputs = vec![];
+            let mut gone = vec![];
+            if let Ok(mut map) = mirrors().lock() {
+                let mut next = HashMap::new();
+                for s in list {
+                    let sid = s["taskId"].as_str().unwrap_or("").to_string();
+                    let data = s["data"].as_str().unwrap_or("").to_string();
+                    let end = s["end"].as_u64().unwrap_or(0);
+                    let known = map.get(&sid).map(|m| m.scrollback.total).unwrap_or(0);
+                    if let Some((offset, missed)) = catch_up(&data, end, known) {
+                        outputs.push(OutputEvent { task_id: sid.clone(), offset, data: missed });
+                    }
+                    let seen = map.get(&sid).and_then(|m| m.seen);
+                    let quiet = s["quietMs"].as_u64().map(std::time::Duration::from_millis);
+                    let mut m = Mirror::new(s["cwd"].as_str().unwrap_or("").into(), as_pid(&s["pid"]));
+                    m.seen = seen;
+                    m.scrollback = Scrollback::restored(data, end, quiet);
+                    next.insert(sid, m);
+                }
+                gone = map.keys().filter(|k| !next.contains_key(*k)).cloned().collect();
+                *map = next;
+            }
+            for o in outputs {
+                let _ = app.emit("terminal-output", o);
+            }
+            for task_id in gone {
+                let _ = app.emit("terminal-exit", ExitEvent { task_id, code: None });
+            }
+        }
+        "started" => {
+            if let Ok(mut map) = mirrors().lock() {
+                map.insert(id, Mirror::new(ev["cwd"].as_str().unwrap_or("").into(), as_pid(&ev["pid"])));
+            }
+        }
+        "output" => {
+            let offset = ev["offset"].as_u64().unwrap_or(0);
+            let data = ev["data"].as_str().unwrap_or("").to_string();
+            let fresh = match mirrors().lock() {
+                Ok(mut map) => {
+                    let m = map.entry(id.clone()).or_insert_with(|| Mirror::new(String::new(), None));
+                    // A chunk the sync already carried arrives again: skip it.
+                    if offset < m.scrollback.total {
+                        false
+                    } else {
+                        m.scrollback.push(&data, ptyd::SCROLLBACK_LIMIT);
+                        true
+                    }
+                }
+                Err(_) => false,
+            };
+            if fresh {
+                let _ = app.emit("terminal-output", OutputEvent { task_id: id, offset, data });
+            }
+        }
+        "exit" => {
+            if let Ok(mut map) = mirrors().lock() {
+                map.remove(&id);
+            }
+            let code = ev["code"].as_u64().map(|c| c as u32);
+            let _ = app.emit("terminal-exit", ExitEvent { task_id: id, code });
+        }
+        _ => {}
+    }
+}
+
+/// Output a window missed while this process was not following the daemon: what
+/// `data` (the daemon's last bytes, ending at stream offset `end`) holds past `known`.
+pub fn catch_up(data: &str, end: u64, known: u64) -> Option<(u64, String)> {
+    if end <= known || data.is_empty() {
+        return None;
+    }
+    let start = end.saturating_sub(data.len() as u64);
+    if known <= start {
+        return Some((start, data.to_string()));
+    }
+    let skip = (known - start) as usize;
+    data.get(skip..).filter(|s| !s.is_empty()).map(|s| (known, s.to_string()))
+}
+
+/// Attaches to the ticket's running shell, or has the terminal daemon start one in `cwd`.
+pub fn open(task_id: &str, cwd: PathBuf, env: Vec<(String, String)>, cols: u16, rows: u16) -> Result<Snapshot, String> {
+    let argv = default_shell();
+    let reply = call(json!({"op": "open", "taskId": task_id, "cwd": cwd.to_string_lossy(), "argv": argv, "env": env, "cols": cols, "rows": rows}))?;
+    let snap: Snapshot = serde_json::from_value(reply).map_err(|e| format!("bad reply from the terminal daemon: {e}"))?;
+    if let Ok(mut map) = mirrors().lock() {
+        map.entry(task_id.to_string()).or_insert_with(|| Mirror::new(snap.cwd.clone(), None));
+    }
+    Ok(snap)
 }
 
 pub fn write(task_id: &str, data: &str) -> Result<(), String> {
-    let mut map = sessions().lock().map_err(|e| e.to_string())?;
-    let s = map.get_mut(task_id).ok_or("terminal is not running")?;
-    s.writer.write_all(data.as_bytes()).map_err(|e| e.to_string())?;
-    s.writer.flush().map_err(|e| e.to_string())
+    call(json!({"op": "write", "taskId": task_id, "data": data})).map(|_| ())
 }
 
 pub fn resize(task_id: &str, cols: u16, rows: u16) -> Result<(), String> {
-    let map = sessions().lock().map_err(|e| e.to_string())?;
-    if let Some(s) = map.get(task_id) {
-        s.master.resize(size(cols, rows)).map_err(|e| e.to_string())?;
-    }
-    Ok(())
+    call(json!({"op": "resize", "taskId": task_id, "cols": cols, "rows": rows})).map(|_| ())
 }
 
 /// Stops the ticket's shell; the exit event follows when it is gone.
 pub fn close(task_id: &str) -> Result<bool, String> {
-    let mut map = sessions().lock().map_err(|e| e.to_string())?;
-    match map.get_mut(task_id) {
-        Some(s) => {
-            let _ = s.killer.kill();
-            Ok(true)
-        }
-        None => Ok(false),
-    }
+    call(json!({"op": "close", "taskId": task_id})).map(|v| v["closed"].as_bool().unwrap_or(false))
 }
 
 /// Readable last lines of terminal output for a small preview: colour and cursor codes
@@ -509,49 +580,40 @@ pub fn harness_key(label: &str) -> Option<&'static str> {
 }
 
 fn tails_locked(n: usize, newly_seen: &mut Vec<(String, &'static str, String)>) -> HashMap<String, TerminalTail> {
-    let Ok(map) = sessions().lock() else { return HashMap::new() };
+    let Ok(mut map) = mirrors().lock() else { return HashMap::new() };
     let procs = if map.is_empty() { vec![] } else { process_table() };
-    map.iter()
-        .filter_map(|(id, s)| {
-            let sb = s.scrollback.lock().ok()?;
+    map.iter_mut()
+        .map(|(id, s)| {
+            let sb = &s.scrollback;
             let quiet_secs = sb.last_output.map(|t| t.elapsed().as_secs()).unwrap_or(u64::MAX / 2);
             let recent = tail_lines(&sb.data, ATTENTION_LINES.max(n));
             let state = attention(&recent, quiet_secs);
             let skip = recent.len().saturating_sub(n);
             let harness = s.pid.and_then(|pid| detect_harness(&procs, pid));
-            if let Ok(mut seen) = s.seen.lock() {
-                if *seen != harness {
-                    if let Some(key) = harness.and_then(harness_key) {
-                        newly_seen.push((id.clone(), key, s.cwd.clone()));
-                    }
-                    *seen = harness;
+            if s.seen != harness {
+                if let Some(key) = harness.and_then(harness_key) {
+                    newly_seen.push((id.clone(), key, s.cwd.clone()));
                 }
+                s.seen = harness;
             }
             // No harness and quiet: the user is at the shell prompt, not being asked anything.
             let state = if harness.is_none() && state != "working" { "idle" } else { state };
-            Some((id.clone(), TerminalTail { lines: recent[skip..].to_vec(), state, quiet_secs, harness }))
+            (id.clone(), TerminalTail { lines: recent[skip..].to_vec(), state, quiet_secs, harness })
         })
         .collect()
 }
 
 /// Ids of tickets that have a running shell.
 pub fn running() -> Vec<String> {
-    sessions().lock().map(|m| m.keys().cloned().collect()).unwrap_or_default()
-}
-
-/// Stops every shell, so none outlives the app.
-pub fn close_all() {
-    if let Ok(mut map) = sessions().lock() {
-        for s in map.values_mut() {
-            let _ = s.killer.kill();
-        }
-        map.clear();
-    }
+    mirrors().lock().map(|m| m.keys().cloned().collect()).unwrap_or_default()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ptyd::size;
+    use portable_pty::{native_pty_system, CommandBuilder};
+    use std::io::{Read, Write};
 
     #[test]
     fn scrollback_counts_every_byte_and_keeps_the_tail() {
@@ -560,6 +622,25 @@ mod tests {
         assert_eq!(sb.push(" world", 8), 5);
         assert_eq!(sb.total, 11);
         assert_eq!(sb.data, "lo world");
+    }
+
+    #[test]
+    fn catch_up_returns_only_what_was_missed() {
+        // The daemon holds "cdef" ending at offset 6, so it covers offsets 2..6.
+        assert_eq!(catch_up("cdef", 6, 6), None, "nothing new");
+        assert_eq!(catch_up("cdef", 6, 4), Some((4, "ef".into())));
+        assert_eq!(catch_up("cdef", 6, 0), Some((2, "cdef".into())), "older than the window: send all of it");
+        assert_eq!(catch_up("", 6, 0), None);
+        assert_eq!(catch_up("añ", 3, 1), Some((1, "ñ".into())));
+        assert_eq!(catch_up("añ", 3, 2), None, "never split a character");
+    }
+
+    #[test]
+    fn restored_scrollback_keeps_offsets_and_quiet_time() {
+        let sb = Scrollback::restored("abc".into(), 10, Some(std::time::Duration::from_secs(5)));
+        assert_eq!(sb.total, 10);
+        assert!(sb.last_output.unwrap().elapsed().as_secs() >= 5);
+        assert!(Scrollback::restored(String::new(), 0, None).last_output.is_none());
     }
 
     #[test]

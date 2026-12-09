@@ -30,3 +30,11 @@ test("switched-off features hide their ticket tabs", () => {
   assert.ok(featureEnabled({ disabledFeatures: ["git"] }, "terminal"));
   assert.ok(featureEnabled(undefined, "gates"));
 });
+
+test("the studies preset keeps epics for modules and drops merge gates", () => {
+  const st = findPreset("studies")!;
+  assert.ok(st.columns.some(c => c.key === "submitted" && !c.isDone), "submitted work is not done until feedback");
+  assert.deepEqual(st.disabledFeatures, ["gates"]);
+  assert.equal(st.workflow, null);
+  assert.ok(visibleDetailTabs({ disabledFeatures: st.disabledFeatures }).includes("plan"));
+});

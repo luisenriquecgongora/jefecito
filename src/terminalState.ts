@@ -163,7 +163,7 @@ export function defaultHarnessKey(sessions: HarnessSession[], lastSeenLabel: str
 export const PREVIEW_LINE_CHOICES = [0, 1, 2, 3, 4, 5, 6, 8, 10, 12];
 
 /** What a ticket's terminal is doing, as the backend reads it every couple of seconds. */
-export type TerminalState = "working" | "waiting" | "plan" | "idle";
+export type TerminalState = "working" | "waiting" | "plan" | "limit" | "idle";
 
 export interface TerminalTail {
   lines: string[];
@@ -191,12 +191,14 @@ export function liveStatus(t: TerminalTail): { label: string; tone: TerminalStat
     working: `${who} · working`,
     waiting: `${who} · needs you`,
     plan: `${who} · plan ready`,
+    limit: `${who} · limit reached`,
     idle: t.harness ? `${who} · idle` : "Shell open",
   }[t.state];
   const title = {
     working: "Printing output right now",
     waiting: "Stopped on a question or confirmation: open the terminal to answer",
     plan: "Proposed a plan and is waiting for approval: open the terminal to review it",
+    limit: "Stopped at a usage or rate limit: hand the ticket to another harness from the terminal's Message box",
     idle: t.harness ? "Running but quiet, with no question showing" : "Shell is open; no harness is running",
   }[t.state];
   return { label, tone: t.state, title };
@@ -204,7 +206,7 @@ export function liveStatus(t: TerminalTail): { label: string; tone: TerminalStat
 
 /** Counts for the board header: how many tickets' terminals need you, have a plan, or are working. */
 export function attentionSummary(tails: Record<string, TerminalTail>, taskIds: Iterable<string>): Record<TerminalState, number> {
-  const out: Record<TerminalState, number> = { working: 0, waiting: 0, plan: 0, idle: 0 };
+  const out: Record<TerminalState, number> = { working: 0, waiting: 0, plan: 0, limit: 0, idle: 0 };
   for (const id of taskIds) {
     const t = tails[id];
     if (t) out[t.state] += 1;
@@ -290,4 +292,23 @@ export function clipboardKey(
 /** A paste with no text (a screenshot on the clipboard) goes to the harness as ^V, which attaches the image. */
 export function pasteHasText(types: readonly string[]): boolean {
   return types.includes("text/plain") || types.includes("text");
+}
+
+/** The harness a stuck ticket is handed to by default: Claude, or Codex when Claude is the one stuck. */
+export function handoffTarget(fromKey: string): string {
+  return fromKey === "claude" ? "codex" : "claude";
+}
+
+/**
+ * First message for the harness taking over: the ticket's continuation prompt plus where the
+ * previous agent's conversation is saved (see transcripts.rs), read before doing anything.
+ */
+export function handoffPrompt(base: string, file: string, fromLabel: string): string {
+  return [
+    base.trim(),
+    "## Hand-off",
+    `The previous agent (${fromLabel}) stopped before finishing, for example at its usage limit. Its conversation and any plans it wrote are saved in this file:`,
+    file,
+    "Read that file first. Then check the repository and git state for what was actually done, and continue from where it stopped. Do not redo finished work.",
+  ].filter(Boolean).join("\n\n");
 }

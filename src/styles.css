@@ -1196,6 +1196,7 @@ input:focus, select:focus, textarea:focus, button:focus { outline: 2px solid var
 .live-badge.working::before { animation: live-pulse 1.2s ease-in-out infinite; }
 .live-badge.waiting { color: #B45309; border-color: #FCD34D; background: #FFFBEB; }
 .live-badge.plan { color: #6D28D9; border-color: #DDD6FE; background: #F5F3FF; }
+.live-badge.limit { color: #B91C1C; border-color: #FECACA; background: #FEF2F2; }
 .live-badge.idle { color: #6B7280; border-color: #E5E7EB; background: #F9FAFB; }
 .live-badge.small { font-size: 9px; padding: 0 5px; margin-left: 4px; }
 .live-summary { display: inline-flex; gap: 4px; }
@@ -1241,3 +1242,7 @@ button.board-preset-card { cursor: pointer; }
 .subtask-list li { padding: 2px 6px; border-radius: 4px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .subtask-list li:hover { background: var(--border); }
 .subtask-list li.done { text-decoration: line-through; color: var(--muted); }
+
+.handoff-group { display: inline-flex; align-items: center; gap: 4px; padding-left: 8px; border-left: 1px solid var(--border); }
+.handoff-group select { width: auto; font-size: 11px; padding: 2px 6px; }
+.handoff-group button { font-size: 11px; padding: 2px 8px; }

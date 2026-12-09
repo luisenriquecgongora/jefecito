@@ -7,6 +7,7 @@ mod deploy;
 mod terminal;
 mod ptyd;
 mod sessions;
+mod transcripts;
 mod screens;
 mod workspace;
 
@@ -407,6 +408,12 @@ async fn harness_resume(task_id: String, harness: String, cwd: String) -> Result
     run_blocking(move || sessions::resolve(&task_id, &harness, &cwd).map_err(Into::into)).await
 }
 
+/// Saves the ticket's latest conversation with a harness as a hand-off file for another harness.
+#[tauri::command]
+async fn harness_handoff(task_id: String, harness: String, cwd: String) -> Result<transcripts::Handoff, ApiError> {
+    run_blocking(move || transcripts::handoff(&task_id, &harness, &cwd).map_err(Into::into)).await
+}
+
 #[tauri::command]
 async fn harness_sessions(task_id: String) -> Result<Vec<sessions::HarnessSession>, ApiError> {
     run_blocking(move || sessions::list(&task_id).map_err(Into::into)).await
@@ -603,6 +610,7 @@ fn main() {
             harness_start,
             harness_resume,
             harness_sessions,
+            harness_handoff,
             set_project_terminal_preview,
             set_project_board,
             list_task_screens,

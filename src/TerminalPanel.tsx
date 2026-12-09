@@ -30,7 +30,11 @@ export function TerminalPanel({ task, onRunningChange, standalone = false, build
   const [promptMode, setPromptMode] = useState<PromptMode>(() => defaultPromptMode(task));
   const [promptFile, setPromptFile] = useState("");
   const [message, setMessage] = useState("");
-  const [useMessage, setUseMessage] = useState(false);
+  // One harness choice drives Start, Resume and Send; it defaults to the one this ticket last ran.
+  const [harnessKey, setHarnessKey] = useState(() => {
+    const last = lastHarness(localStorage, task.id);
+    return HARNESS_LAUNCHERS.find(h => h.label === last)?.key || HARNESS_LAUNCHERS[0].key;
+  });
   const [composerOpen, setComposerOpen] = useState(false);
   const loadPreset = async (mode: PromptMode) => {
     if (!buildPrompt) return;
@@ -131,7 +135,9 @@ export function TerminalPanel({ task, onRunningChange, standalone = false, build
       setError(String(e?.message || e));
     }
   };
-  const sendMessage = !!buildPrompt && useMessage && message.trim().length > 0;
+  const harness = HARNESS_LAUNCHERS.find(h => h.key === harnessKey) || HARNESS_LAUNCHERS[0];
+  const resume = RESUME_LAUNCHERS.find(r => r.harness === harness.label);
+  const ready = status === "running";
   const launch = (command: string) => { api.terminalWrite(task.id, launchKeystrokes(command)).catch(e => setError(String(e?.message || e))); };
   const stop = async () => { await api.terminalClose(task.id).catch(() => false); };
   const restart = async () => {
@@ -146,15 +152,6 @@ export function TerminalPanel({ task, onRunningChange, standalone = false, build
         <span className={`terminal-dot ${status}`} title={status} />
         <span className="mono muted terminal-cwd" title={info?.cwd}>{info ? `${info.shell} · ${info.cwd}` : status === "error" ? "not started" : "starting..."}</span>
         <span style={{ flex: 1 }} />
-        {HARNESS_LAUNCHERS.map(h => (
-          <button
-            key={h.key}
-            className={sendMessage ? "primary" : "ghost"}
-            disabled={status !== "running"}
-            onClick={() => (sendMessage ? launchWithMessage(h.key, message) : launch(h.command))}
-            title={sendMessage ? `Start ${h.label} with the message below` : `Type "${h.command}" in this terminal`}
-          >{sendMessage ? "▶ " : ""}{h.label}</button>
-        ))}
         {status === "running"
           ? <button className="ghost" onClick={stop} title="Stop this ticket's shell">Stop</button>
           : <button className="ghost" onClick={restart} title="Start a new shell">Restart</button>}
@@ -165,42 +162,47 @@ export function TerminalPanel({ task, onRunningChange, standalone = false, build
           </>
         )}
       </div>
-      <div className="terminal-toolbar terminal-prompt-row" title="Reopen a harness's previous conversation in this ticket's folder: its history is kept on disk, so a restart of Jefecito does not lose it">
-        <span className="muted">Resume previous session</span>
-        {RESUME_LAUNCHERS.map(r => {
-          const wasLast = lastHarness(localStorage, task.id) === r.harness;
-          return (
-            <span key={r.harness} className="resume-group">
-              <button className={wasLast ? "primary" : "ghost"} disabled={status !== "running"} onClick={() => launch(r.last)} title={`Type "${r.last}": continue the most recent ${r.harness} conversation in this folder${wasLast ? " (the harness this ticket last ran)" : ""}`}>⟲ {r.harness}</button>
-              {r.pick !== r.last && <button className="ghost resume-pick" disabled={status !== "running"} onClick={() => launch(r.pick)} title={`Type "${r.pick}": choose which ${r.harness} conversation to reopen (use this when several tickets share the folder)`}>…</button>}
-            </span>
-          );
-        })}
+      <div className="terminal-toolbar terminal-prompt-row">
+        <select value={harnessKey} onChange={e => setHarnessKey(e.target.value)} title="Harness used by Start, Resume and Send">
+          {HARNESS_LAUNCHERS.map(h => <option key={h.key} value={h.key}>{h.label}</option>)}
+        </select>
+        <button className="ghost" disabled={!ready} onClick={() => launch(harness.command)} title={`Type "${harness.command}": a new session with no message`}>Start</button>
+        {resume && (
+          <span className="resume-group">
+            <button className="ghost" disabled={!ready} onClick={() => launch(resume.last)} title={`Type "${resume.last}": continue the most recent ${harness.label} conversation in this folder (history is kept on disk, so a Jefecito restart does not lose it)`}>⟲ Resume</button>
+            {resume.pick !== resume.last && <button className="ghost resume-pick" disabled={!ready} onClick={() => launch(resume.pick)} title={`Type "${resume.pick}": choose which conversation to reopen (use this when several tickets share the folder)`}>…</button>}
+          </span>
+        )}
+        {buildPrompt && (
+          <button className="ghost" onClick={() => { const open = !composerOpen; setComposerOpen(open); if (open && !message) loadPreset(promptMode); }} aria-expanded={composerOpen} title="Write or load a first message, then Send starts the harness with it">
+            {composerOpen ? "▾" : "▸"} Message
+          </button>
+        )}
       </div>
-      {buildPrompt && (
+      {buildPrompt && composerOpen && (
         <div className="terminal-composer">
           <div className="terminal-toolbar terminal-prompt-row">
-            <button className="ghost" onClick={() => { const open = !composerOpen; setComposerOpen(open); if (open && !message) loadPreset(promptMode); }} aria-expanded={composerOpen} title="Write or load the first message a harness starts with">
-              {composerOpen ? "▾" : "▸"} Message
-            </button>
-            <select value={promptMode} onChange={e => { setComposerOpen(true); loadPreset(e.target.value as PromptMode); }} title={PROMPT_MODES.find(m => m.key === promptMode)?.title}>
+            <span className="muted">Preset</span>
+            <select value={promptMode} onChange={e => loadPreset(e.target.value as PromptMode)} title={PROMPT_MODES.find(m => m.key === promptMode)?.title}>
               {PROMPT_MODES.map(m => <option key={m.key} value={m.key} title={m.title}>{m.label}</option>)}
             </select>
-            <label className="terminal-use" title="When ticked, the Claude / Antigravity / Codex buttons start the harness with this message">
-              <input type="checkbox" checked={useMessage} onChange={e => { setUseMessage(e.target.checked); if (e.target.checked && !message) loadPreset(promptMode); }} />
-              Start with this message
-            </label>
             {promptFile && <span className="muted mono terminal-prompt-file" title={promptFile}>{promptFile.split(/[\\/]/).pop()}</span>}
+            <span style={{ flex: 1 }} />
+            <button
+              className="primary"
+              disabled={!ready || !message.trim()}
+              onClick={() => launchWithMessage(harness.key, message)}
+              title={`Start ${harness.label} with this message (Ctrl+Enter)`}
+            >Send to {harness.label}</button>
           </div>
-          {composerOpen && (
-            <textarea
-              className="mono terminal-message"
-              rows={6}
-              value={message}
-              onChange={e => setMessage(e.target.value)}
-              placeholder="Pick a preset or type what the harness should do first"
-            />
-          )}
+          <textarea
+            className="mono terminal-message"
+            rows={6}
+            value={message}
+            onChange={e => setMessage(e.target.value)}
+            onKeyDown={e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && ready && message.trim()) { e.preventDefault(); launchWithMessage(harness.key, message); } }}
+            placeholder="Pick a preset or type what the harness should do first"
+          />
         </div>
       )}
       {error && <div className="terminal-error">{error}</div>}

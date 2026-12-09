@@ -1188,7 +1188,6 @@ input:focus, select:focus, textarea:focus, button:focus { outline: 2px solid var
 .board-setting-row label { font-weight: 600; }
 .board-setting-row .muted { font-size: 11px; }
 .terminal-composer { display: grid; gap: 4px; }
-.terminal-use { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; cursor: pointer; }
 .terminal-message { width: 100%; box-sizing: border-box; font-size: 11px; resize: vertical; min-height: 60px; }
 .terminal-panel.standalone .terminal-message { max-height: 30vh; }
 .live-badge { display: inline-flex; align-items: center; gap: 4px; font-size: 10px; font-weight: 600; padding: 1px 7px; border-radius: 999px; border: 1px solid; cursor: pointer; background: #fff; line-height: 1.6; }

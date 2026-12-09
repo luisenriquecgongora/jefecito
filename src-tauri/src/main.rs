@@ -383,6 +383,12 @@ fn terminal_tails(lines: usize) -> std::collections::HashMap<String, terminal::T
     terminal::tails(lines.min(db::MAX_TERMINAL_PREVIEW_LINES as usize))
 }
 
+/// Switches board features off/on and records the preset the board was set up from.
+#[tauri::command]
+async fn set_project_board(id: String, preset: String, disabled_features: Vec<String>) -> Result<Option<Project>, ApiError> {
+    run_blocking(move || db::set_project_board(&id, &preset, &disabled_features).map_err(Into::into)).await
+}
+
 #[tauri::command]
 async fn set_project_terminal_preview(id: String, lines: i64) -> Result<Option<Project>, ApiError> {
     run_blocking(move || db::set_project_terminal_preview(&id, lines).map_err(Into::into)).await
@@ -403,6 +409,12 @@ async fn harness_resume(task_id: String, harness: String, cwd: String) -> Result
 #[tauri::command]
 async fn harness_sessions(task_id: String) -> Result<Vec<sessions::HarnessSession>, ApiError> {
     run_blocking(move || sessions::list(&task_id).map_err(Into::into)).await
+}
+
+/// Fingerprint of the board's data; the UI reloads when it changes (see db::data_stamp).
+#[tauri::command]
+async fn data_stamp() -> Result<String, ApiError> {
+    run_blocking(|| db::data_stamp().map_err(Into::into)).await
 }
 
 #[tauri::command]
@@ -555,10 +567,12 @@ fn main() {
             open_terminal_window,
             write_ticket_prompt,
             terminal_tails,
+            data_stamp,
             harness_start,
             harness_resume,
             harness_sessions,
             set_project_terminal_preview,
+            set_project_board,
             list_task_screens,
             add_task_screen_file,
             add_task_screen_data,

@@ -22,6 +22,10 @@ export interface Project {
   devBranch: string;
   /** Lines of a running terminal shown on this board's cards (0 = off). */
   terminalPreviewLines: number;
+  /** Board features switched off (see src/boardPresets.ts); empty = everything on. */
+  disabledFeatures: string[];
+  /** The preset this board was last set up from ("" = none). */
+  boardPreset: string;
   protectedBranches: string;
   createdAt: string;
   updatedAt: string;

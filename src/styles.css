@@ -1204,3 +1204,15 @@ input:focus, select:focus, textarea:focus, button:focus { outline: 2px solid var
 .resume-group { display: inline-flex; }
 .resume-group .resume-pick { padding-left: 5px; padding-right: 5px; margin-left: -1px; }
 .terminal-note { font-size: 11px; padding: 2px 4px; }
+.board-presets { display: grid; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--border); }
+.board-presets-head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; font-size: 12px; }
+.board-presets-head .muted { font-size: 11px; }
+.board-preset-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 8px; }
+.board-preset-card { display: grid; gap: 4px; align-content: start; text-align: left; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); font-size: 12px; font-weight: 400; }
+.board-preset-card .muted { font-size: 11px; line-height: 1.35; }
+.board-preset-card .board-preset-cols { font-size: 10px; }
+.board-preset-card.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+button.board-preset-card { cursor: pointer; }
+.board-preset-card > button { justify-self: start; margin-top: 2px; }
+.board-feature-toggles { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; font-size: 12px; }
+.board-feature-toggles label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }

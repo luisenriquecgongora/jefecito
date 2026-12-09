@@ -7,7 +7,7 @@ import { api } from "./api";
 import { Task } from "./types";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebglAddon } from "@xterm/addon-webgl";
-import { chunksAfterSnapshot, clipboardKey, pasteHasText, defaultPromptMode, HARNESS_LAUNCHERS, lastHarness, launchKeystrokes, PROMPT_MODES, PromptMode, promptLaunchCommand, RESUME_LAUNCHERS, resumeCommand, startCommand, defaultHarnessKey, TERMINAL_OPTIONS, TerminalChunk, terminalWindowTitle } from "./terminalState";
+import { chunksAfterSnapshot, clipboardKey, handoffPrompt, handoffTarget, pasteHasText, defaultPromptMode, HARNESS_LAUNCHERS, lastHarness, launchKeystrokes, PROMPT_MODES, PromptMode, promptLaunchCommand, RESUME_LAUNCHERS, resumeCommand, startCommand, defaultHarnessKey, TERMINAL_OPTIONS, TerminalChunk, terminalWindowTitle } from "./terminalState";
 
 type Status = "connecting" | "running" | "exited" | "error";
 
@@ -47,6 +47,26 @@ export function TerminalPanel({ task, onRunningChange, standalone = false, build
     return () => { live = false; };
   }, [task.id]);
   const [composerOpen, setComposerOpen] = useState(false);
+  // Hand-off: the harness that got stuck (for example at its usage limit) and whose conversation was loaded.
+  const [handoffFromKey, setHandoffFromKey] = useState("");
+  const [handoffLoaded, setHandoffLoaded] = useState(false);
+  const loadHandoff = async () => {
+    if (!buildPrompt || !info) return;
+    const from = handoffFromKey || harnessKey;
+    const fromLabel = HARNESS_LAUNCHERS.find(h => h.key === from)?.label || from;
+    setError("");
+    try {
+      const saved = await api.harnessHandoff(task.id, from, info.cwd);
+      const base = await buildPrompt("continuation");
+      setHandoffFromKey(from);
+      setPromptMode("continuation");
+      setMessage(handoffPrompt(base, saved.path, fromLabel));
+      setHandoffLoaded(true);
+      harnessPicked.current = true;
+      if (harnessKey === from) setHarnessKey(handoffTarget(from));
+      setResumeNote(`${fromLabel} conversation ${saved.sessionId.slice(0, 8)}… saved for the hand-off: ${saved.turns} messages${saved.notes ? ` and ${saved.notes} plan file${saved.notes > 1 ? "s" : ""}` : ""}. Send stops ${fromLabel} first.`);
+    } catch (e: any) { setError(String(e?.message || e)); }
+  };
   const loadPreset = async (mode: PromptMode) => {
     if (!buildPrompt) return;
     setPromptMode(mode);
@@ -150,6 +170,14 @@ export function TerminalPanel({ task, onRunningChange, standalone = false, build
     if (!info) return;
     setError("");
     try {
+      if (handoffLoaded) {
+        // The stuck harness still owns the terminal: Ctrl+C twice exits Claude, Codex and Antigravity.
+        await api.terminalWrite(task.id, "\x03");
+        await new Promise(r => setTimeout(r, 400));
+        await api.terminalWrite(task.id, "\x03");
+        await new Promise(r => setTimeout(r, 1500));
+        setHandoffLoaded(false);
+      }
       const path = await api.writeTicketPrompt(task.id, text);
       const started = await api.harnessStart(task.id, harnessKey, info.cwd);
       const command = promptLaunchCommand(harnessKey, info.shell, path, started.sessionId);
@@ -236,6 +264,13 @@ export function TerminalPanel({ task, onRunningChange, standalone = false, build
             <select value={promptMode} onChange={e => loadPreset(e.target.value as PromptMode)} title={PROMPT_MODES.find(m => m.key === promptMode)?.title}>
               {PROMPT_MODES.map(m => <option key={m.key} value={m.key} title={m.title}>{m.label}</option>)}
             </select>
+            <span className="handoff-group" title="When a harness is stuck (for example at its usage limit): save its conversation and load a message that hands the ticket to the harness chosen above">
+              <span className="muted">Hand off from</span>
+              <select value={handoffFromKey || harnessKey} onChange={e => setHandoffFromKey(e.target.value)}>
+                {HARNESS_LAUNCHERS.map(h => <option key={h.key} value={h.key}>{h.label}</option>)}
+              </select>
+              <button className="ghost" disabled={!info} onClick={loadHandoff}>Load</button>
+            </span>
             {promptFile && <span className="muted mono terminal-prompt-file" title={promptFile}>{promptFile.split(/[\\/]/).pop()}</span>}
             <span style={{ flex: 1 }} />
             <button

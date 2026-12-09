@@ -45,3 +45,12 @@ test("the settings bar names the preset and counts the features that are on", ()
   assert.equal(presetSummary({ boardPreset: "gone", disabledFeatures: ["epics", "plan"] }), "None · 4 of 6 features on");
   assert.equal(presetSummary(null), "None · 6 of 6 features on");
 });
+
+test("the content calendar goes from ideas to published, with campaigns as epics and no repos", () => {
+  const cc = findPreset("content")!;
+  assert.deepEqual(cc.columns.map(c => c.label), ["Ideas", "Drafting", "Review", "Scheduled", "Published", "Dropped"]);
+  assert.ok(cc.columns.find(c => c.key === "scheduled" && !c.isDone), "scheduled is not published yet");
+  assert.equal(cc.workflow, null);
+  assert.deepEqual(visibleDetailTabs({ disabledFeatures: cc.disabledFeatures }), ["details", "updates", "terminal", "screens"]);
+  assert.ok(featureEnabled({ disabledFeatures: cc.disabledFeatures }, "epics"));
+});

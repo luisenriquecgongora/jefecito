@@ -139,6 +139,25 @@ pub fn record_seen(task_id: &str, harness: &str, cwd: &str) {
 }
 
 /// Every harness session on record for a ticket, most recent first.
+/// The latest known conversation of each ticket started in the last `hours`, newest first:
+/// what a startup can offer to resume when the ticket's shell is gone.
+pub fn recent(hours: i64) -> Result<Vec<HarnessSession>, String> {
+    let conn = db::open().map_err(|e| e.to_string())?;
+    ensure_table(&conn).map_err(|e| e.to_string())?;
+    let since = epoch_now() - hours * 3600;
+    let mut stmt = conn
+        .prepare("SELECT * FROM task_harness_sessions WHERE session_id <> '' AND started_epoch >= ?1 ORDER BY started_epoch DESC")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt.query_map(params![since], row_to_session).map_err(|e| e.to_string())?;
+    Ok(latest_per_task(rows.filter_map(Result::ok).map(|(s, _)| s).collect()))
+}
+
+/// Keeps the first (newest) session of each ticket, in order.
+pub fn latest_per_task(sessions: Vec<HarnessSession>) -> Vec<HarnessSession> {
+    let mut seen = std::collections::HashSet::new();
+    sessions.into_iter().filter(|s| seen.insert(s.task_id.clone())).collect()
+}
+
 pub fn list(task_id: &str) -> Result<Vec<HarnessSession>, String> {
     let conn = db::open().map_err(|e| e.to_string())?;
     ensure_table(&conn).map_err(|e| e.to_string())?;
@@ -343,6 +362,13 @@ pub fn count_mentions(p: &Path, task_id: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn latest_per_task_keeps_each_tickets_newest() {
+        let s = |t: &str, h: &str| HarnessSession { task_id: t.into(), harness: h.into(), session_id: "x".into(), cwd: String::new(), started_at: String::new(), updated_at: String::new(), source: "launched".into() };
+        let out = latest_per_task(vec![s("A", "agy"), s("B", "claude"), s("A", "claude")]);
+        assert_eq!(out.iter().map(|x| (x.task_id.as_str(), x.harness.as_str())).collect::<Vec<_>>(), vec![("A", "agy"), ("B", "claude")]);
+    }
     use std::thread::sleep;
 
     fn temp_stores(tag: &str) -> (PathBuf, Stores) {

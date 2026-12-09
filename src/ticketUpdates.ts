@@ -161,6 +161,19 @@ export function buildLatestUpdates(
         badge: "NOTE",
         badgeTone: "info",
       });
+    } else if (type === "limit_reached" || type === "handoff") {
+      const limit = type === "limit_reached";
+      items.push({
+        id: `ev-${ev.id}`,
+        category: "note",
+        title: limit ? "Usage limit reached" : "Handed off",
+        body: noteText,
+        actor: ev.actor || "jefecito",
+        harness: ev.harness || "",
+        timestamp: ev.createdAt,
+        badge: limit ? "LIMIT" : "HAND-OFF",
+        badgeTone: limit ? "danger" : "accent",
+      });
     } else if (type === "claimed") {
       items.push({
         id: `ev-${ev.id}`,

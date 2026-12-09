@@ -11,6 +11,7 @@ import { PRIORITY_LABELS } from "./priority";
 import { TerminalPanel } from "./TerminalPanel";
 import { rememberTab, tabForTicket } from "./detailTabMemory";
 import { isEditingField, LIVE_REFRESH_MS, liveRefreshAction } from "./liveRefresh";
+import { BOARD_FEATURES, BOARD_PRESETS, BoardFeature, featureEnabled, findPreset, visibleDetailTabs } from "./boardPresets";
 import { attentionSummary, liveStatus, presetPrompt, PREVIEW_LINE_CHOICES, rememberHarness, sameTails, TerminalTail, withRunning } from "./terminalState";
 import { ScreensPanel } from "./ScreensPanel";
 import { GraphMode, GraphView } from "./GraphView";
@@ -150,12 +151,11 @@ export default function App() {
   const [showHistoryDetail, setShowHistoryDetail] = useState(false);
   const [detailTab, setDetailTab] = useState<DetailTab>("details");
   // Each ticket opens on the tab last chosen on it (Details if none), not on whatever the previous ticket showed.
-  const DETAIL_TABS: DetailTab[] = ["details", "plan", "updates", "git", "terminal", "screens"];
   const chooseTab = (tab: DetailTab, taskId: string | null = selectedId) => {
     if (taskId) rememberTab(localStorage, taskId, tab);
     setDetailTab(tab);
   };
-  useEffect(() => { if (selectedId) setDetailTab(tabForTicket(localStorage, selectedId, DETAIL_TABS)); }, [selectedId]); // eslint-disable-line
+  useEffect(() => { if (selectedId) setDetailTab(tabForTicket(localStorage, selectedId, visibleDetailTabs(activeProject))); }, [selectedId]); // eslint-disable-line
   const [detailFull, setDetailFull] = useState(false); // ticket panel fills the window
   const [panelWidth, setPanelWidth] = useState(() => parseSavedWidth(localStorage.getItem(PANEL_WIDTH_KEY), window.innerWidth));
   const [resizingPanel, setResizingPanel] = useState(false);
@@ -209,6 +209,8 @@ export default function App() {
   const [projectName, setProjectName] = useState("");
   const [projectPrefix, setProjectPrefix] = useState("");
   const [projectPaths, setProjectPaths] = useState("");
+  const [newBoardPreset, setNewBoardPreset] = useState("ecosystem");
+  const [presetNotice, setPresetNotice] = useState("");
   const [newPathInput, setNewPathInput] = useState("");
   const [copiedId, setCopiedId] = useState("");
   const [copyMode, setCopyMode] = useState<CopyMode>("prompt");
@@ -295,6 +297,13 @@ export default function App() {
 
   const selected = useMemo(() => tasks.find(t => t.id === selectedId) || allProjectTasks.find(t => t.id === selectedId) || null, [tasks, allProjectTasks, selectedId]);
   const activeProject = useMemo(() => projects.find(p => p.id === activeProjectId) || projects[0] || null, [projects, activeProjectId]);
+  // Simple boards switch features off (see boardPresets.ts); hidden views fall back to ones that exist.
+  const feat = (k: BoardFeature) => featureEnabled(activeProject, k);
+  useEffect(() => {
+    if (!visibleDetailTabs(activeProject).includes(detailTab)) setDetailTab("details");
+    if ((scope === "epics" && !feat("epics")) || (scope === "delivery" && !feat("git"))) setScope("tasks");
+    if (groupBy === "epic" && !feat("epics")) setGroupBy("none");
+  }, [activeProject, detailTab, scope, groupBy]); // eslint-disable-line
   const statuses = useMemo(() => (activeProject?.statuses?.length ? [...activeProject.statuses].sort((a,b)=>a.position-b.position) : DEFAULT_STATUSES), [activeProject]);
   const smap = useMemo(() => statusMap(statuses), [statuses]);
   const boardStatuses = useMemo(() => statuses.map(s=>s.key), [statuses]);
@@ -311,6 +320,7 @@ export default function App() {
     setCopyColumnsNotice("");
     setWorkflowCopiedFromName("");
     setPendingMigration(null);
+    setPresetNotice("");
     setShowWorkflow(true);
   }
 
@@ -630,12 +640,50 @@ export default function App() {
     } catch (e: any) { setErr(String(e?.message || e)); }
   }
 
+  /** Saves a preset's workflow rules, feature switches and card preview on a board (columns are separate). */
+  async function applyPresetSettings(projectId: string, presetKey: string) {
+    const bp = findPreset(presetKey);
+    if (!bp) return;
+    const wf = bp.workflow ? WORKFLOW_PRESETS[bp.workflow] : null;
+    await api.setProjectWorkflowPolicy(projectId, wf?.policy || "", bp.workflow || "custom", wf?.devBranch || "", wf?.protectedBranches || "");
+    await api.setProjectTerminalPreview(projectId, bp.terminalPreviewLines);
+    await api.setProjectBoard(projectId, bp.key, bp.disabledFeatures);
+  }
+
+  /** Board settings: apply a preset now; its columns go through the usual review / move-tickets step. */
+  async function applyBoardPreset(presetKey: string) {
+    const bp = findPreset(presetKey);
+    if (!bp || !activeProject) return;
+    try {
+      await applyPresetSettings(activeProject.id, bp.key);
+      setWorkflowDraft(bp.columns.map(c => ({ ...c })));
+      setWorkflowCopiedFromName(`${bp.label} preset`);
+      setPresetNotice(`Applied "${bp.label}": workflow rules and features are saved. Its ${bp.columns.length} columns are loaded below; review them, then move existing tickets.`);
+      await refresh(selectedId);
+    } catch (e: any) { setErr(String(e?.message || e)); }
+  }
+
+  async function toggleBoardFeature(key: BoardFeature, on: boolean) {
+    if (!activeProject) return;
+    const current = activeProject.disabledFeatures || [];
+    const next = on ? current.filter(f => f !== key) : [...current, key];
+    try {
+      const p = await api.setProjectBoard(activeProject.id, activeProject.boardPreset || "", next);
+      if (p) setProjects(ps => ps.map(x => (x.id === p.id ? p : x)));
+    } catch (e: any) { setErr(String(e?.message || e)); }
+  }
+
   async function createProject() {
     const name = projectName.trim(); if (!name) return;
     try {
       const paths = projectPaths.split(/[\n,]/).map(s=>s.trim()).filter(Boolean);
       const ticketPrefix = sanitizePrefix(projectPrefix) || suggestPrefixFromName(name);
       const p = await api.createProject({ name, paths, ticketPrefix });
+      const bp = findPreset(newBoardPreset);
+      if (bp) {
+        await api.setProjectStatuses(p.id, bp.columns);
+        await applyPresetSettings(p.id, bp.key);
+      }
       setProjectName(""); setProjectPrefix(""); setProjectPaths(""); setShowProjectForm(false);
       await api.setActiveProject(p.id);
       await refresh(null, p.id);
@@ -918,7 +966,7 @@ export default function App() {
             ["epics", "Epics", railCounts.epics, "Feature rollups and child task progress"],
             ["tasks", "Tasks", railCounts.tasks, "All open tickets (switch between Board and List in header)"],
             ["delivery", "Delivery", null, "In flight, promotion matrix, and commit graph across repos"],
-          ] as const).map(([k, label, count, hint]) => (
+          ] as const).filter(([k]) => (k !== "epics" || feat("epics")) && (k !== "delivery" || feat("git"))).map(([k, label, count, hint]) => (
             <button
               key={k}
               className={`nav-item ${scope === k ? "active" : ""}`}
@@ -953,7 +1001,7 @@ export default function App() {
               {scope === "epics" && <span className="pill">{railCounts.epics} active</span>}
               {(scope === "now" || scope === "tasks" || scope === "archive") && <span className="pill">{visible.length} tasks</span>}
               <span className="pill">{activeProject?.name || "Project"}</span>
-              {(() => {
+              {feat("terminal") && (() => {
                 const c = attentionSummary(terminalTails, tasks.map(t => t.id));
                 if (!c.working && !c.waiting && !c.plan && !c.idle) return null;
                 return (
@@ -988,7 +1036,7 @@ export default function App() {
                     <button type="button" className={layout === "board" ? "active" : ""} onClick={() => setLayout("board")}>Board</button>
                     <button type="button" className={layout === "list" ? "active" : ""} onClick={() => setLayout("list")}>List</button>
                   </div>
-                  {layout === "board" && epicSummaries.length > 0 && (
+                  {layout === "board" && epicSummaries.length > 0 && feat("epics") && (
                     <button
                       type="button"
                       className={groupBy === "epic" ? "primary" : "ghost"}
@@ -1103,12 +1151,12 @@ export default function App() {
                     {t.parentId && groupBy !== "epic" && <span className="mono" title={`Part of ${t.parentId}${projectTasks.find(x=>x.id===t.parentId)?.title ? ": " + projectTasks.find(x=>x.id===t.parentId)?.title : ""}`} style={{color:"#7c3aed"}}>↳ {t.parentId}</span>}
                     <PriorityBadge priority={t.priority} quiet />
                     <span className="mono">{t.id}</span>
-                    {t.repoPath && <span title={t.repoPath}>{relRepo(t.repoPath)}</span>}
-                    {t.branch && <span className="mono" title={t.branch}>⎇ {t.branch}</span>}
+                    {feat("git") && t.repoPath && <span title={t.repoPath}>{relRepo(t.repoPath)}</span>}
+                    {feat("git") && t.branch && <span className="mono" title={t.branch}>⎇ {t.branch}</span>}
                     {isOrphan && <span className="badge" style={{borderColor:"#F2C6C2",background:"#FFF1F0",color:"#B42318"}}>{t.status}</span>}
                   </div>
                   {t.claimedBy && <div className="card-meta"><span className="badge" style={{borderColor:"#F0C9B5",background:"#FFF4ED",color:"#9A3412"}}>claimed: {t.claimedBy}</span></div>}
-                  {terminalTails[t.id] && (() => {
+                  {feat("terminal") && terminalTails[t.id] && (() => {
                     const tail = terminalTails[t.id];
                     const st = liveStatus(tail);
                     const open = (e: { stopPropagation: () => void }) => { e.stopPropagation(); rememberTab(localStorage, t.id, "terminal"); setSelectedId(t.id); setDetailTab("terminal"); };
@@ -1602,7 +1650,7 @@ export default function App() {
               >
                 <span>Details</span>
               </button>
-              <button
+              {feat("plan") && (<button
                 type="button"
                 role="tab"
                 aria-selected={detailTab === "plan"}
@@ -1612,7 +1660,7 @@ export default function App() {
               >
                 <span>Plan</span>
                 {plan?.content.trim() ? <span className="detail-tab-badge">●</span> : null}
-              </button>
+              </button>)}
               <button
                 type="button"
                 role="tab"
@@ -1623,7 +1671,7 @@ export default function App() {
                 <span title="Latest Updates">Updates</span>
                 <span className="detail-tab-badge">{latestUpdates.length}</span>
               </button>
-              <button
+              {feat("git") && (<button
                 type="button"
                 role="tab"
                 aria-selected={detailTab === "git"}
@@ -1632,8 +1680,8 @@ export default function App() {
               >
                 <span title="Git &amp; Log">Git</span>
                 <span className="detail-tab-badge">{linkedCommitCount || gitHistory.length}</span>
-              </button>
-              <button
+              </button>)}
+              {feat("terminal") && (<button
                 type="button"
                 role="tab"
                 aria-selected={detailTab === "terminal"}
@@ -1645,8 +1693,8 @@ export default function App() {
                 {terminalTails[selected.id]
                   ? <span className={`live-badge small ${terminalTails[selected.id].state}`} title={liveStatus(terminalTails[selected.id]).title}>{liveStatus(terminalTails[selected.id]).label}</span>
                   : runningTerminals.includes(selected.id) ? <span className="detail-tab-badge" title="Shell running">●</span> : null}
-              </button>
-              <button
+              </button>)}
+              {feat("screens") && (<button
                 type="button"
                 role="tab"
                 aria-selected={detailTab === "screens"}
@@ -1656,7 +1704,7 @@ export default function App() {
               >
                 <span>Screens</span>
                 {screenCount > 0 ? <span className="detail-tab-badge">{screenCount}</span> : null}
-              </button>
+              </button>)}
             </TabStrip>
 
             {detailTab === "details" && (
@@ -1677,7 +1725,7 @@ export default function App() {
                   >
                     {showCopyPreview ? "Hide preview" : "Preview"}
                   </button>
-                  <button
+                  {feat("gates") && (<button
                     type="button"
                     className="ghost"
                     title="Request a human confirmation gate for this ticket"
@@ -1689,7 +1737,7 @@ export default function App() {
                     }}
                   >
                     ⏳ Gate
-                  </button>
+                  </button>)}
                 </div>
                 <div style={{fontSize:11, color:"var(--muted)", marginTop:-4}} title={COPY_MODE_INFO[copyMode].contains}>
                   <strong>Use when:</strong> {COPY_MODE_INFO[copyMode].useWhen}
@@ -2174,6 +2222,22 @@ export default function App() {
           <div className="palette" style={{width:"min(760px,calc(100vw - 24px))"}} onClick={e=>e.stopPropagation()}>
             <div style={{padding:14, borderBottom:"1px solid var(--border)", fontWeight:600}}>New project</div>
             <div style={{padding:14, display:"grid", gap:10}}>
+              <div className="field">
+                <label>Board preset</label>
+                <div className="board-preset-cards">
+                  {BOARD_PRESETS.map(bp => (
+                    <button type="button" key={bp.key} className={`board-preset-card ${newBoardPreset === bp.key ? "active" : ""}`} onClick={() => setNewBoardPreset(bp.key)} aria-pressed={newBoardPreset === bp.key}>
+                      <strong>{bp.label}</strong>
+                      <span className="muted">{bp.forWhat}</span>
+                      <span className="mono muted board-preset-cols">{bp.columns.map(c => c.label).join(" · ")}</span>
+                    </button>
+                  ))}
+                  <button type="button" className={`board-preset-card ${newBoardPreset === "" ? "active" : ""}`} onClick={() => setNewBoardPreset("")} aria-pressed={newBoardPreset === ""}>
+                    <strong>Blank default</strong>
+                    <span className="muted">The standard columns, every feature on; configure later</span>
+                  </button>
+                </div>
+              </div>
               <div style={{display:"grid", gridTemplateColumns:"1fr 220px", gap:10}}>
                 <div className="field"><label>Name</label><input autoFocus value={projectName} onChange={e=>setProjectName(e.target.value)} placeholder="Project name..." /></div>
                 <div className="field">
@@ -2404,6 +2468,37 @@ export default function App() {
                     <label style={{fontSize:11, display:"flex", alignItems:"center", gap:3}}><input type="checkbox" checked={st.isCancelled} onChange={e=>{ const v=[...workflowDraft]; v[i]={...v[i], isCancelled:e.target.checked, isDone:e.target.checked?false:v[i].isDone}; setWorkflowDraft(v); }} /> cancel</label>
                     <button className="ghost" title="Remove column" style={{color:"var(--red)", fontWeight:700, padding:"2px 6px", fontSize:13}} onClick={()=>{ if(!confirm(`Remove column "${st.label}" from workflow draft? Save settings to apply.`)) return; setWorkflowDraft(workflowDraft.filter((_,j)=>j!==i)); }}>×</button>
                   </div>
+                ))}
+              </div>
+            </div>
+            <div className="board-presets">
+              <div className="board-presets-head">
+                <strong>Board preset</strong>
+                <span className="muted">Columns, workflow rules and features in one step. Applying copies the preset onto this board; other boards are not affected.</span>
+              </div>
+              <div className="board-preset-cards">
+                {BOARD_PRESETS.map(bp => (
+                  <div key={bp.key} className={`board-preset-card ${activeProject?.boardPreset === bp.key ? "active" : ""}`}>
+                    <strong>{bp.label}{activeProject?.boardPreset === bp.key ? " · current" : ""}</strong>
+                    <span className="muted">{bp.forWhat}</span>
+                    <span className="mono muted board-preset-cols">{bp.columns.map(c => c.label).join(" · ")}</span>
+                    <button type="button" className="ghost" onClick={() => applyBoardPreset(bp.key)}>Apply</button>
+                  </div>
+                ))}
+              </div>
+              {presetNotice && (
+                <div className="workflow-copy-notice" style={{display:"flex", alignItems:"center", justifyContent:"space-between", gap:8, flexWrap:"wrap"}}>
+                  <span>{presetNotice}</span>
+                  <button type="button" className="primary" style={{fontSize:11, padding:"4px 10px", flexShrink:0}} onClick={() => { setPresetNotice(""); handleSaveWorkflow(true); }}>Next: Move Tickets →</button>
+                </div>
+              )}
+              <div className="board-feature-toggles">
+                <span className="muted">Features on this board:</span>
+                {BOARD_FEATURES.map(f => (
+                  <label key={f.key} title={f.hint}>
+                    <input type="checkbox" checked={feat(f.key)} onChange={e => toggleBoardFeature(f.key, e.target.checked)} />
+                    {f.label}
+                  </label>
                 ))}
               </div>
             </div>

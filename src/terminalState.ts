@@ -122,12 +122,52 @@ export function promptLaunchCommand(harnessKey: string, shell: string, path: str
 /** Choices for a board's "terminal preview on cards" setting. */
 export const PREVIEW_LINE_CHOICES = [0, 1, 2, 3, 4, 5, 6, 8, 10, 12];
 
-/** True when two tail snapshots show the same text, so the board need not re-render. */
-export function sameTails(a: Record<string, string[]>, b: Record<string, string[]>): boolean {
+/** What a ticket's terminal is doing, as the backend reads it every couple of seconds. */
+export type TerminalState = "working" | "waiting" | "plan" | "idle";
+
+export interface TerminalTail {
+  lines: string[];
+  state: TerminalState;
+  quietSecs: number;
+  /** Claude, Codex, Antigravity... when one runs under the ticket's shell. */
+  harness: string | null;
+}
+
+/** True when two snapshots look the same on the board (quiet time alone does not re-render). */
+export function sameTails(a: Record<string, TerminalTail>, b: Record<string, TerminalTail>): boolean {
   const ka = Object.keys(a), kb = Object.keys(b);
   if (ka.length !== kb.length) return false;
   return ka.every(k => {
     const x = a[k], y = b[k];
-    return !!y && x.length === y.length && x.every((line, i) => line === y[i]);
+    return !!y && x.state === y.state && x.harness === y.harness
+      && x.lines.length === y.lines.length && x.lines.every((line, i) => line === y.lines[i]);
   });
+}
+
+/** Badge text, colour class and tooltip for a terminal's live status. */
+export function liveStatus(t: TerminalTail): { label: string; tone: TerminalState; title: string } {
+  const who = t.harness || "Shell";
+  const label = {
+    working: `${who} · working`,
+    waiting: `${who} · needs you`,
+    plan: `${who} · plan ready`,
+    idle: t.harness ? `${who} · idle` : "Shell open",
+  }[t.state];
+  const title = {
+    working: "Printing output right now",
+    waiting: "Stopped on a question or confirmation: open the terminal to answer",
+    plan: "Proposed a plan and is waiting for approval: open the terminal to review it",
+    idle: t.harness ? "Running but quiet, with no question showing" : "Shell is open; no harness is running",
+  }[t.state];
+  return { label, tone: t.state, title };
+}
+
+/** Counts for the board header: how many tickets' terminals need you, have a plan, or are working. */
+export function attentionSummary(tails: Record<string, TerminalTail>, taskIds: Iterable<string>): Record<TerminalState, number> {
+  const out: Record<TerminalState, number> = { working: 0, waiting: 0, plan: 0, idle: 0 };
+  for (const id of taskIds) {
+    const t = tails[id];
+    if (t) out[t.state] += 1;
+  }
+  return out;
 }

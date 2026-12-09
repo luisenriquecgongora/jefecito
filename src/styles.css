@@ -39,7 +39,7 @@ input:focus, select:focus, textarea:focus, button:focus { outline: 2px solid var
 .search input { padding-left: 10px; background: var(--bg); }
 .topbar select { width: auto; min-width: 130px; }
 .db-info { font-size: 11px; color: var(--muted); text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.layout { min-height: 0; flex: 1; display: grid; grid-template-columns: 180px 1fr 390px; }
+.layout { min-height: 0; flex: 1; display: grid; grid-template-columns: 180px 1fr var(--detail-w, 390px); }
 .layout.no-detail { grid-template-columns: 180px 1fr; }
 .rail { border-right: 1px solid var(--border); background: #FBFAF7; padding: 10px 8px; display: flex; flex-direction: column; gap: 2px; }
 .nav-item { display: flex; justify-content: space-between; align-items: center; padding: 7px 8px; border-radius: var(--radius); border: 1px solid transparent; background: transparent; text-align: left; width: 100%; }
@@ -1162,3 +1162,23 @@ input:focus, select:focus, textarea:focus, button:focus { outline: 2px solid var
 .detail.detail-full .detail-head h2 { font-size: 20px !important; }
 .detail.detail-full .terminal-host { height: calc(100vh - 320px); min-height: 360px; }
 .detail.detail-full .shot-img img { max-height: 520px; }
+
+/* A ticket's terminal in its own window */
+.terminal-window { height: 100vh; display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; box-sizing: border-box; background: var(--bg, #FBF9F6); }
+.terminal-window-head { display: flex; gap: 8px; align-items: baseline; font-size: 12px; min-width: 0; }
+.terminal-window-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.terminal-panel.standalone { flex: 1; min-height: 0; }
+.terminal-panel.standalone .terminal-host { height: auto; flex: 1; min-height: 0; }
+.terminal-panel.standalone .terminal-hint { display: none; }
+
+/* Drag handle on the ticket panel's left edge (a sibling of the panel, so it never scrolls with it) */
+.layout { position: relative; }
+.detail-resizer { position: absolute; top: 0; bottom: 0; right: var(--detail-w, 390px); width: 7px; transform: translateX(50%); cursor: col-resize; z-index: 6; }
+.detail-resizer::before { content: ""; position: absolute; inset: 0 2px; border-radius: 2px; background: transparent; transition: background .15s; }
+.detail-resizer:hover::before, .layout.resizing .detail-resizer::before { background: var(--accent); opacity: .45; }
+.layout.resizing { cursor: col-resize; user-select: none; }
+.layout.resizing iframe, .layout.resizing .terminal-host { pointer-events: none; }
+@media (max-width: 1200px) { .detail-resizer { display: none; } }
+.terminal-prompt-row { font-size: 11px; }
+.terminal-prompt-row select { font-size: 11px; padding: 2px 6px; }
+.terminal-prompt-file { font-size: 10px; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

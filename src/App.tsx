@@ -5,6 +5,7 @@ import { BoardStats, CopyMode, DetailTab, GitCommit, PRIORITIES, Priority, Proje
 import { TicketTracePanel } from "./TicketTracePanel";
 import { TabStrip } from "./TabStrip";
 import { escLeavesFullView } from "./tabStripState";
+import { DEFAULT_PANEL_WIDTH, PANEL_WIDTH_KEY, clampPanelWidth, parseSavedWidth, widthFromPointer } from "./panelWidth";
 import { PriorityBadge } from "./PriorityBadge";
 import { PRIORITY_LABELS } from "./priority";
 import { TerminalPanel } from "./TerminalPanel";
@@ -147,6 +148,24 @@ export default function App() {
   const [showHistoryDetail, setShowHistoryDetail] = useState(false);
   const [detailTab, setDetailTab] = useState<DetailTab>("details");
   const [detailFull, setDetailFull] = useState(false); // ticket panel fills the window
+  const [panelWidth, setPanelWidth] = useState(() => parseSavedWidth(localStorage.getItem(PANEL_WIDTH_KEY), window.innerWidth));
+  const [resizingPanel, setResizingPanel] = useState(false);
+  const layoutRef = useRef<HTMLDivElement>(null);
+  useEffect(() => { localStorage.setItem(PANEL_WIDTH_KEY, String(panelWidth)); }, [panelWidth]);
+  useEffect(() => {
+    const onResize = () => setPanelWidth(w => clampPanelWidth(w, window.innerWidth));
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  const startPanelResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    const right = layoutRef.current?.getBoundingClientRect().right ?? window.innerWidth;
+    e.preventDefault();
+    setResizingPanel(true);
+    const move = (ev: PointerEvent) => setPanelWidth(widthFromPointer(ev.clientX, right, window.innerWidth));
+    const up = () => { setResizingPanel(false); window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
   const [runningTerminals, setRunningTerminals] = useState<string[]>([]);
   const [screenCount, setScreenCount] = useState(0);
   const [plan, setPlan] = useState<TaskPlan | null>(null);
@@ -183,6 +202,7 @@ export default function App() {
   const [newPathInput, setNewPathInput] = useState("");
   const [copiedId, setCopiedId] = useState("");
   const [copyMode, setCopyMode] = useState<CopyMode>("prompt");
+  const [showCopyPreview, setShowCopyPreview] = useState(false); // prompt text is long: shown on request
   const [noteDraft, setNoteDraft] = useState("");
   const activeDragRef = useRef<{ type: "task" | "tab" | "col" | null; id: string | null }>({ type: null, id: null });
   const [dragId, setDragId] = useState<string | null>(null);
@@ -847,7 +867,7 @@ export default function App() {
         <button className="primary" onClick={() => setShowNewTask(true)}>+ Task</button>
       </div>
 
-      <div className={`layout ${selected ? "" : "no-detail"}`}>
+      <div ref={layoutRef} className={`layout ${selected ? "" : "no-detail"} ${resizingPanel ? "resizing" : ""}`} style={{ ["--detail-w" as any]: `${panelWidth}px` }}>
         <aside className="rail">
           {([
             ["inbox", "Inbox", railCounts.inbox, railCounts.inboxGates > 0 ? `${railCounts.inboxGates} confirmation gate(s) waiting` : "Confirmation gates, blocked tickets, and untriaged backlog"],
@@ -1378,6 +1398,19 @@ export default function App() {
         </main>
 
         {selected && (
+          <>
+          {!detailFull && (
+            <div
+              className="detail-resizer"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize ticket panel"
+              aria-valuenow={panelWidth}
+              title="Drag to resize · double-click to reset"
+              onPointerDown={startPanelResize}
+              onDoubleClick={() => setPanelWidth(clampPanelWidth(DEFAULT_PANEL_WIDTH, window.innerWidth))}
+            />
+          )}
           <aside className={`detail ${detailFull ? "detail-full" : ""}`}>
             <div className="detail-head" style={{alignItems:"flex-start"}}>
               <div style={{minWidth:0, flex:1}}>
@@ -1568,6 +1601,15 @@ export default function App() {
                   <button
                     type="button"
                     className="ghost"
+                    aria-expanded={showCopyPreview}
+                    title={showCopyPreview ? "Hide the text that Copy puts on the clipboard" : "Show the text that Copy puts on the clipboard"}
+                    onClick={() => setShowCopyPreview(v => !v)}
+                  >
+                    {showCopyPreview ? "Hide preview" : "Preview"}
+                  </button>
+                  <button
+                    type="button"
+                    className="ghost"
                     title="Request a human confirmation gate for this ticket"
                     onClick={() => {
                       const sp = projects.find(p => p.id === selected.projectId);
@@ -1582,13 +1624,13 @@ export default function App() {
                 <div style={{fontSize:11, color:"var(--muted)", marginTop:-4}} title={COPY_MODE_INFO[copyMode].contains}>
                   <strong>Use when:</strong> {COPY_MODE_INFO[copyMode].useWhen}
                 </div>
-                <div className="field">
+                {showCopyPreview && <div className="field">
                   <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:2}}>
                     <label>{copyMode === "continuation" ? "Continuation prompt preview" : "Copy preview"}</label>
                     <span className="pill" style={{fontSize:9,color:"#137333",borderColor:"#CEEAD6",background:"#E6F4EA",fontWeight:600}}>● Live Synced</span>
                   </div>
                   <textarea rows={copyMode === "continuation" ? 9 : 6} readOnly className="mono" value={taskRef(selected, copyMode)} style={{fontSize:11, whiteSpace:"pre-wrap"}} />
-                </div>
+                </div>}
                 <div className="grid2">
                   <div className="field"><label>Status</label>
                     <select value={selected.status} onChange={e => patch(selected.id, { status: e.target.value as any })}>
@@ -1817,7 +1859,7 @@ export default function App() {
             )}
 
             {detailTab === "terminal" && (
-              <TerminalPanel task={selected} onRunningChange={(id, alive) => setRunningTerminals(r => withRunning(r, id, alive))} />
+              <TerminalPanel task={selected} onRunningChange={(id, alive) => setRunningTerminals(r => withRunning(r, id, alive))} buildPrompt={mode => taskRef(selected, mode)} />
             )}
 
             {detailTab === "screens" && (
@@ -1887,6 +1929,7 @@ export default function App() {
               </>
             )}
           </aside>
+          </>
         )}
       </div>
 

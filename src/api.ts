@@ -71,6 +71,8 @@ export const api = {
     invoke<import("./terminalState").HarnessSession>("harness_start", { taskId, harness, cwd, sessionId: sessionId || null }),
   harnessResume: (taskId: string, harness: string, cwd: string) =>
     invoke<import("./terminalState").HarnessSession | null>("harness_resume", { taskId, harness, cwd }),
+  restoreCandidates: (hours: number) =>
+    invoke<{ ready: boolean; running: string[]; ended: import("./terminalState").HarnessSession[] }>("restore_candidates", { hours }),
   harnessSessions: (taskId: string) => invoke<import("./terminalState").HarnessSession[]>("harness_sessions", { taskId }),
   listTaskScreens: (taskId: string) => invoke<import("./types").TaskScreen[]>("list_task_screens", { taskId }),
   addTaskScreenFile: (taskId: string, path: string, kind: string, caption = "") =>

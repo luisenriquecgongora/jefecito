@@ -34,6 +34,7 @@ import {
 } from "./viewState";
 import { renderMarkdown } from "./markdown";
 import { PlanMarkdown } from "./PlanMarkdown";
+import { RestoreTerminalsDialog } from "./RestoreTerminalsDialog";
 import { buildLatestUpdates, COPY_MODE_INFO, copyModeTooltip, formatRelativeTime, formatTaskCopyText, isCommitLinkedToTask } from "./ticketUpdates";
 import { ColumnMigrationItem, computeColumnMigrations, moveWorkflowStatus, normalizeWorkflowStatuses } from "./workflowMigration";
 import { buildNewTaskInput, EMPTY_STORED_DRAFT, hasDraftText, NEW_TASK_CREATE_MORE_KEY, NEW_TASK_DRAFT_KEY, parseStoredDraft } from "./newTask";
@@ -177,6 +178,8 @@ export default function App() {
   };
   const [runningTerminals, setRunningTerminals] = useState<string[]>([]);
   const [terminalTails, setTerminalTails] = useState<Record<string, TerminalTail>>({});
+  /** The startup question about terminals that outlived the last Jefecito; asked once per launch. */
+  const [restoreOpen, setRestoreOpen] = useState(true);
   const [screenCount, setScreenCount] = useState(0);
   const [plan, setPlan] = useState<TaskPlan | null>(null);
   const [planDraft, setPlanDraft] = useState<string | null>(null); // null = viewing, string = editing
@@ -2303,6 +2306,14 @@ export default function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {restoreOpen && projects.length > 0 && (
+        <RestoreTerminalsDialog
+          projects={projects}
+          tails={terminalTails}
+          onDone={msg => { setRestoreOpen(false); if (msg) showToast(msg); }}
+        />
       )}
 
       {showWorkflow && (() => {

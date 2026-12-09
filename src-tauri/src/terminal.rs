@@ -480,6 +480,8 @@ const LIMIT_HINTS: &[&str] = &[
     "usage limit", "rate limit", "limit reached", "reached your limit", "hit your limit", "reached the limit",
     "quota exceeded", "exceeded your current quota", "resource_exhausted", "resource exhausted",
     "out of credits", "limit resets", "resets at", "try again in", "too many requests",
+    // Antigravity: "Individual quota reached. Please upgrade your subscription to increase your limits."
+    "quota reached", "increase your limits",
 ];
 
 /// Phrases that mean a plan was proposed and awaits approval (lower case).
@@ -751,6 +753,11 @@ mod tests {
         assert_eq!(attention(&l(&["You've hit your usage limit. Your limit resets at 5pm."]), 30), "limit");
         assert_eq!(attention(&l(&["Error: RESOURCE_EXHAUSTED (429)", "Do you want to retry?"]), 30), "limit", "a limit wins over a question");
         assert_eq!(attention(&l(&["rate limit reached"]), 0), "working", "still printing");
+        assert_eq!(
+            attention(&l(&["⚠ Individual quota reached. Please upgrade", "your subscription to increase your limits.", "Resets in 114h16m46s.", ">", "? for shortcuts    auto · Gemini 4 Neon · high"]), 30),
+            "limit",
+            "Antigravity's own wording"
+        );
         assert_eq!(attention(&[], 60), "idle");
     }
 

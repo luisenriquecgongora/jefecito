@@ -10,6 +10,7 @@ import { PriorityBadge } from "./PriorityBadge";
 import { PRIORITY_LABELS } from "./priority";
 import { TerminalPanel } from "./TerminalPanel";
 import { rememberTab, tabForTicket } from "./detailTabMemory";
+import { isEditingField, LIVE_REFRESH_MS, liveRefreshAction } from "./liveRefresh";
 import { attentionSummary, liveStatus, presetPrompt, PREVIEW_LINE_CHOICES, rememberHarness, sameTails, TerminalTail, withRunning } from "./terminalState";
 import { ScreensPanel } from "./ScreensPanel";
 import { GraphMode, GraphView } from "./GraphView";
@@ -463,6 +464,28 @@ export default function App() {
   }
 
   useEffect(() => { refresh(); }, []); // eslint-disable-line
+  // Agents change tickets from their terminals (CLI / local API); reload the board when the data changes.
+  const selectedRef = useRef<string | null>(null);
+  selectedRef.current = selectedId;
+  useEffect(() => {
+    let live = true;
+    let last: string | null = null;
+    let deferred = false;
+    const tick = async () => {
+      try {
+        const stamp = await api.dataStamp();
+        if (!live) return;
+        const typing = isEditingField(document.activeElement as any);
+        const action = deferred && !typing ? "reload" : liveRefreshAction(last, stamp, typing);
+        last = stamp;
+        if (action === "defer") { deferred = true; return; }
+        if (action === "reload") { deferred = false; await refresh(selectedRef.current); }
+      } catch { /* the next tick retries */ }
+    };
+    tick();
+    const timer = setInterval(tick, LIVE_REFRESH_MS);
+    return () => { live = false; clearInterval(timer); };
+  }, []); // eslint-disable-line
   useEffect(() => { api.terminalList().then(setRunningTerminals).catch(() => {}); }, [selectedId]);
   // Board cards show each running terminal's live status and, if the board wants, its last lines.
   const previewLines = activeProject?.terminalPreviewLines ?? 3;

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chunksAfterSnapshot, clipboardKey, HARNESS_LAUNCHERS, launchKeystrokes, pasteHasText, withRunning } from "../src/terminalState.ts";
+import { attentionSummary, chunksAfterSnapshot, clipboardKey, handoffPrompt, handoffTarget, HARNESS_LAUNCHERS, launchKeystrokes, liveStatus, pasteHasText, withRunning } from "../src/terminalState.ts";
 
 test("chunks already in the snapshot are dropped, later ones kept in order", () => {
   const pending = [
@@ -72,7 +72,7 @@ test("live status badges and the board summary", async () => {
   assert.equal(liveStatus(t("idle", null)).label, "Shell open");
   assert.equal(liveStatus(t("idle", "Antigravity")).tone, "idle");
   const tails = { A: t("waiting", "Claude"), B: t("plan", "Codex"), C: t("waiting", "agy"), OTHER: t("working", "Claude") };
-  assert.deepEqual(attentionSummary(tails, ["A", "B", "C", "D"]), { working: 0, waiting: 2, plan: 1, idle: 0 });
+  assert.deepEqual(attentionSummary(tails, ["A", "B", "C", "D"]), { working: 0, waiting: 2, plan: 1, limit: 0, idle: 0 });
 });
 
 test("verify preset asks for evidence against acceptance criteria", async () => {
@@ -152,4 +152,25 @@ test("a paste without text is an image for the harness", () => {
   assert.equal(pasteHasText(["text/plain"]), true);
   assert.equal(pasteHasText(["Files", "image/png"]), false);
   assert.equal(pasteHasText([]), false);
+});
+
+test("a stuck harness hands over to Claude, or to Codex when Claude is stuck", () => {
+  assert.equal(handoffTarget("agy"), "claude");
+  assert.equal(handoffTarget("codex"), "claude");
+  assert.equal(handoffTarget("claude"), "codex");
+});
+
+test("the hand-off message keeps the ticket prompt and points at the saved conversation", () => {
+  const m = handoffPrompt("Continue PLA-1.\n", "C:/db/handoffs/PLA-1-agy.md", "Antigravity");
+  assert.ok(m.startsWith("Continue PLA-1.\n\n## Hand-off"));
+  assert.ok(m.includes("previous agent (Antigravity)"));
+  assert.ok(m.includes("\n\nC:/db/handoffs/PLA-1-agy.md\n\n"));
+  assert.ok(m.includes("Do not redo finished work"));
+});
+
+test("a limit shows on the card and counts on the board", () => {
+  const t = { lines: ["You've hit your usage limit"], state: "limit" as const, quietSecs: 30, harness: "Antigravity" };
+  assert.equal(liveStatus(t).label, "Antigravity · limit reached");
+  assert.match(liveStatus(t).title, /hand the ticket/);
+  assert.equal(attentionSummary({ A: t }, ["A"]).limit, 1);
 });

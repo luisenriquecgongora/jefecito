@@ -473,6 +473,13 @@ const WAITING_HINTS: &[&str] = &[
     "waiting for your", "select an option", "choose an option",
 ];
 
+/// Phrases harnesses show when they stop at a usage or rate limit (lower case).
+const LIMIT_HINTS: &[&str] = &[
+    "usage limit", "rate limit", "limit reached", "reached your limit", "hit your limit", "reached the limit",
+    "quota exceeded", "exceeded your current quota", "resource_exhausted", "resource exhausted",
+    "out of credits", "limit resets", "resets at", "try again in", "too many requests",
+];
+
 /// Phrases that mean a plan was proposed and awaits approval (lower case).
 const PLAN_HINTS: &[&str] = &[
     "plan mode", "ready to code", "here is the plan", "here's the plan", "proposed plan",
@@ -480,15 +487,18 @@ const PLAN_HINTS: &[&str] = &[
 ];
 
 /// What a terminal is doing, from how long it has been quiet and its last lines:
-/// `working` (output in the last few seconds), `plan` (a plan awaits approval),
-/// `waiting` (a question or confirmation is showing) or `idle`.
+/// `working` (output in the last few seconds), `limit` (stopped at a usage or rate limit:
+/// hand the ticket to another harness), `plan` (a plan awaits approval), `waiting`
+/// (a question or confirmation is showing) or `idle`.
 pub fn attention(lines: &[String], quiet_secs: u64) -> &'static str {
     if quiet_secs < QUIET_SECS {
         return "working";
     }
     let text = lines.join("\n").to_lowercase();
     let has = |hints: &[&str]| hints.iter().any(|h| text.contains(h));
-    if has(PLAN_HINTS) {
+    if has(LIMIT_HINTS) {
+        "limit"
+    } else if has(PLAN_HINTS) {
         "plan"
     } else if has(WAITING_HINTS) {
         "waiting"
@@ -613,7 +623,8 @@ fn tails_locked(n: usize, newly_seen: &mut Vec<(String, &'static str, String)>) 
                 s.seen = harness;
             }
             // No harness and quiet: the user is at the shell prompt, not being asked anything.
-            let state = if harness.is_none() && state != "working" { "idle" } else { state };
+            // A limit message stays meaningful after the harness exits: the ticket is still stuck.
+            let state = if harness.is_none() && state != "working" && state != "limit" { "idle" } else { state };
             (id.clone(), TerminalTail { lines: recent[skip..].to_vec(), state, quiet_secs, harness })
         })
         .collect()
@@ -721,6 +732,9 @@ mod tests {
         assert_eq!(attention(&l(&["Overwrite file? [y/N]"]), 5), "waiting");
         assert_eq!(attention(&l(&["Here is the plan:", "1. add x", "Would you like to proceed?"]), 5), "plan");
         assert_eq!(attention(&l(&["PS C:\\repo>"]), 60), "idle");
+        assert_eq!(attention(&l(&["You've hit your usage limit. Your limit resets at 5pm."]), 30), "limit");
+        assert_eq!(attention(&l(&["Error: RESOURCE_EXHAUSTED (429)", "Do you want to retry?"]), 30), "limit", "a limit wins over a question");
+        assert_eq!(attention(&l(&["rate limit reached"]), 0), "working", "still printing");
         assert_eq!(attention(&[], 60), "idle");
     }
 

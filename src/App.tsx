@@ -1024,9 +1024,10 @@ export default function App() {
               <span className="pill">{activeProject?.name || "Project"}</span>
               {feat("terminal") && (() => {
                 const c = attentionSummary(terminalTails, tasks.map(t => t.id));
-                if (!c.working && !c.waiting && !c.plan && !c.idle) return null;
+                if (!c.working && !c.waiting && !c.plan && !c.limit && !c.idle) return null;
                 return (
                   <span className="live-summary" title="Live status of this board's ticket terminals">
+                    {c.limit > 0 && <span className="live-badge limit" title="Stopped at a usage or rate limit: hand these tickets to another harness">{c.limit} at limit</span>}
                     {c.waiting > 0 && <span className="live-badge waiting">{c.waiting} need you</span>}
                     {c.plan > 0 && <span className="live-badge plan">{c.plan} plan ready</span>}
                     {c.working > 0 && <span className="live-badge working">{c.working} working</span>}

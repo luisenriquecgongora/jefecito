@@ -11,7 +11,7 @@ import { PRIORITY_LABELS } from "./priority";
 import { TerminalPanel } from "./TerminalPanel";
 import { rememberTab, tabForTicket } from "./detailTabMemory";
 import { isEditingField, LIVE_REFRESH_MS, liveRefreshAction } from "./liveRefresh";
-import { BOARD_FEATURES, BOARD_PRESETS, BoardFeature, featureEnabled, findPreset, visibleDetailTabs } from "./boardPresets";
+import { BOARD_FEATURES, BOARD_PRESETS, BoardFeature, featureEnabled, findPreset, presetSummary, visibleDetailTabs } from "./boardPresets";
 import { attentionSummary, liveStatus, presetPrompt, PREVIEW_LINE_CHOICES, rememberHarness, sameTails, TerminalTail, withRunning } from "./terminalState";
 import { ScreensPanel } from "./ScreensPanel";
 import { GraphMode, GraphView } from "./GraphView";
@@ -211,6 +211,8 @@ export default function App() {
   const [projectPaths, setProjectPaths] = useState("");
   const [newBoardPreset, setNewBoardPreset] = useState("ecosystem");
   const [presetNotice, setPresetNotice] = useState("");
+  /** The preset picker opened from board settings, so the column list keeps the settings window to itself. */
+  const [showPresetPicker, setShowPresetPicker] = useState(false);
   const [newPathInput, setNewPathInput] = useState("");
   const [copiedId, setCopiedId] = useState("");
   const [copyMode, setCopyMode] = useState<CopyMode>("prompt");
@@ -659,6 +661,7 @@ export default function App() {
       setWorkflowDraft(bp.columns.map(c => ({ ...c })));
       setWorkflowCopiedFromName(`${bp.label} preset`);
       setPresetNotice(`Applied "${bp.label}": workflow rules and features are saved. Its ${bp.columns.length} columns are loaded below; review them, then move existing tickets.`);
+      setShowPresetPicker(false);
       await refresh(selectedId);
     } catch (e: any) { setErr(String(e?.message || e)); }
   }
@@ -2360,6 +2363,17 @@ export default function App() {
               <div style={{fontSize:12, color:"var(--muted)", marginBottom:10, flexShrink:0}}>
                 Configure columns, WIP limits, descriptions, and workflow rules. Reorder columns by dragging the <strong>⠿</strong> handle, with the <strong>▲ / ▼</strong> buttons, or by dragging column headers directly on the board. Done &amp; cancelled columns appear in Archive.
               </div>
+              <div className="board-preset-bar">
+                <span className="muted">Board preset</span>
+                <strong>{presetSummary(activeProject)}</strong>
+                <button type="button" className="ghost" onClick={() => setShowPresetPicker(true)}>Choose preset…</button>
+              </div>
+              {presetNotice && (
+                <div className="workflow-copy-notice" style={{display:"flex", alignItems:"center", justifyContent:"space-between", gap:8, flexWrap:"wrap", flexShrink:0, marginBottom:8}}>
+                  <span>{presetNotice}</span>
+                  <button type="button" className="primary" style={{fontSize:11, padding:"4px 10px", flexShrink:0}} onClick={() => { setPresetNotice(""); handleSaveWorkflow(true); }}>Next: Move Tickets →</button>
+                </div>
+              )}
               {otherProjects.length > 0 && (
                 <div className="workflow-copy-bar" style={{flexShrink:0}}>
                   <div style={{display:"flex", alignItems:"center", gap:8, flexWrap:"wrap", flex:1}}>
@@ -2471,41 +2485,11 @@ export default function App() {
                 ))}
               </div>
             </div>
-            <div className="board-presets">
-              <div className="board-presets-head">
-                <strong>Board preset</strong>
-                <span className="muted">Columns, workflow rules and features in one step. Applying copies the preset onto this board; other boards are not affected.</span>
-              </div>
-              <div className="board-preset-cards">
-                {BOARD_PRESETS.map(bp => (
-                  <div key={bp.key} className={`board-preset-card ${activeProject?.boardPreset === bp.key ? "active" : ""}`}>
-                    <strong>{bp.label}{activeProject?.boardPreset === bp.key ? " · current" : ""}</strong>
-                    <span className="muted">{bp.forWhat}</span>
-                    <span className="mono muted board-preset-cols">{bp.columns.map(c => c.label).join(" · ")}</span>
-                    <button type="button" className="ghost" onClick={() => applyBoardPreset(bp.key)}>Apply</button>
-                  </div>
-                ))}
-              </div>
-              {presetNotice && (
-                <div className="workflow-copy-notice" style={{display:"flex", alignItems:"center", justifyContent:"space-between", gap:8, flexWrap:"wrap"}}>
-                  <span>{presetNotice}</span>
-                  <button type="button" className="primary" style={{fontSize:11, padding:"4px 10px", flexShrink:0}} onClick={() => { setPresetNotice(""); handleSaveWorkflow(true); }}>Next: Move Tickets →</button>
-                </div>
-              )}
-              <div className="board-feature-toggles">
-                <span className="muted">Features on this board:</span>
-                {BOARD_FEATURES.map(f => (
-                  <label key={f.key} title={f.hint}>
-                    <input type="checkbox" checked={feat(f.key)} onChange={e => toggleBoardFeature(f.key, e.target.checked)} />
-                    {f.label}
-                  </label>
-                ))}
-              </div>
-            </div>
             <div className="board-setting-row">
               <label htmlFor="term-preview-lines">Terminal preview on cards</label>
               <select
                 id="term-preview-lines"
+                style={{width:"auto", fontSize:12, padding:"3px 8px"}}
                 value={activeProject?.terminalPreviewLines ?? 3}
                 onChange={async e => {
                   if (!activeProject) return;
@@ -2530,6 +2514,42 @@ export default function App() {
         </div>
         );
       })()}
+
+      {showWorkflow && showPresetPicker && (
+        <div className="palette-overlay" style={{zIndex:60}} onClick={() => setShowPresetPicker(false)}>
+          <div className="modal" style={{width:"min(860px, calc(100vw - 24px))"}} onClick={e => e.stopPropagation()} role="dialog" aria-label="Choose a board preset">
+            <div style={{padding:"12px 16px", borderBottom:"1px solid var(--border)", display:"flex", justifyContent:"space-between", alignItems:"center", flexShrink:0}}>
+              <strong style={{fontSize:14}}>Choose a board preset</strong>
+              <button className="ghost" style={{fontSize:14, padding:"0 6px", lineHeight:1}} onClick={() => setShowPresetPicker(false)} aria-label="Close">×</button>
+            </div>
+            <div className="board-presets" style={{overflowY:"auto", borderTop:"none"}}>
+              <span className="muted" style={{fontSize:12}}>A preset sets columns, workflow rules and features in one step. Applying copies it onto this board only; you review the columns and move tickets before anything changes on the board.</span>
+              <div className="board-preset-cards">
+                {BOARD_PRESETS.map(bp => (
+                  <div key={bp.key} className={`board-preset-card ${activeProject?.boardPreset === bp.key ? "active" : ""}`}>
+                    <strong>{bp.label}{activeProject?.boardPreset === bp.key ? " · current" : ""}</strong>
+                    <span className="muted">{bp.forWhat}</span>
+                    <span className="mono muted board-preset-cols">{bp.columns.map(c => c.label).join(" · ")}</span>
+                    <button type="button" className="ghost" onClick={() => applyBoardPreset(bp.key)}>Apply</button>
+                  </div>
+                ))}
+              </div>
+              <div className="board-feature-toggles">
+                <span className="muted">Features on this board (saved right away):</span>
+                {BOARD_FEATURES.map(f => (
+                  <label key={f.key} title={f.hint}>
+                    <input type="checkbox" checked={feat(f.key)} onChange={e => toggleBoardFeature(f.key, e.target.checked)} />
+                    {f.label}
+                  </label>
+                ))}
+              </div>
+            </div>
+            <div style={{display:"flex", justifyContent:"flex-end", padding:"10px 16px", borderTop:"1px solid var(--border)", flexShrink:0}}>
+              <button className="ghost" onClick={() => setShowPresetPicker(false)}>Close</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {pendingMigration && (() => {
         const totalTicketsInView = pendingMigration.items.reduce((sum, item) => sum + item.ticketCount, 0);

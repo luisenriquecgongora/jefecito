@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { BOARD_FEATURES, BOARD_PRESETS, featureEnabled, findPreset, visibleDetailTabs } from "../src/boardPresets.ts";
+import { BOARD_FEATURES, BOARD_PRESETS, featureEnabled, findPreset, presetSummary, visibleDetailTabs } from "../src/boardPresets.ts";
 
 test("every preset has one done and one cancelled column, unique keys and positions", () => {
   for (const bp of BOARD_PRESETS) {
@@ -37,4 +37,11 @@ test("the studies preset keeps epics for modules and drops merge gates", () => {
   assert.deepEqual(st.disabledFeatures, ["gates"]);
   assert.equal(st.workflow, null);
   assert.ok(visibleDetailTabs({ disabledFeatures: st.disabledFeatures }).includes("plan"));
+});
+
+test("the settings bar names the preset and counts the features that are on", () => {
+  assert.equal(presetSummary({ boardPreset: "studies", disabledFeatures: ["gates"] }), "Studies · 5 of 6 features on");
+  assert.equal(presetSummary({ boardPreset: "", disabledFeatures: [] }), "None · 6 of 6 features on");
+  assert.equal(presetSummary({ boardPreset: "gone", disabledFeatures: ["epics", "plan"] }), "None · 4 of 6 features on");
+  assert.equal(presetSummary(null), "None · 6 of 6 features on");
 });

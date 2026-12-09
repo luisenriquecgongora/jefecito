@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { chunksAfterSnapshot, HARNESS_LAUNCHERS, launchKeystrokes, withRunning } from "../src/terminalState.ts";
+import { chunksAfterSnapshot, clipboardKey, HARNESS_LAUNCHERS, launchKeystrokes, pasteHasText, withRunning } from "../src/terminalState.ts";
 
 test("chunks already in the snapshot are dropped, later ones kept in order", () => {
   const pending = [
@@ -132,4 +132,24 @@ test("start, send and resume name the ticket's own conversation", async () => {
   assert.equal(defaultHarnessKey([s("agy"), s("claude")], "Claude"), "agy", "the ticket's latest recorded session wins");
   assert.equal(defaultHarnessKey([], "Codex"), "codex");
   assert.equal(defaultHarnessKey([], null), "claude");
+});
+
+test("clipboard shortcuts go to the browser, other keys to the shell", () => {
+  const k = (key: string, mods: { ctrl?: boolean; shift?: boolean; alt?: boolean; meta?: boolean } = {}, type = "keydown") =>
+    ({ type, key, ctrlKey: !!mods.ctrl, shiftKey: !!mods.shift, altKey: !!mods.alt, metaKey: !!mods.meta });
+  assert.equal(clipboardKey(k("v", { ctrl: true }), false), "paste", "Ctrl+V pastes instead of sending ^V");
+  assert.equal(clipboardKey(k("V", { ctrl: true, shift: true }), false), "paste");
+  assert.equal(clipboardKey(k("Insert", { shift: true }), false), "paste");
+  assert.equal(clipboardKey(k("c", { ctrl: true }), true), "copy", "Ctrl+C copies a selection");
+  assert.equal(clipboardKey(k("c", { ctrl: true }), false), null, "Ctrl+C without a selection still interrupts");
+  assert.equal(clipboardKey(k("C", { ctrl: true, shift: true }), false), "copy");
+  assert.equal(clipboardKey(k("v", { ctrl: true }, "keyup"), false), null);
+  assert.equal(clipboardKey(k("v", { ctrl: true, alt: true }), false), null, "Ctrl+Alt+V stays with the shell");
+  assert.equal(clipboardKey(k("v"), false), null);
+});
+
+test("a paste without text is an image for the harness", () => {
+  assert.equal(pasteHasText(["text/plain"]), true);
+  assert.equal(pasteHasText(["Files", "image/png"]), false);
+  assert.equal(pasteHasText([]), false);
 });

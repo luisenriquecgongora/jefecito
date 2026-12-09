@@ -265,3 +265,29 @@ export const TERMINAL_OPTIONS = {
   allowProposedApi: true,
   theme: TERMINAL_THEME,
 };
+
+export type ClipboardKey = "paste" | "copy" | null;
+
+/**
+ * Clipboard shortcuts the terminal leaves to the browser instead of sending to the shell.
+ * xterm.js turns Ctrl+V into the control character ^V and blocks the browser's paste, so
+ * pasted text never arrives (Claude Code reads ^V as "paste an image" and finds none).
+ * Paste: Ctrl+V, Ctrl+Shift+V, Shift+Insert. Copy: Ctrl+Shift+C, or Ctrl+C while text is
+ * selected (without a selection Ctrl+C still interrupts, as in VS Code).
+ */
+export function clipboardKey(
+  e: { type: string; key: string; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; metaKey: boolean },
+  hasSelection: boolean,
+): ClipboardKey {
+  if (e.type !== "keydown" || e.altKey || e.metaKey) return null;
+  const k = e.key.toLowerCase();
+  if (e.ctrlKey && k === "v") return "paste";
+  if (!e.ctrlKey && e.shiftKey && e.key === "Insert") return "paste";
+  if (e.ctrlKey && k === "c" && (e.shiftKey || hasSelection)) return "copy";
+  return null;
+}
+
+/** A paste with no text (a screenshot on the clipboard) goes to the harness as ^V, which attaches the image. */
+export function pasteHasText(types: readonly string[]): boolean {
+  return types.includes("text/plain") || types.includes("text");
+}

@@ -27,6 +27,8 @@ const SCROLLBACK_LIMIT: usize = 512 * 1024;
 pub struct Scrollback {
     data: String,
     total: u64,
+    /// When output last arrived; a quiet terminal may be waiting for the user.
+    last_output: Option<std::time::Instant>,
 }
 
 impl Scrollback {
@@ -34,6 +36,7 @@ impl Scrollback {
     pub fn push(&mut self, chunk: &str, limit: usize) -> u64 {
         let offset = self.total;
         self.total += chunk.len() as u64;
+        self.last_output = Some(std::time::Instant::now());
         self.data.push_str(chunk);
         if self.data.len() > limit {
             let mut cut = self.data.len() - limit;
@@ -171,6 +174,8 @@ struct Session {
     scrollback: Arc<Mutex<Scrollback>>,
     cwd: String,
     shell: String,
+    /// The shell's process id: harnesses are found among its descendants.
+    pid: Option<u32>,
 }
 
 fn sessions() -> &'static Mutex<HashMap<String, Session>> {
@@ -235,6 +240,7 @@ pub fn open(app: AppHandle, task_id: &str, cwd: PathBuf, env: Vec<(String, Strin
     let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
     let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
     let killer = child.clone_killer();
+    let pid = child.process_id();
     let generation = GENERATION.fetch_add(1, Ordering::SeqCst);
     let scrollback = Arc::new(Mutex::new(Scrollback::default()));
     let cwd_s = cwd.to_string_lossy().to_string();
@@ -282,7 +288,7 @@ pub fn open(app: AppHandle, task_id: &str, cwd: PathBuf, env: Vec<(String, Strin
 
     map.insert(
         task_id.to_string(),
-        Session { generation, master: pair.master, writer, killer, scrollback, cwd: cwd_s.clone(), shell: argv[0].clone() },
+        Session { generation, master: pair.master, writer, killer, scrollback, cwd: cwd_s.clone(), shell: argv[0].clone(), pid },
     );
     Ok(Snapshot { task_id: task_id.into(), cwd: cwd_s, shell: argv[0].clone(), data: String::new(), end: 0, started: true })
 }
@@ -368,13 +374,132 @@ pub fn tail_lines(raw: &str, n: usize) -> Vec<String> {
     lines.split_off(skip)
 }
 
-/// The preview lines of every running terminal, by ticket id.
-pub fn tails(n: usize) -> HashMap<String, Vec<String>> {
+/// Seconds of silence before a terminal counts as no longer working.
+const QUIET_SECS: u64 = 3;
+
+/// Phrases harnesses show when they stop for the user's answer (lower case).
+const WAITING_HINTS: &[&str] = &[
+    "do you want to", "would you like", "(y/n)", "[y/n]", "y/n?", "(yes/no)", "allow ", "approve",
+    "permission", "press enter", "proceed?", "continue?", "confirm", "1. yes", "esc to cancel",
+    "waiting for your", "select an option", "choose an option",
+];
+
+/// Phrases that mean a plan was proposed and awaits approval (lower case).
+const PLAN_HINTS: &[&str] = &[
+    "plan mode", "ready to code", "here is the plan", "here's the plan", "proposed plan",
+    "implementation plan", "## plan", "exit plan",
+];
+
+/// What a terminal is doing, from how long it has been quiet and its last lines:
+/// `working` (output in the last few seconds), `plan` (a plan awaits approval),
+/// `waiting` (a question or confirmation is showing) or `idle`.
+pub fn attention(lines: &[String], quiet_secs: u64) -> &'static str {
+    if quiet_secs < QUIET_SECS {
+        return "working";
+    }
+    let text = lines.join("\n").to_lowercase();
+    let has = |hints: &[&str]| hints.iter().any(|h| text.contains(h));
+    if has(PLAN_HINTS) {
+        "plan"
+    } else if has(WAITING_HINTS) {
+        "waiting"
+    } else {
+        "idle"
+    }
+}
+
+/// Lines examined to decide a terminal's state (more than a card shows).
+const ATTENTION_LINES: usize = 15;
+
+/// A process as seen when looking for harnesses: id, parent, executable name, command line.
+pub struct ProcInfo {
+    pub pid: u32,
+    pub parent: Option<u32>,
+    pub name: String,
+    pub cmd: String,
+}
+
+/// Coding harnesses recognised by executable name, or by package path when they run under node.
+const HARNESSES: &[(&str, &[&str], &[&str])] = &[
+    ("Claude", &["claude"], &["claude-code"]),
+    ("Codex", &["codex"], &["@openai/codex", "openai-codex"]),
+    ("Antigravity", &["agy", "antigravity"], &["antigravity"]),
+    ("Gemini", &["gemini"], &["gemini-cli"]),
+    ("OpenCode", &["opencode"], &["opencode-ai"]),
+    ("Aider", &["aider"], &[]),
+];
+
+fn harness_of(p: &ProcInfo) -> Option<&'static str> {
+    let stem = p.name.to_lowercase();
+    let stem = stem.strip_suffix(".exe").unwrap_or(&stem);
+    let cmd = p.cmd.to_lowercase().replace('\\', "/");
+    HARNESSES.iter().find_map(|(label, exes, packages)| {
+        let by_name = exes.contains(&stem);
+        let by_package = !packages.is_empty() && packages.iter().any(|pkg| cmd.contains(pkg));
+        (by_name || by_package).then_some(*label)
+    })
+}
+
+/// The harness running under the shell `root`: the shallowest recognised descendant.
+pub fn detect_harness(procs: &[ProcInfo], root: u32) -> Option<&'static str> {
+    let mut frontier = vec![root];
+    for _depth in 0..8 {
+        let children: Vec<&ProcInfo> = procs.iter().filter(|p| p.parent.is_some_and(|pp| frontier.contains(&pp)) && p.pid != root).collect();
+        if children.is_empty() {
+            return None;
+        }
+        if let Some(h) = children.iter().find_map(|p| harness_of(p)) {
+            return Some(h);
+        }
+        frontier = children.iter().map(|p| p.pid).collect();
+    }
+    None
+}
+
+/// Every process on the machine, read with only what harness detection needs.
+fn process_table() -> Vec<ProcInfo> {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    let Ok(mut sys) = System::new() else { return vec![] };
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always));
+    sys.processes()
+        .iter()
+        .map(|(pid, p)| ProcInfo {
+            pid: pid.as_u32(),
+            parent: p.parent().map(|x| x.as_u32()),
+            name: p.name().to_string_lossy().to_string(),
+            cmd: p.cmd().iter().map(|a| a.to_string_lossy()).collect::<Vec<_>>().join(" "),
+        })
+        .collect()
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalTail {
+    /// The last readable lines for the card preview (may be empty).
+    pub lines: Vec<String>,
+    /// working / waiting / plan / idle (see `attention`).
+    pub state: &'static str,
+    /// Seconds since the terminal last printed anything.
+    pub quiet_secs: u64,
+    /// The coding harness running in this terminal (Claude, Codex, ...), if any.
+    pub harness: Option<&'static str>,
+}
+
+/// Preview lines and state of every running terminal, by ticket id.
+pub fn tails(n: usize) -> HashMap<String, TerminalTail> {
     let Ok(map) = sessions().lock() else { return HashMap::new() };
+    let procs = if map.is_empty() { vec![] } else { process_table() };
     map.iter()
-        .map(|(id, s)| {
-            let lines = s.scrollback.lock().map(|sb| tail_lines(&sb.data, n)).unwrap_or_default();
-            (id.clone(), lines)
+        .filter_map(|(id, s)| {
+            let sb = s.scrollback.lock().ok()?;
+            let quiet_secs = sb.last_output.map(|t| t.elapsed().as_secs()).unwrap_or(u64::MAX / 2);
+            let recent = tail_lines(&sb.data, ATTENTION_LINES.max(n));
+            let state = attention(&recent, quiet_secs);
+            let skip = recent.len().saturating_sub(n);
+            let harness = s.pid.and_then(|pid| detect_harness(&procs, pid));
+            // No harness and quiet: the user is at the shell prompt, not being asked anything.
+            let state = if harness.is_none() && state != "working" { "idle" } else { state };
+            Some((id.clone(), TerminalTail { lines: recent[skip..].to_vec(), state, quiet_secs, harness }))
         })
         .collect()
 }
@@ -459,6 +584,46 @@ mod tests {
         assert_eq!(tail_lines("line\r\n", 1), vec!["line"], "CRLF endings");
         assert!(tail_lines("anything", 0).is_empty());
         assert!(tail_lines("", 3).is_empty());
+    }
+
+    #[test]
+    fn attention_reads_quiet_terminals() {
+        let l = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(attention(&l(&["Do you want to proceed?"]), 0), "working", "still printing");
+        assert_eq!(attention(&l(&["Edit src/a.ts?", "❯ 1. Yes", "  2. No, esc to cancel"]), 10), "waiting");
+        assert_eq!(attention(&l(&["Overwrite file? [y/N]"]), 5), "waiting");
+        assert_eq!(attention(&l(&["Here is the plan:", "1. add x", "Would you like to proceed?"]), 5), "plan");
+        assert_eq!(attention(&l(&["PS C:\\repo>"]), 60), "idle");
+        assert_eq!(attention(&[], 60), "idle");
+    }
+
+    #[test]
+    fn process_table_sees_this_test_process() {
+        let me = std::process::id();
+        let procs = process_table();
+        assert!(procs.iter().any(|p| p.pid == me && !p.name.is_empty()), "own pid {me} missing from {} processes", procs.len());
+    }
+
+    #[test]
+    fn detects_the_harness_under_the_shell() {
+        let p = |pid, parent, name: &str, cmd: &str| ProcInfo { pid, parent: Some(parent), name: name.into(), cmd: cmd.into() };
+        let procs = vec![
+            p(10, 1, "powershell.exe", "powershell"),
+            p(11, 10, "node.exe", "node C:/npm/node_modules/@anthropic-ai/claude-code/cli.js"),
+            p(12, 11, "git.exe", "git status"),
+            p(20, 1, "powershell.exe", "powershell"),
+            p(21, 20, "codex.exe", "codex"),
+            p(30, 1, "powershell.exe", "powershell"),
+            p(31, 30, "cmd.exe", "cmd /c agy.cmd"),
+            p(32, 31, "agy.exe", "agy --mode auto"),
+            p(40, 1, "powershell.exe", "powershell"),
+            p(41, 40, "node.exe", "node server.js"),
+        ];
+        assert_eq!(detect_harness(&procs, 10), Some("Claude"));
+        assert_eq!(detect_harness(&procs, 20), Some("Codex"));
+        assert_eq!(detect_harness(&procs, 30), Some("Antigravity"));
+        assert_eq!(detect_harness(&procs, 40), None, "plain node is not a harness");
+        assert_eq!(detect_harness(&procs, 99), None);
     }
 
     #[test]

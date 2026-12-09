@@ -1749,7 +1749,7 @@ pub fn export_project_workflow_md(id: &str) -> Result<String, String> {
         p.workflow_policy.clone()
     };
     let content = format!(
-        "---\nproject: \"{}\"\nticket_prefix: \"{}\"\nworkflow_mode: \"{}\"\ndev_branch: \"{}\"\nprotected_branches: [{}]\n---\n\n# {} — Agent Workflow & Autonomy Policy\n\n{}\n\n## Jefecito Approval Gate Commands\n- Request human confirmation before protected merge:\n  `jefecito gate request <TICKET_ID> --gate merge_prod --branch <target_branch> --summary \"summary + verification\"`\n- Check gate status before merging/pushing:\n  `jefecito gate check <TICKET_ID> --branch <target_branch>`\n",
+        "---\nproject: \"{}\"\nticket_prefix: \"{}\"\nworkflow_mode: \"{}\"\ndev_branch: \"{}\"\nprotected_branches: [{}]\n---\n\n# {} — Agent Workflow & Autonomy Policy\n\n{}\n\n## Jefecito Approval Gate Commands\n- Request human confirmation before protected merge:\n  `jefecito gate request <TICKET_ID> --gate merge_prod --branch <target_branch> --summary \"summary + verification\"`\n- Check gate status before merging/pushing:\n  `jefecito gate check <TICKET_ID> --branch <target_branch>`\n\n## UI Changes: Before/After Screenshots\n- When anything visible changes, capture the screen before and after (same state and size), save PNGs outside the repo, and attach them:\n  `jefecito shot add <TICKET_ID> <before.png> --before --caption \"<screen + state>\"`\n  `jefecito shot add <TICKET_ID> <after.png> --after --caption \"<screen + state>\"`\n- If the UI cannot be run or captured, say why in the ticket note.\n",
         p.name, p.ticket_prefix, p.workflow_mode, p.dev_branch, prot_yaml, p.name, policy_body
     );
     fs::write(&target, content).map_err(|e| format!("Failed to write WORKFLOW.md: {e}"))?;

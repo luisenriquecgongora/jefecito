@@ -405,6 +405,12 @@ async fn harness_sessions(task_id: String) -> Result<Vec<sessions::HarnessSessio
     run_blocking(move || sessions::list(&task_id).map_err(Into::into)).await
 }
 
+/// Fingerprint of the board's data; the UI reloads when it changes (see db::data_stamp).
+#[tauri::command]
+async fn data_stamp() -> Result<String, ApiError> {
+    run_blocking(|| db::data_stamp().map_err(Into::into)).await
+}
+
 #[tauri::command]
 fn terminal_list() -> Vec<String> {
     terminal::running()
@@ -555,6 +561,7 @@ fn main() {
             open_terminal_window,
             write_ticket_prompt,
             terminal_tails,
+            data_stamp,
             harness_start,
             harness_resume,
             harness_sessions,

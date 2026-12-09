@@ -1706,6 +1706,42 @@ pub fn set_project_workflow_policy(
     Ok(list_projects()?.into_iter().find(|p| p.id == id))
 }
 
+/// Tables whose changes the board shows. Harness session links are left out: they change
+/// while agents run and do not affect what the board displays.
+const STAMP_TABLES: &[&str] = &["tasks", "task_events", "projects", "project_statuses", "project_paths", "task_approvals", "task_plans", "task_screens"];
+
+/// A cheap fingerprint of everything the board displays: row counts, highest row ids and latest
+/// `updated_at` per table. It changes whenever anyone writes (UI, local API, CLI, or a direct
+/// write to the database), so the UI can reload only when something actually changed.
+pub fn data_stamp() -> SqlResult<String> {
+    let conn = open()?;
+    stamp_of(&conn)
+}
+
+fn stamp_of(conn: &Connection) -> SqlResult<String> {
+    let mut parts = Vec::with_capacity(STAMP_TABLES.len());
+    for table in STAMP_TABLES {
+        let exists: i64 = conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1", params![table], |r| r.get(0))?;
+        if exists == 0 {
+            parts.push(format!("{table}:-"));
+            continue;
+        }
+        let has_updated: i64 = conn.query_row(
+            &format!("SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name='updated_at'"),
+            [],
+            |r| r.get(0),
+        )?;
+        let updated = if has_updated > 0 { "COALESCE(MAX(updated_at),'')" } else { "''" };
+        let (count, max_id, last): (i64, i64, String) = conn.query_row(
+            &format!("SELECT COUNT(*), COALESCE(MAX(rowid),0), {updated} FROM {table}"),
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        parts.push(format!("{table}:{count}:{max_id}:{last}"));
+    }
+    Ok(parts.join("|"))
+}
+
 /// Largest terminal preview a board's cards can show.
 pub const MAX_TERMINAL_PREVIEW_LINES: i64 = 12;
 
@@ -1971,6 +2007,24 @@ pub fn check_gate(project_id: Option<String>, task_id: Option<String>, target_br
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn data_stamp_changes_with_any_board_write() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE tasks (id TEXT, updated_at TEXT); CREATE TABLE task_events (id INTEGER PRIMARY KEY, note TEXT);").unwrap();
+        let a = stamp_of(&conn).unwrap();
+        assert!(a.contains("projects:-"), "missing tables are tolerated: {a}");
+        conn.execute("INSERT INTO tasks VALUES ('T1', '2026-12-09T10:00')", []).unwrap();
+        let b = stamp_of(&conn).unwrap();
+        assert_ne!(a, b, "new ticket");
+        conn.execute("UPDATE tasks SET updated_at='2026-12-09T10:01' WHERE id='T1'", []).unwrap();
+        let c = stamp_of(&conn).unwrap();
+        assert_ne!(b, c, "edited ticket");
+        conn.execute("INSERT INTO task_events (note) VALUES ('note')", []).unwrap();
+        let d = stamp_of(&conn).unwrap();
+        assert_ne!(c, d, "new event");
+        assert_eq!(d, stamp_of(&conn).unwrap(), "no write, same stamp");
+    }
+
     use super::*;
     use std::sync::Mutex;
 

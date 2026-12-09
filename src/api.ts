@@ -63,6 +63,7 @@ export const api = {
   terminalList: () => invoke<string[]>("terminal_list"),
   dataStamp: () => invoke<string>("data_stamp"),
   terminalTails: (lines: number) => invoke<Record<string, import("./terminalState").TerminalTail>>("terminal_tails", { lines }),
+  setProjectBoard: (id: string, preset: string, disabledFeatures: string[]) => invoke<import("./types").Project | null>("set_project_board", { id, preset, disabledFeatures }),
   setProjectTerminalPreview: (id: string, lines: number) => invoke<import("./types").Project | null>("set_project_terminal_preview", { id, lines }),
   openTerminalWindow: (taskId: string, title: string) => invoke<void>("open_terminal_window", { taskId, title }),
   writeTicketPrompt: (taskId: string, content: string) => invoke<string>("write_ticket_prompt", { taskId, content }),

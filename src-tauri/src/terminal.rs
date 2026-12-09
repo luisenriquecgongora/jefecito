@@ -248,6 +248,18 @@ struct ExitEvent {
     code: Option<u32>,
 }
 
+/// Ticket ids whose shells were already running when this launch first looked for the
+/// daemon (empty when there was none). Unset until that first look is done.
+fn at_startup() -> &'static OnceLock<Vec<String>> {
+    static AT_STARTUP: OnceLock<Vec<String>> = OnceLock::new();
+    &AT_STARTUP
+}
+
+/// Shells that outlived the previous Jefecito, or None while still finding out.
+pub fn running_at_startup() -> Option<Vec<String>> {
+    at_startup().get().cloned()
+}
+
 /// Follows the terminal daemon's events for as long as the app runs: keeps the
 /// mirrors current and forwards output and exits to the windows.
 pub fn start(app: AppHandle) {
@@ -255,6 +267,7 @@ pub fn start(app: AppHandle) {
         let mut logged_wait = false;
         loop {
             let Some(conn) = ptyd::connect_existing() else {
+                let _ = at_startup().set(vec![]);
                 // No daemon yet: the first terminal opened starts one.
                 if !logged_wait {
                     logger::info("terminal", "no terminal daemon running yet");
@@ -310,6 +323,9 @@ fn apply_event(app: &AppHandle, ev: &Value) {
                     next.insert(sid, m);
                 }
                 gone = map.keys().filter(|k| !next.contains_key(*k)).cloned().collect();
+                let mut ids: Vec<String> = next.keys().cloned().collect();
+                ids.sort();
+                let _ = at_startup().set(ids);
                 *map = next;
             }
             for o in outputs {

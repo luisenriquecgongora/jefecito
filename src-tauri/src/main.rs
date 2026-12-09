@@ -418,6 +418,32 @@ async fn data_stamp() -> Result<String, ApiError> {
     run_blocking(|| db::data_stamp().map_err(Into::into)).await
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RestoreCandidates {
+    /// False until Jefecito has checked the terminal daemon; ask again shortly.
+    ready: bool,
+    /// Tickets whose shells kept running while Jefecito was closed.
+    running: Vec<String>,
+    /// Recent harness conversations of tickets with no running shell.
+    ended: Vec<sessions::HarnessSession>,
+}
+
+/// What the startup dialog offers: shells that outlived the last Jefecito, and recent
+/// conversations whose shell is gone (for example after a computer restart).
+#[tauri::command]
+async fn restore_candidates(hours: i64) -> Result<RestoreCandidates, ApiError> {
+    run_blocking(move || {
+        let Some(running) = terminal::running_at_startup() else {
+            return Ok(RestoreCandidates { ready: false, running: vec![], ended: vec![] });
+        };
+        let live = terminal::running();
+        let ended = sessions::recent(hours.clamp(1, 24 * 14))?.into_iter().filter(|s| !live.contains(&s.task_id)).collect();
+        Ok(RestoreCandidates { ready: true, running, ended })
+    })
+    .await
+}
+
 #[tauri::command]
 fn terminal_list() -> Vec<String> {
     terminal::running()
@@ -569,6 +595,7 @@ fn main() {
             terminal_resize,
             terminal_close,
             terminal_list,
+            restore_candidates,
             open_terminal_window,
             write_ticket_prompt,
             terminal_tails,

@@ -34,6 +34,8 @@ import {
 } from "./viewState";
 import { renderMarkdown } from "./markdown";
 import { PlanMarkdown } from "./PlanMarkdown";
+import { RestoreTerminalsDialog } from "./RestoreTerminalsDialog";
+import { byIdMap, CARD_KINDS, CardKind, filterByKind, loadShowKinds, parentLabel, saveShowKinds, SHOW_ALL, ShowKinds, subtasksOf } from "./cardFilter";
 import { buildLatestUpdates, COPY_MODE_INFO, copyModeTooltip, formatRelativeTime, formatTaskCopyText, isCommitLinkedToTask } from "./ticketUpdates";
 import { ColumnMigrationItem, computeColumnMigrations, moveWorkflowStatus, normalizeWorkflowStatuses } from "./workflowMigration";
 import { buildNewTaskInput, EMPTY_STORED_DRAFT, hasDraftText, NEW_TASK_CREATE_MORE_KEY, NEW_TASK_DRAFT_KEY, parseStoredDraft } from "./newTask";
@@ -116,6 +118,10 @@ export default function App() {
   const [layout, setLayout] = useState<TaskLayout>("board");
   const [groupBy, setGroupBy] = useState<BoardGroupBy>("none");
   const [epicFilter, setEpicFilter] = useState<EpicFilterValue>("all");
+  /** Which kinds of ticket the board shows (epics, tasks, subtasks), saved per board. */
+  const [showKinds, setShowKinds] = useState<ShowKinds>(SHOW_ALL);
+  /** Cards whose subtask list is open while subtasks are hidden from the board. */
+  const [openSubtasks, setOpenSubtasks] = useState<Set<string>>(new Set());
   const [graphInitialMode, setGraphInitialMode] = useState<GraphMode>("flight");
   const [graphModeVersion, setGraphModeVersion] = useState(0);
   const [collapsedLanes, setCollapsedLanes] = useState<Record<string, boolean>>({});
@@ -177,6 +183,8 @@ export default function App() {
   };
   const [runningTerminals, setRunningTerminals] = useState<string[]>([]);
   const [terminalTails, setTerminalTails] = useState<Record<string, TerminalTail>>({});
+  /** The startup question about terminals that outlived the last Jefecito; asked once per launch. */
+  const [restoreOpen, setRestoreOpen] = useState(true);
   const [screenCount, setScreenCount] = useState(0);
   const [plan, setPlan] = useState<TaskPlan | null>(null);
   const [planDraft, setPlanDraft] = useState<string | null>(null); // null = viewing, string = editing
@@ -792,9 +800,19 @@ export default function App() {
     [scope, layout, tasks, statuses, approvals],
   );
   const visible = useMemo(
-    () => filterTasksByEpic(scopedTasks, projectTasks, epicFilter),
-    [scopedTasks, projectTasks, epicFilter],
+    () => filterByKind(filterTasksByEpic(scopedTasks, projectTasks, epicFilter), projectTasks, showKinds),
+    [scopedTasks, projectTasks, epicFilter, showKinds],
   );
+  const taskById = useMemo(() => byIdMap(projectTasks), [projectTasks]);
+  const doneStatusKeys = useMemo(() => new Set(statuses.filter(s => s.isDone).map(s => s.key)), [statuses]);
+  useEffect(() => {
+    if (activeProject?.id) setShowKinds(loadShowKinds(activeProject.id));
+  }, [activeProject?.id]);
+  const setShowKind = (key: CardKind, on: boolean) => {
+    const next = { ...showKinds, [key]: on };
+    setShowKinds(next);
+    if (activeProject?.id) saveShowKinds(activeProject.id, next);
+  };
   const inboxItems = useMemo(() => {
     const items = buildInboxItems(tasks, statuses, approvals);
     if (epicFilter === "all") return items;
@@ -1052,6 +1070,17 @@ export default function App() {
                   )}
                 </>
               )}
+              {(scope === "tasks" || scope === "now") && (
+                <div className="show-kinds" role="group" aria-label="Show on the board">
+                  <span className="muted">Show</span>
+                  {CARD_KINDS.filter(k => k.key !== "epic" || feat("epics")).map(k => (
+                    <label key={k.key}>
+                      <input type="checkbox" checked={showKinds[k.key]} onChange={e => setShowKind(k.key, e.target.checked)} />
+                      {k.label}
+                    </label>
+                  ))}
+                </div>
+              )}
               <button className="ghost" onClick={() => { setPaletteOpen(true); setPaletteQ(""); }}>Ctrl+K</button>
             </div>
           </div>
@@ -1150,8 +1179,37 @@ export default function App() {
                       </div>
                     );
                   })()}
+                  {!showKinds.subtask && t.kind !== "epic" && (() => {
+                    const sub = subtasksOf(t.id, projectTasks, s => doneStatusKeys.has(s));
+                    if (!sub.items.length) return null;
+                    const open = openSubtasks.has(t.id);
+                    return (
+                      <div className="subtask-chip-wrap">
+                        <button
+                          type="button"
+                          className="subtask-chip"
+                          aria-expanded={open}
+                          onClick={e => {
+                            e.stopPropagation();
+                            setOpenSubtasks(prev => { const n = new Set(prev); if (open) n.delete(t.id); else n.add(t.id); return n; });
+                          }}
+                        >
+                          {open ? "▾" : "▸"} {sub.items.length} subtask{sub.items.length === 1 ? "" : "s"} · {sub.done} done
+                        </button>
+                        {open && (
+                          <ul className="subtask-list">
+                            {sub.items.map(s => (
+                              <li key={s.id} className={doneStatusKeys.has(s.status) ? "done" : ""} onClick={e => { e.stopPropagation(); selectTask(s.id); }} title={`Open ${s.id}`}>
+                                <span className="mono muted">{s.id}</span> {s.title}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    );
+                  })()}
                   <div className="card-meta">
-                    {t.parentId && groupBy !== "epic" && <span className="mono" title={`Part of ${t.parentId}${projectTasks.find(x=>x.id===t.parentId)?.title ? ": " + projectTasks.find(x=>x.id===t.parentId)?.title : ""}`} style={{color:"#7c3aed"}}>↳ {t.parentId}</span>}
+                    {t.parentId && groupBy !== "epic" && <span className="card-parent" title={`Part of ${t.parentId}${taskById.get(t.parentId)?.title ? ": " + taskById.get(t.parentId)?.title : ""}`}>{parentLabel(t, taskById)}</span>}
                     <PriorityBadge priority={t.priority} quiet />
                     <span className="mono">{t.id}</span>
                     {feat("git") && t.repoPath && <span title={t.repoPath}>{relRepo(t.repoPath)}</span>}
@@ -2303,6 +2361,14 @@ export default function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {restoreOpen && projects.length > 0 && (
+        <RestoreTerminalsDialog
+          projects={projects}
+          tails={terminalTails}
+          onDone={msg => { setRestoreOpen(false); if (msg) showToast(msg); }}
+        />
       )}
 
       {showWorkflow && (() => {

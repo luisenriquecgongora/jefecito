@@ -46,6 +46,10 @@ pub struct Project {
     pub dev_branch: String,
     /// Lines of a running terminal shown on this board's cards (0 = off).
     pub terminal_preview_lines: i64,
+    /// Board features switched off (see BOARD_FEATURES); empty = everything on.
+    pub disabled_features: Vec<String>,
+    /// The preset this board was last set up from ("" = none).
+    pub board_preset: String,
     pub protected_branches: String,
     pub created_at: String,
     pub updated_at: String,
@@ -532,6 +536,15 @@ fn init(conn: &Connection) -> SqlResult<()> {
     let has_term_preview: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('projects') WHERE name='terminal_preview_lines'", [], |r| r.get(0)).unwrap_or(0);
     if has_term_preview == 0 {
         let _ = conn.execute("ALTER TABLE projects ADD COLUMN terminal_preview_lines INTEGER NOT NULL DEFAULT 3", []);
+    }
+    for (col, ddl) in [
+        ("disabled_features", "ALTER TABLE projects ADD COLUMN disabled_features TEXT NOT NULL DEFAULT ''"),
+        ("board_preset", "ALTER TABLE projects ADD COLUMN board_preset TEXT NOT NULL DEFAULT ''"),
+    ] {
+        let has: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('projects') WHERE name=?1", params![col], |r| r.get(0)).unwrap_or(0);
+        if has == 0 {
+            let _ = conn.execute(ddl, []);
+        }
     }
     let has_prot_branches: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('projects') WHERE name='protected_branches'", [], |r| r.get(0)).unwrap_or(0);
     if has_prot_branches == 0 {
@@ -1428,6 +1441,8 @@ pub fn list_projects() -> SqlResult<Vec<Project>> {
         let workflow_mode = r.get::<_, String>("workflow_mode").unwrap_or_else(|_| "custom".into());
         let dev_branch = r.get::<_, String>("dev_branch").unwrap_or_else(|_| "dev".into());
         let terminal_preview_lines = r.get::<_, i64>("terminal_preview_lines").unwrap_or(3);
+        let disabled_features = parse_features(&r.get::<_, String>("disabled_features").unwrap_or_default());
+        let board_preset = r.get::<_, String>("board_preset").unwrap_or_default();
         let protected_branches = r.get::<_, String>("protected_branches").unwrap_or_else(|_| "main,master,prod".into());
         Ok((
             r.get::<_, String>("id")?,
@@ -1436,7 +1451,7 @@ pub fn list_projects() -> SqlResult<Vec<Project>> {
             prefix,
             workflow_policy,
             workflow_mode,
-            (dev_branch, terminal_preview_lines),
+            (dev_branch, terminal_preview_lines, disabled_features, board_preset),
             protected_branches,
             r.get::<_, String>("created_at")?,
             r.get::<_, String>("updated_at")?,
@@ -1445,10 +1460,10 @@ pub fn list_projects() -> SqlResult<Vec<Project>> {
     })?;
     let mut out = vec![];
     for row in rows {
-        let (id,name,description,ticket_prefix,workflow_policy,workflow_mode,(dev_branch,terminal_preview_lines),protected_branches,created_at,updated_at,last_opened_at) = row?;
+        let (id,name,description,ticket_prefix,workflow_policy,workflow_mode,(dev_branch,terminal_preview_lines,disabled_features,board_preset),protected_branches,created_at,updated_at,last_opened_at) = row?;
         let (primary_path, paths) = project_paths(&conn, &id)?;
         let statuses = project_statuses(&conn, &id)?;
-        out.push(Project { id, name, description, ticket_prefix, workflow_policy, workflow_mode, dev_branch, terminal_preview_lines, protected_branches, created_at, updated_at, last_opened_at, primary_path, paths, statuses });
+        out.push(Project { id, name, description, ticket_prefix, workflow_policy, workflow_mode, dev_branch, terminal_preview_lines, disabled_features, board_preset, protected_branches, created_at, updated_at, last_opened_at, primary_path, paths, statuses });
     }
     Ok(out)
 }
@@ -1742,6 +1757,29 @@ fn stamp_of(conn: &Connection) -> SqlResult<String> {
     Ok(parts.join("|"))
 }
 
+/// Board features that a board can switch off (simple boards hide what they do not use).
+pub const BOARD_FEATURES: &[&str] = &["epics", "plan", "git", "terminal", "screens", "gates"];
+
+/// Known feature keys from a comma-separated list, deduplicated, in BOARD_FEATURES order.
+pub fn parse_features(raw: &str) -> Vec<String> {
+    let given: Vec<String> = raw.split(',').map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()).collect();
+    BOARD_FEATURES.iter().filter(|f| given.iter().any(|g| g == *f)).map(|f| f.to_string()).collect()
+}
+
+/// Sets which features a board switches off and the preset it was set up from.
+pub fn set_project_board(id: &str, preset: &str, disabled_features: &[String]) -> SqlResult<Option<Project>> {
+    let conn = open()?;
+    let disabled = parse_features(&disabled_features.join(","));
+    let changed = conn.execute(
+        "UPDATE projects SET disabled_features=?1, board_preset=?2, updated_at=?3 WHERE id=?4",
+        params![disabled.join(","), preset.trim(), now(), id],
+    )?;
+    if changed == 0 {
+        return Ok(None);
+    }
+    Ok(list_projects()?.into_iter().find(|p| p.id == id))
+}
+
 /// Largest terminal preview a board's cards can show.
 pub const MAX_TERMINAL_PREVIEW_LINES: i64 = 12;
 
@@ -2007,6 +2045,13 @@ pub fn check_gate(project_id: Option<String>, task_id: Option<String>, target_br
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn board_features_keep_only_known_keys() {
+        assert_eq!(parse_features("git, Terminal,unknown,git"), vec!["git", "terminal"]);
+        assert_eq!(parse_features("gates,epics"), vec!["epics", "gates"], "stable order");
+        assert!(parse_features("").is_empty());
+    }
+
     #[test]
     fn data_stamp_changes_with_any_board_write() {
         let conn = Connection::open_in_memory().unwrap();

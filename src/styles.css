@@ -1202,3 +1202,5 @@ input:focus, select:focus, textarea:focus, button:focus { outline: 2px solid var
 .live-summary { display: inline-flex; gap: 4px; }
 .live-summary .live-badge { cursor: default; }
 @keyframes live-pulse { 50% { opacity: 0.3; } }
+.resume-group { display: inline-flex; }
+.resume-group .resume-pick { padding-left: 5px; padding-right: 5px; margin-left: -1px; }

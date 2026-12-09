@@ -5,7 +5,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { api } from "./api";
 import { Task } from "./types";
-import { chunksAfterSnapshot, defaultPromptMode, HARNESS_LAUNCHERS, launchKeystrokes, PROMPT_MODES, PromptMode, promptLaunchCommand, TerminalChunk, terminalWindowTitle } from "./terminalState";
+import { chunksAfterSnapshot, defaultPromptMode, HARNESS_LAUNCHERS, lastHarness, launchKeystrokes, PROMPT_MODES, PromptMode, promptLaunchCommand, RESUME_LAUNCHERS, TerminalChunk, terminalWindowTitle } from "./terminalState";
 
 type Status = "connecting" | "running" | "exited" | "error";
 
@@ -164,6 +164,18 @@ export function TerminalPanel({ task, onRunningChange, standalone = false, build
             <button className="ghost" onClick={() => setExpanded(v => !v)} title={expanded ? "Back to the side panel (Shift+Esc)" : "Fill the window"}>{expanded ? "Collapse" : "Expand"}</button>
           </>
         )}
+      </div>
+      <div className="terminal-toolbar terminal-prompt-row" title="Reopen a harness's previous conversation in this ticket's folder: its history is kept on disk, so a restart of Jefecito does not lose it">
+        <span className="muted">Resume previous session</span>
+        {RESUME_LAUNCHERS.map(r => {
+          const wasLast = lastHarness(localStorage, task.id) === r.harness;
+          return (
+            <span key={r.harness} className="resume-group">
+              <button className={wasLast ? "primary" : "ghost"} disabled={status !== "running"} onClick={() => launch(r.last)} title={`Type "${r.last}": continue the most recent ${r.harness} conversation in this folder${wasLast ? " (the harness this ticket last ran)" : ""}`}>⟲ {r.harness}</button>
+              {r.pick !== r.last && <button className="ghost resume-pick" disabled={status !== "running"} onClick={() => launch(r.pick)} title={`Type "${r.pick}": choose which ${r.harness} conversation to reopen (use this when several tickets share the folder)`}>…</button>}
+            </span>
+          );
+        })}
       </div>
       {buildPrompt && (
         <div className="terminal-composer">

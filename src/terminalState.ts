@@ -171,3 +171,27 @@ export function attentionSummary(tails: Record<string, TerminalTail>, taskIds: I
   }
   return out;
 }
+
+/** Commands that reopen a harness's previous conversation in the ticket's folder (from each CLI's --help). */
+export const RESUME_LAUNCHERS: { harness: string; last: string; pick: string }[] = [
+  { harness: "Claude", last: "claude --continue", pick: "claude --resume" },
+  { harness: "Codex", last: "codex resume --last", pick: "codex resume" },
+  { harness: "Antigravity", last: "agy --mode auto --continue", pick: "agy --mode auto --continue" },
+];
+
+const LAST_HARNESS_KEY = "jefecito.lastHarness";
+
+/** Remembers the harness each ticket last ran, so it can be resumed after Jefecito restarts. */
+export function rememberHarness(store: Pick<Storage, "getItem" | "setItem">, tails: Record<string, { harness: string | null }>): void {
+  let saved: Record<string, string> = {};
+  try { saved = JSON.parse(store.getItem(LAST_HARNESS_KEY) || "{}") || {}; } catch { saved = {}; }
+  let changed = false;
+  for (const [id, t] of Object.entries(tails)) {
+    if (t.harness && saved[id] !== t.harness) { saved[id] = t.harness; changed = true; }
+  }
+  if (changed) store.setItem(LAST_HARNESS_KEY, JSON.stringify(saved));
+}
+
+export function lastHarness(store: Pick<Storage, "getItem">, taskId: string): string | null {
+  try { return (JSON.parse(store.getItem(LAST_HARNESS_KEY) || "{}") || {})[taskId] || null; } catch { return null; }
+}

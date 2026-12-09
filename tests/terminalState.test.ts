@@ -51,3 +51,11 @@ test("start-with-prompt quotes the instruction for each shell and harness", asyn
   assert.ok(promptLaunchCommand("codex", "/bin/zsh", "/home/me/p.md")!.startsWith("codex '"));
   assert.equal(promptLaunchCommand("unknown", "bash", path), null);
 });
+
+test("tail snapshots compare by content", async () => {
+  const { sameTails } = await import("../src/terminalState.ts");
+  assert.ok(sameTails({ A: ["x", "y"] }, { A: ["x", "y"] }));
+  assert.ok(!sameTails({ A: ["x"] }, { A: ["x", "y"] }));
+  assert.ok(!sameTails({ A: ["x"] }, { B: ["x"] }));
+  assert.ok(!sameTails({}, { A: [] }));
+});

@@ -114,9 +114,49 @@ const WITH_PROMPT: Record<string, (arg: string) => string> = {
   agy: arg => `agy --mode auto -i ${arg}`,
 };
 
-export function promptLaunchCommand(harnessKey: string, shell: string, path: string): string | null {
+export function promptLaunchCommand(harnessKey: string, shell: string, path: string, sessionId?: string): string | null {
   const build = WITH_PROMPT[harnessKey];
-  return build ? build(quoteForShell(promptInstruction(path), shell)) : null;
+  if (!build) return null;
+  const command = build(quoteForShell(promptInstruction(path), shell));
+  return harnessKey === "claude" && sessionId ? command.replace(/^claude /, `claude --session-id ${sessionId} `) : command;
+}
+
+/** A harness conversation Jefecito tied to a ticket (see src-tauri/src/sessions.rs). */
+export interface HarnessSession {
+  taskId: string;
+  harness: string;
+  sessionId: string;
+  cwd: string;
+  startedAt: string;
+  updatedAt: string;
+  /** launched (id chosen by Jefecito), found (matched after the start) or guess. */
+  source: string;
+}
+
+/** The plain start command; Claude gets the session id Jefecito chose, so Resume can name it. */
+export function startCommand(harnessKey: string, sessionId?: string): string | null {
+  const base = HARNESS_LAUNCHERS.find(h => h.key === harnessKey)?.command;
+  if (!base) return null;
+  return harnessKey === "claude" && sessionId ? `claude --session-id ${sessionId}` : base;
+}
+
+/** Reopens the ticket's own conversation when its id is known, else the most recent in the folder. */
+export function resumeCommand(harnessKey: string, sessionId?: string | null): string | null {
+  const id = (sessionId || "").trim();
+  const safe = /^[A-Za-z0-9._-]+$/.test(id) ? id : "";
+  switch (harnessKey) {
+    case "claude": return safe ? `claude --resume ${safe}` : "claude --continue";
+    case "codex": return safe ? `codex resume ${safe}` : "codex resume --last";
+    case "agy": return safe ? `agy --mode auto --conversation ${safe}` : "agy --mode auto --continue";
+    default: return null;
+  }
+}
+
+/** The harness the dropdown starts on: the ticket's latest recorded session, else the last one seen, else Claude. */
+export function defaultHarnessKey(sessions: HarnessSession[], lastSeenLabel: string | null): string {
+  const recorded = sessions.find(s => HARNESS_LAUNCHERS.some(h => h.key === s.harness));
+  if (recorded) return recorded.harness;
+  return HARNESS_LAUNCHERS.find(h => h.label === lastSeenLabel)?.key || HARNESS_LAUNCHERS[0].key;
 }
 
 /** Choices for a board's "terminal preview on cards" setting. */

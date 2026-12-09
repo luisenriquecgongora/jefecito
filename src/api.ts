@@ -65,6 +65,11 @@ export const api = {
   setProjectTerminalPreview: (id: string, lines: number) => invoke<import("./types").Project | null>("set_project_terminal_preview", { id, lines }),
   openTerminalWindow: (taskId: string, title: string) => invoke<void>("open_terminal_window", { taskId, title }),
   writeTicketPrompt: (taskId: string, content: string) => invoke<string>("write_ticket_prompt", { taskId, content }),
+  harnessStart: (taskId: string, harness: string, cwd: string, sessionId?: string) =>
+    invoke<import("./terminalState").HarnessSession>("harness_start", { taskId, harness, cwd, sessionId: sessionId || null }),
+  harnessResume: (taskId: string, harness: string, cwd: string) =>
+    invoke<import("./terminalState").HarnessSession | null>("harness_resume", { taskId, harness, cwd }),
+  harnessSessions: (taskId: string) => invoke<import("./terminalState").HarnessSession[]>("harness_sessions", { taskId }),
   listTaskScreens: (taskId: string) => invoke<import("./types").TaskScreen[]>("list_task_screens", { taskId }),
   addTaskScreenFile: (taskId: string, path: string, kind: string, caption = "") =>
     invoke<import("./types").TaskScreen | null>("add_task_screen_file", { taskId, path, kind, caption }),

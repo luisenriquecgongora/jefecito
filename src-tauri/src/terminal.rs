@@ -179,11 +179,13 @@ struct Mirror {
     pid: Option<u32>,
     /// The harness last seen running, to record a new one once.
     seen: Option<&'static str>,
+    /// True while the terminal shows a usage limit, so the limit is recorded once.
+    limited: bool,
 }
 
 impl Mirror {
     fn new(cwd: String, pid: Option<u32>) -> Self {
-        Mirror { scrollback: Scrollback::default(), cwd, pid, seen: None }
+        Mirror { scrollback: Scrollback::default(), cwd, pid, seen: None, limited: false }
     }
 }
 
@@ -587,7 +589,14 @@ pub struct TerminalTail {
 /// Preview lines and state of every running terminal, by ticket id.
 pub fn tails(n: usize) -> HashMap<String, TerminalTail> {
     let mut newly_seen: Vec<(String, &'static str, String)> = vec![];
-    let out = tails_locked(n, &mut newly_seen);
+    let mut newly_limited: Vec<(String, &'static str)> = vec![];
+    let out = tails_locked(n, &mut newly_seen, &mut newly_limited);
+    // Outside the lock too: the ticket's history shows where it got stuck (see db::record_limit).
+    for (task_id, harness) in newly_limited {
+        if let Err(e) = crate::db::record_limit(&task_id, harness) {
+            logger::warn("terminal", &format!("could not record the usage limit of {task_id}: {e}"));
+        }
+    }
     // Outside the sessions lock: remember harnesses typed by hand, so Resume can find their conversation.
     for (task_id, key, cwd) in newly_seen {
         crate::sessions::record_seen(&task_id, key, &cwd);
@@ -605,7 +614,7 @@ pub fn harness_key(label: &str) -> Option<&'static str> {
     }
 }
 
-fn tails_locked(n: usize, newly_seen: &mut Vec<(String, &'static str, String)>) -> HashMap<String, TerminalTail> {
+fn tails_locked(n: usize, newly_seen: &mut Vec<(String, &'static str, String)>, newly_limited: &mut Vec<(String, &'static str)>) -> HashMap<String, TerminalTail> {
     let Ok(mut map) = mirrors().lock() else { return HashMap::new() };
     let procs = if map.is_empty() { vec![] } else { process_table() };
     map.iter_mut()
@@ -616,6 +625,7 @@ fn tails_locked(n: usize, newly_seen: &mut Vec<(String, &'static str, String)>) 
             let state = attention(&recent, quiet_secs);
             let skip = recent.len().saturating_sub(n);
             let harness = s.pid.and_then(|pid| detect_harness(&procs, pid));
+            let last_harness = harness.or(s.seen);
             if s.seen != harness {
                 if let Some(key) = harness.and_then(harness_key) {
                     newly_seen.push((id.clone(), key, s.cwd.clone()));
@@ -625,6 +635,12 @@ fn tails_locked(n: usize, newly_seen: &mut Vec<(String, &'static str, String)>) 
             // No harness and quiet: the user is at the shell prompt, not being asked anything.
             // A limit message stays meaningful after the harness exits: the ticket is still stuck.
             let state = if harness.is_none() && state != "working" && state != "limit" { "idle" } else { state };
+            if state == "limit" && !s.limited {
+                newly_limited.push((id.clone(), last_harness.unwrap_or("")));
+            }
+            if state != "working" {
+                s.limited = state == "limit";
+            }
             (id.clone(), TerminalTail { lines: recent[skip..].to_vec(), state, quiet_secs, harness })
         })
         .collect()

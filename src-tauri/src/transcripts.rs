@@ -277,6 +277,10 @@ pub fn handoff(task_id: &str, harness: &str, cwd: &str) -> Result<Handoff, Strin
     std::fs::create_dir_all(&dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
     let path = dir.join(format!("{safe}-{harness}-{stamp}.md"));
     std::fs::write(&path, md).map_err(|e| format!("could not write {}: {e}", path.display()))?;
+    let file_name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    if let Err(e) = crate::db::record_handoff(task_id, label(harness), &file_name, turns.len()) {
+        crate::logger::warn("handoff", &format!("could not record the hand-off of {task_id}: {e}"));
+    }
     Ok(Handoff { path: path.to_string_lossy().to_string(), harness: harness.into(), session_id: found.session_id, turns: turns.len(), notes: notes.len() })
 }
 

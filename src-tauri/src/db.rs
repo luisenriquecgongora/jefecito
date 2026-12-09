@@ -842,6 +842,32 @@ pub(crate) fn now() -> String {
 }
 
 
+/// Records that a ticket's harness stopped at a usage or rate limit, once per episode:
+/// nothing is added while the ticket's latest event is already a limit (for example after a restart).
+pub fn record_limit(task_id: &str, harness: &str) -> SqlResult<bool> {
+    let conn = open()?;
+    record_limit_in(&conn, task_id, harness)
+}
+
+fn record_limit_in(conn: &Connection, task_id: &str, harness: &str) -> SqlResult<bool> {
+    let exists: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?1)", params![task_id], |r| r.get(0))?;
+    let latest: Option<String> = conn
+        .query_row("SELECT event_type FROM task_events WHERE task_id=?1 ORDER BY id DESC LIMIT 1", params![task_id], |r| r.get(0))
+        .optional()?;
+    if !exists || latest.as_deref() == Some("limit_reached") {
+        return Ok(false);
+    }
+    let who = if harness.is_empty() { "The harness" } else { harness };
+    log_event(conn, task_id, "limit_reached", None, None, "jefecito", harness, &format!("{who} stopped at a usage or rate limit"))?;
+    Ok(true)
+}
+
+/// Records that a ticket's conversation was saved for another harness to continue.
+pub fn record_handoff(task_id: &str, from_harness: &str, file_name: &str, turns: usize) -> SqlResult<()> {
+    let conn = open()?;
+    log_event(&conn, task_id, "handoff", None, None, "jefecito", from_harness, &format!("Saved the {from_harness} conversation ({turns} messages) for a hand-off: {file_name}"))
+}
+
 pub(crate) fn log_event(conn: &Connection, task_id: &str, event_type: &str, from: Option<&str>, to: Option<&str>, actor: &str, harness: &str, note: &str) -> SqlResult<()> {
     conn.execute(
         "INSERT INTO task_events (task_id, event_type, from_status, to_status, actor, harness, note, created_at)
@@ -2597,4 +2623,23 @@ mod tests {
         let d = crate::screens::task_dir("../../etc");
         assert!(d.ends_with("attachments/etc"), "{}", d.display());
     }
+
+    #[test]
+    fn a_limit_is_recorded_once_per_episode() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE tasks (id TEXT PRIMARY KEY);
+             CREATE TABLE task_events (id INTEGER PRIMARY KEY, task_id TEXT, event_type TEXT, from_status TEXT, to_status TEXT, actor TEXT, harness TEXT, note TEXT, created_at TEXT);
+             INSERT INTO tasks VALUES ('T-1');",
+        )
+        .unwrap();
+        assert!(record_limit_in(&conn, "T-1", "Antigravity").unwrap());
+        assert!(!record_limit_in(&conn, "T-1", "Antigravity").unwrap(), "same episode");
+        log_event(&conn, "T-1", "note", None, None, "user", "", "retry").unwrap();
+        assert!(record_limit_in(&conn, "T-1", "Claude").unwrap(), "a new episode after other activity");
+        assert!(!record_limit_in(&conn, "NOPE", "Claude").unwrap(), "unknown tickets are ignored");
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM task_events WHERE event_type='limit_reached'", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 2);
+    }
+
 }

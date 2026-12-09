@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildRestorePlan, dismissKey, loadDismissed, restoreActions, resumeLine, saveDismissed } from "../src/restoreState.ts";
+import { buildRestorePlan, dismissKey, latestUpdate, loadDismissed, restoreActions, resumeLine, saveDismissed, tailForDetails, ticketFacts } from "../src/restoreState.ts";
 import type { TaskInfo } from "../src/restoreState.ts";
 
 const session = (taskId: string, harness = "claude", sessionId = "abc-1", cwd = "C:/repo") =>
@@ -54,4 +54,31 @@ test("dismissed conversations are remembered, newest last, without duplicates", 
   assert.deepEqual([...loadDismissed(storage)], ["B:2", "A:1"]);
   data.set("jefecito.restore.dismissed", "not json");
   assert.equal(loadDismissed(storage).size, 0);
+});
+
+test("details keep the terminal's last non-blank lines", () => {
+  const lines = ["a", "", "b  ", "   ", ...Array.from({ length: 25 }, (_, i) => `l${i}`)];
+  const tail = tailForDetails(lines);
+  assert.equal(tail.length, 20);
+  assert.equal(tail[19], "l24");
+  assert.deepEqual(tailForDetails(["x  ", ""], 5), ["x"]);
+  assert.deepEqual(tailForDetails(undefined), []);
+});
+
+test("the latest update is the newest event that says something", () => {
+  const label = (k?: string | null) => ({ ready: "To Do", in_progress: "In Progress" } as Record<string, string>)[k || ""] || k || "";
+  const ev = (eventType: string, createdAt: string, note = "", fromStatus: string | null = null, toStatus: string | null = null) => ({ eventType, createdAt, note, fromStatus, toStatus });
+  assert.deepEqual(latestUpdate([
+    ev("note", "2026-12-01T10:00:00Z", "[agent] Wrote the plan"),
+    ev("updated", "2026-12-01T12:00:00Z"),
+    ev("status_changed", "2026-12-01T11:00:00Z", "", "ready", "in_progress"),
+  ], label), { when: "2026-12-01T11:00:00Z", text: "Moved To Do → In Progress" });
+  assert.deepEqual(latestUpdate([ev("limit_reached", "2026-12-02T09:00:00Z", "Antigravity stopped at a usage or rate limit")]),
+    { when: "2026-12-02T09:00:00Z", text: "Antigravity stopped at a usage or rate limit" });
+  assert.equal(latestUpdate([ev("updated", "2026-12-01T12:00:00Z")]), null);
+});
+
+test("ticket facts skip what is not set", () => {
+  const facts = ticketFacts({ status: "in_progress", priority: "high", repoPath: "C:/code/api-takient", branch: "", updatedAt: "x" }, "In Progress", "PlaatoOS", "2h ago");
+  assert.deepEqual(facts, [["Column", "In Progress"], ["Priority", "high"], ["Project", "PlaatoOS"], ["Repo", "api-takient"], ["Updated", "2h ago"]]);
 });

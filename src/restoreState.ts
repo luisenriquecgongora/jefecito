@@ -91,3 +91,43 @@ export function saveDismissed(add: string[], storage: Pick<Storage, "getItem" | 
   const next = [...loadDismissed(storage)].filter(k => !add.includes(k)).concat(add).slice(-DISMISSED_LIMIT);
   try { storage.setItem(DISMISSED_KEY, JSON.stringify(next)); } catch { /* storage full: offer again next time */ }
 }
+
+/** The last `max` non-blank lines of a terminal, for the dialog's details. */
+export function tailForDetails(lines: string[] | undefined, max = 20): string[] {
+  return (lines || []).map(l => l.replace(/\s+$/, "")).filter(l => l.trim()).slice(-max);
+}
+
+export interface DetailEvent {
+  eventType: string;
+  fromStatus?: string | null;
+  toStatus?: string | null;
+  note?: string | null;
+  createdAt: string;
+}
+
+/** The newest event that says something: a note, a move, a usage limit or a hand-off. */
+export function latestUpdate(events: DetailEvent[], label: (key?: string | null) => string = k => k || ""): { when: string; text: string } | null {
+  const newest = [...events].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  for (const e of newest) {
+    const note = (e.note || "").trim();
+    if (e.eventType === "status_changed") return { when: e.createdAt, text: `Moved ${label(e.fromStatus)} → ${label(e.toStatus)}${note ? `: ${note}` : ""}` };
+    if (note && ["note", "limit_reached", "handoff", "gate_requested", "gate_approved", "gate_rejected", "claimed"].includes(e.eventType)) {
+      return { when: e.createdAt, text: note.replace(/^\[[^\]]+\]\s*/, "") };
+    }
+  }
+  return null;
+}
+
+/** Short facts about a ticket for the dialog: only the ones that are set. */
+export function ticketFacts(t: { status: string; priority: string; repoPath?: string; branch?: string; updatedAt?: string },
+  statusLabel: string, projectName: string, updated: string): [string, string][] {
+  const facts: [string, string][] = [
+    ["Column", statusLabel || t.status],
+    ["Priority", t.priority],
+    ["Project", projectName],
+    ["Repo", (t.repoPath || "").split(/[\\/]/).filter(Boolean).pop() || ""],
+    ["Branch", t.branch || ""],
+    ["Updated", updated],
+  ];
+  return facts.filter(([, v]) => v);
+}

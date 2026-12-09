@@ -1227,7 +1227,7 @@ button.board-preset-card { cursor: pointer; }
 .restore-section-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: 12px; margin-bottom: 2px; }
 .restore-section-head .muted { font-size: 11px; flex: 1; }
 .restore-section-head button { font-size: 11px; padding: 2px 8px; }
-.restore-row { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto auto; gap: 8px; align-items: center; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; font-size: 12px; cursor: pointer; }
+.restore-row { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto auto auto; gap: 8px; align-items: center; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; font-size: 12px; cursor: pointer; }
 .restore-row .restore-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .restore-row .restore-line { grid-column: 3 / -1; font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .restore-error { color: var(--red); font-size: 12px; }
@@ -1246,3 +1246,13 @@ button.board-preset-card { cursor: pointer; }
 .handoff-group { display: inline-flex; align-items: center; gap: 4px; padding-left: 8px; border-left: 1px solid var(--border); }
 .handoff-group select { width: auto; font-size: 11px; padding: 2px 6px; }
 .handoff-group button { font-size: 11px; padding: 2px 8px; }
+
+.restore-item { display: flex; flex-direction: column; gap: 0; }
+.restore-head { position: relative; }
+.restore-expand-all { position: absolute; top: 12px; right: 16px; font-size: 11px; padding: 2px 8px; }
+.restore-expand { font-size: 11px; padding: 2px 8px; white-space: nowrap; }
+.restore-details { margin: 0 0 4px 26px; padding: 8px 10px; border: 1px solid var(--border); border-top: 0; border-radius: 0 0 6px 6px; display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
+.restore-facts { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.restore-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 9em; overflow-y: auto; }
+.restore-tail-head { font-size: 11px; }
+.restore-tail { margin: 0; padding: 8px; background: #111827; color: #E5E7EB; border-radius: 4px; font-size: 11px; line-height: 1.35; max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }

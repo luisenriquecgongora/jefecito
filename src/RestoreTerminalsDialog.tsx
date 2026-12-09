@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { api } from "./api";
-import { buildRestorePlan, loadDismissed, RESTORE_HOURS, RestoreItem, restoreActions, resumeLine, saveDismissed, TaskInfo } from "./restoreState";
+import { buildRestorePlan, latestUpdate, loadDismissed, RESTORE_HOURS, RestoreItem, restoreActions, resumeLine, saveDismissed, tailForDetails, TaskInfo, ticketFacts } from "./restoreState";
+import { formatRelativeTime } from "./ticketUpdates";
 import { HARNESS_LAUNCHERS, launchKeystrokes, TerminalTail } from "./terminalState";
-import type { Project } from "./types";
+import type { Project, Task, TaskEvent } from "./types";
 
 const wait = (ms: number) => new Promise(r => setTimeout(r, ms));
 
@@ -33,6 +34,27 @@ export function RestoreTerminalsDialog({ projects, tails, onDone }: {
   const [items, setItems] = useState<RestoreItem[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // Details are loaded when a row is opened: the ticket, its history and the terminal's tail.
+  const [open, setOpen] = useState<Set<string>>(new Set());
+  const [details, setDetails] = useState<Record<string, { task: Task | null; events: TaskEvent[]; lines: string[]; quietSecs: number | null }>>({});
+  const loadDetails = async (ids: string[]) => {
+    const missing = ids.filter(id => !details[id]);
+    if (!missing.length) return;
+    const tailsNow = await api.terminalTails(40).catch(() => ({} as Record<string, TerminalTail>));
+    const loaded = await Promise.all(missing.map(async id => [id, {
+      task: await api.getTask(id).catch(() => null),
+      events: await api.events(id).catch(() => [] as TaskEvent[]),
+      lines: tailForDetails(tailsNow[id]?.lines),
+      quietSecs: tailsNow[id] ? tailsNow[id].quietSecs : null,
+    }] as const));
+    setDetails(d => ({ ...d, ...Object.fromEntries(loaded) }));
+  };
+  const rowKey = (i: RestoreItem) => `${i.kind}-${i.taskId}`;
+  const toggleOpen = (i: RestoreItem) => {
+    const next = new Set(open);
+    if (next.has(rowKey(i))) next.delete(rowKey(i)); else { next.add(rowKey(i)); void loadDetails([i.taskId]); }
+    setOpen(next);
+  };
 
   useEffect(() => {
     let live = true;
@@ -92,6 +114,50 @@ export function RestoreTerminalsDialog({ projects, tails, onDone }: {
     }
   };
 
+  const allOpen = items.every(i => open.has(rowKey(i)));
+  const setAllOpen = () => {
+    if (allOpen) { setOpen(new Set()); return; }
+    setOpen(new Set(items.map(rowKey)));
+    void loadDetails(items.map(i => i.taskId));
+  };
+  const detailsOf = (i: RestoreItem) => {
+    if (!open.has(rowKey(i))) return null;
+    const d = details[i.taskId];
+    if (!d) return <div className="restore-details muted">Loading…</div>;
+    const t = d.task;
+    const project = t ? projects.find(p => p.id === t.projectId) : undefined;
+    const statusLabel = (key?: string | null) => project?.statuses.find(s => s.key === key)?.label || key || "";
+    const update = latestUpdate(d.events, statusLabel);
+    return (
+      <div className="restore-details">
+        {t && (
+          <div className="restore-facts">
+            {ticketFacts(t, statusLabel(t.status), project?.name || "", formatRelativeTime(t.updatedAt)).map(([k, v]) => (
+              <span key={k}><span className="muted">{k}</span> {v}</span>
+            ))}
+          </div>
+        )}
+        {t?.description?.trim() && <div className="restore-text">{t.description.trim()}</div>}
+        {t?.acceptance?.trim() && <div className="restore-text"><span className="muted">Done when: </span>{t.acceptance.trim()}</div>}
+        {update && <div className="restore-text"><span className="muted">Latest update · {formatRelativeTime(update.when)}: </span>{update.text}</div>}
+        {i.kind === "running" ? (
+          d.lines.length
+            ? <>
+                <div className="muted restore-tail-head">Terminal, last {d.lines.length} lines{d.quietSecs != null ? ` · quiet ${d.quietSecs < 60 ? `${d.quietSecs}s` : `${Math.round(d.quietSecs / 60)} min`}` : ""}</div>
+                <pre className="restore-tail mono">{d.lines.join("\n")}</pre>
+              </>
+            : <div className="muted">The terminal has no output yet.</div>
+        ) : (
+          <div className="muted mono restore-text">{HARNESS_LAUNCHERS.find(h => h.key === i.harness)?.label || i.harness} conversation {i.sessionId}{i.cwd ? ` in ${i.cwd}` : ""}</div>
+        )}
+      </div>
+    );
+  };
+  const expander = (i: RestoreItem) => (
+    <button type="button" className="ghost restore-expand" aria-expanded={open.has(rowKey(i))} onClick={e => { e.preventDefault(); toggleOpen(i); }}
+      title="Show the terminal's last lines and the ticket's details">{open.has(rowKey(i)) ? "▾ Hide" : "▸ Details"}</button>
+  );
+
   const label = [
     plan.stop.length ? `stop ${plan.stop.length}` : "",
     plan.resume.length ? `resume ${plan.resume.length}` : "",
@@ -103,6 +169,7 @@ export function RestoreTerminalsDialog({ projects, tails, onDone }: {
         <div className="restore-head">
           <strong>Continue your terminals</strong>
           <span className="muted">Ticked terminals carry on where they were. Nothing changes until you press Continue.</span>
+          <button type="button" className="ghost restore-expand-all" onClick={setAllOpen}>{allOpen ? "Collapse all" : "Expand all"}</button>
         </div>
         <div className="restore-body">
           {running.length > 0 && (
@@ -115,14 +182,18 @@ export function RestoreTerminalsDialog({ projects, tails, onDone }: {
               {running.map(i => {
                 const t = tails[i.taskId];
                 return (
-                  <label key={`r-${i.taskId}`} className="restore-row">
-                    <input type="checkbox" checked={i.checked} onChange={e => toggle(i.taskId, "running", e.target.checked)} />
-                    <span className="mono muted">{i.taskId}</span>
-                    <span className="restore-title">{i.title}</span>
-                    {t?.harness && <span className="pill">{t.harness}</span>}
-                    {t && t.state !== "idle" && <span className={`live-badge ${t.state}`}>{t.state}</span>}
-                    {t?.lines?.length ? <span className="restore-line mono muted">{t.lines[t.lines.length - 1]}</span> : null}
-                  </label>
+                  <div key={`r-${i.taskId}`} className="restore-item">
+                    <label className="restore-row">
+                      <input type="checkbox" checked={i.checked} onChange={e => toggle(i.taskId, "running", e.target.checked)} />
+                      <span className="mono muted">{i.taskId}</span>
+                      <span className="restore-title">{i.title}</span>
+                      {t?.harness && <span className="pill">{t.harness}</span>}
+                      {t && t.state !== "idle" && <span className={`live-badge ${t.state}`}>{t.state}</span>}
+                      {expander(i)}
+                      {t?.lines?.length && !open.has(rowKey(i)) ? <span className="restore-line mono muted">{t.lines[t.lines.length - 1]}</span> : null}
+                    </label>
+                    {detailsOf(i)}
+                  </div>
                 );
               })}
             </section>
@@ -135,13 +206,17 @@ export function RestoreTerminalsDialog({ projects, tails, onDone }: {
                 <button type="button" className="ghost" onClick={() => setAll("ended", !ended.every(i => i.checked))}>{ended.every(i => i.checked) ? "Untick all" : "Tick all"}</button>
               </div>
               {ended.map(i => (
-                <label key={`e-${i.taskId}`} className="restore-row">
-                  <input type="checkbox" checked={i.checked} onChange={e => toggle(i.taskId, "ended", e.target.checked)} />
-                  <span className="mono muted">{i.taskId}</span>
-                  <span className="restore-title">{i.title}</span>
-                  <span className="pill">{HARNESS_LAUNCHERS.find(h => h.key === i.harness)?.label || i.harness}</span>
-                  <span className="restore-line mono muted">conversation {i.sessionId.slice(0, 8)}…</span>
-                </label>
+                <div key={`e-${i.taskId}`} className="restore-item">
+                  <label className="restore-row">
+                    <input type="checkbox" checked={i.checked} onChange={e => toggle(i.taskId, "ended", e.target.checked)} />
+                    <span className="mono muted">{i.taskId}</span>
+                    <span className="restore-title">{i.title}</span>
+                    <span className="pill">{HARNESS_LAUNCHERS.find(h => h.key === i.harness)?.label || i.harness}</span>
+                    {expander(i)}
+                    {!open.has(rowKey(i)) && <span className="restore-line mono muted">conversation {i.sessionId.slice(0, 8)}…</span>}
+                  </label>
+                  {detailsOf(i)}
+                </div>
               ))}
             </section>
           )}

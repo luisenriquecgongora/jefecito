@@ -59,3 +59,15 @@ test("tail snapshots compare by content", async () => {
   assert.ok(!sameTails({ A: ["x"] }, { B: ["x"] }));
   assert.ok(!sameTails({}, { A: [] }));
 });
+
+test("verify preset asks for evidence against acceptance criteria", async () => {
+  const { presetPrompt, verificationPrompt } = await import("../src/terminalState.ts");
+  const v = verificationPrompt("ID: JEF-1\nTitle: Fix login", "JEF-1");
+  assert.ok(v.startsWith("ID: JEF-1"));
+  assert.ok(v.includes("Acceptance Criteria") && v.includes("jefecito review JEF-1") && v.includes("jefecito block JEF-1"));
+  const asked: string[] = [];
+  const fmt = (m: string) => { asked.push(m); return `<${m}>`; };
+  assert.equal(presetPrompt("continuation", fmt, "JEF-1"), "<continuation>");
+  assert.ok(presetPrompt("verify", fmt, "JEF-1").startsWith("<ref>"));
+  assert.deepEqual(asked, ["continuation", "ref"]);
+});

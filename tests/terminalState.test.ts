@@ -52,12 +52,27 @@ test("start-with-prompt quotes the instruction for each shell and harness", asyn
   assert.equal(promptLaunchCommand("unknown", "bash", path), null);
 });
 
-test("tail snapshots compare by content", async () => {
+test("tail snapshots compare by what the board shows", async () => {
   const { sameTails } = await import("../src/terminalState.ts");
-  assert.ok(sameTails({ A: ["x", "y"] }, { A: ["x", "y"] }));
-  assert.ok(!sameTails({ A: ["x"] }, { A: ["x", "y"] }));
-  assert.ok(!sameTails({ A: ["x"] }, { B: ["x"] }));
-  assert.ok(!sameTails({}, { A: [] }));
+  const t = (lines: string[], state = "working", harness: string | null = "Claude", quietSecs = 0) => ({ lines, state, harness, quietSecs }) as any;
+  assert.ok(sameTails({ A: t(["x", "y"]) }, { A: t(["x", "y"], "working", "Claude", 9) }), "quiet time alone is ignored");
+  assert.ok(!sameTails({ A: t(["x"]) }, { A: t(["x", "y"]) }));
+  assert.ok(!sameTails({ A: t(["x"]) }, { A: t(["x"], "waiting") }));
+  assert.ok(!sameTails({ A: t(["x"]) }, { A: t(["x"], "working", "Codex") }));
+  assert.ok(!sameTails({ A: t(["x"]) }, { B: t(["x"]) }));
+  assert.ok(!sameTails({}, { A: t([]) }));
+});
+
+test("live status badges and the board summary", async () => {
+  const { attentionSummary, liveStatus } = await import("../src/terminalState.ts");
+  const t = (state: string, harness: string | null) => ({ lines: [], state, harness, quietSecs: 5 }) as any;
+  assert.equal(liveStatus(t("waiting", "Claude")).label, "Claude · needs you");
+  assert.equal(liveStatus(t("plan", "Codex")).label, "Codex · plan ready");
+  assert.equal(liveStatus(t("working", null)).label, "Shell · working");
+  assert.equal(liveStatus(t("idle", null)).label, "Shell open");
+  assert.equal(liveStatus(t("idle", "Antigravity")).tone, "idle");
+  const tails = { A: t("waiting", "Claude"), B: t("plan", "Codex"), C: t("waiting", "agy"), OTHER: t("working", "Claude") };
+  assert.deepEqual(attentionSummary(tails, ["A", "B", "C", "D"]), { working: 0, waiting: 2, plan: 1, idle: 0 });
 });
 
 test("verify preset asks for evidence against acceptance criteria", async () => {

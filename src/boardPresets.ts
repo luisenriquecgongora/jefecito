@@ -120,3 +120,10 @@ export const BOARD_PRESETS: BoardPreset[] = [
 export function findPreset(key: string | null | undefined): BoardPreset | undefined {
   return BOARD_PRESETS.find(p => p.key === key);
 }
+
+/** One line for the board settings bar: the board's preset and how many features are on. */
+export function presetSummary(project: { boardPreset?: string; disabledFeatures?: string[] } | null | undefined): string {
+  const label = findPreset(project?.boardPreset)?.label || "None";
+  const on = BOARD_FEATURES.filter(f => featureEnabled(project, f.key)).length;
+  return `${label} · ${on} of ${BOARD_FEATURES.length} features on`;
+}

@@ -101,3 +101,14 @@ test("the last harness per ticket is remembered for resuming", async () => {
   assert.equal(lastHarness(store, "A"), null);
   assert.deepEqual(RESUME_LAUNCHERS.map(r => r.last), ["claude --continue", "codex resume --last", "agy --mode auto --continue"]);
 });
+
+test("terminal uses VS Code's dark palette and contrast", async () => {
+  const { TERMINAL_OPTIONS, TERMINAL_THEME } = await import("../src/terminalState.ts");
+  const keys = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"];
+  for (const k of [...keys, ...keys.map(k => "bright" + k[0].toUpperCase() + k.slice(1))]) {
+    assert.match((TERMINAL_THEME as any)[k], /^#[0-9A-F]{6}$/, k);
+  }
+  assert.equal(TERMINAL_THEME.red, "#CD3131");
+  assert.equal(TERMINAL_OPTIONS.minimumContrastRatio, 4.5);
+  assert.ok(TERMINAL_OPTIONS.allowProposedApi, "required by the Unicode 11 addon");
+});

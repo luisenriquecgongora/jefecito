@@ -9,6 +9,7 @@ import { DEFAULT_PANEL_WIDTH, PANEL_WIDTH_KEY, clampPanelWidth, parseSavedWidth,
 import { PriorityBadge } from "./PriorityBadge";
 import { PRIORITY_LABELS } from "./priority";
 import { TerminalPanel } from "./TerminalPanel";
+import { rememberTab, tabForTicket } from "./detailTabMemory";
 import { attentionSummary, liveStatus, presetPrompt, PREVIEW_LINE_CHOICES, rememberHarness, sameTails, TerminalTail, withRunning } from "./terminalState";
 import { ScreensPanel } from "./ScreensPanel";
 import { GraphMode, GraphView } from "./GraphView";
@@ -147,6 +148,13 @@ export default function App() {
   const [gitHistory, setGitHistory] = useState<GitCommit[]>([]);
   const [showHistoryDetail, setShowHistoryDetail] = useState(false);
   const [detailTab, setDetailTab] = useState<DetailTab>("details");
+  // Each ticket opens on the tab last chosen on it (Details if none), not on whatever the previous ticket showed.
+  const DETAIL_TABS: DetailTab[] = ["details", "plan", "updates", "git", "terminal", "screens"];
+  const chooseTab = (tab: DetailTab, taskId: string | null = selectedId) => {
+    if (taskId) rememberTab(localStorage, taskId, tab);
+    setDetailTab(tab);
+  };
+  useEffect(() => { if (selectedId) setDetailTab(tabForTicket(localStorage, selectedId, DETAIL_TABS)); }, [selectedId]); // eslint-disable-line
   const [detailFull, setDetailFull] = useState(false); // ticket panel fills the window
   const [panelWidth, setPanelWidth] = useState(() => parseSavedWidth(localStorage.getItem(PANEL_WIDTH_KEY), window.innerWidth));
   const [resizingPanel, setResizingPanel] = useState(false);
@@ -1080,7 +1088,7 @@ export default function App() {
                   {terminalTails[t.id] && (() => {
                     const tail = terminalTails[t.id];
                     const st = liveStatus(tail);
-                    const open = (e: { stopPropagation: () => void }) => { e.stopPropagation(); setSelectedId(t.id); setDetailTab("terminal"); };
+                    const open = (e: { stopPropagation: () => void }) => { e.stopPropagation(); rememberTab(localStorage, t.id, "terminal"); setSelectedId(t.id); setDetailTab("terminal"); };
                     return (
                       <>
                         <div className="card-meta"><button type="button" className={`live-badge ${st.tone}`} title={`${st.title} · click to open the terminal`} onClick={open}>{st.label}</button></div>
@@ -1567,7 +1575,7 @@ export default function App() {
                 role="tab"
                 aria-selected={detailTab === "details"}
                 className={`detail-tab ${detailTab === "details" ? "active" : ""}`}
-                onClick={() => setDetailTab("details")}
+                onClick={() => chooseTab("details")}
               >
                 <span>Details</span>
               </button>
@@ -1576,7 +1584,7 @@ export default function App() {
                 role="tab"
                 aria-selected={detailTab === "plan"}
                 className={`detail-tab ${detailTab === "plan" ? "active" : ""}`}
-                onClick={() => setDetailTab("plan")}
+                onClick={() => chooseTab("plan")}
                 title="Plan or proposal for this ticket (Markdown)"
               >
                 <span>Plan</span>
@@ -1587,7 +1595,7 @@ export default function App() {
                 role="tab"
                 aria-selected={detailTab === "updates"}
                 className={`detail-tab ${detailTab === "updates" ? "active" : ""}`}
-                onClick={() => setDetailTab("updates")}
+                onClick={() => chooseTab("updates")}
               >
                 <span title="Latest Updates">Updates</span>
                 <span className="detail-tab-badge">{latestUpdates.length}</span>
@@ -1597,7 +1605,7 @@ export default function App() {
                 role="tab"
                 aria-selected={detailTab === "git"}
                 className={`detail-tab ${detailTab === "git" ? "active" : ""}`}
-                onClick={() => setDetailTab("git")}
+                onClick={() => chooseTab("git")}
               >
                 <span title="Git &amp; Log">Git</span>
                 <span className="detail-tab-badge">{linkedCommitCount || gitHistory.length}</span>
@@ -1607,7 +1615,7 @@ export default function App() {
                 role="tab"
                 aria-selected={detailTab === "terminal"}
                 className={`detail-tab ${detailTab === "terminal" ? "active" : ""}`}
-                onClick={() => setDetailTab("terminal")}
+                onClick={() => chooseTab("terminal")}
                 title="A shell in this ticket's repo, for running claude, agy or any harness"
               >
                 <span>Terminal</span>
@@ -1620,7 +1628,7 @@ export default function App() {
                 role="tab"
                 aria-selected={detailTab === "screens"}
                 className={`detail-tab ${detailTab === "screens" ? "active" : ""}`}
-                onClick={() => setDetailTab("screens")}
+                onClick={() => chooseTab("screens")}
                 title="Before / after screenshots of this ticket's UI change"
               >
                 <span>Screens</span>

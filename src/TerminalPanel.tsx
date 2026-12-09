@@ -5,7 +5,9 @@ import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { api } from "./api";
 import { Task } from "./types";
-import { chunksAfterSnapshot, defaultPromptMode, HARNESS_LAUNCHERS, lastHarness, launchKeystrokes, PROMPT_MODES, PromptMode, promptLaunchCommand, RESUME_LAUNCHERS, TerminalChunk, terminalWindowTitle } from "./terminalState";
+import { Unicode11Addon } from "@xterm/addon-unicode11";
+import { WebglAddon } from "@xterm/addon-webgl";
+import { chunksAfterSnapshot, defaultPromptMode, HARNESS_LAUNCHERS, lastHarness, launchKeystrokes, PROMPT_MODES, PromptMode, promptLaunchCommand, RESUME_LAUNCHERS, TERMINAL_OPTIONS, TerminalChunk, terminalWindowTitle } from "./terminalState";
 
 type Status = "connecting" | "running" | "exited" | "error";
 
@@ -49,16 +51,18 @@ export function TerminalPanel({ task, onRunningChange, standalone = false, build
     const el = host.current;
     if (!el) return;
     const taskId = task.id;
-    const term = new Terminal({
-      cursorBlink: true,
-      fontFamily: '"JetBrains Mono", "IBM Plex Mono", Consolas, monospace',
-      fontSize: 12,
-      scrollback: 5000,
-      theme: { background: "#1F2328", foreground: "#E6E1D8", cursor: "#C2410C", selectionBackground: "#5A4A3A" },
-    });
+    const term = new Terminal(TERMINAL_OPTIONS);
     const fit = new FitAddon();
     term.loadAddon(fit);
+    term.loadAddon(new Unicode11Addon());
+    term.unicode.activeVersion = "11";
     term.open(el);
+    // GPU rendering like VS Code; falls back to the DOM renderer if WebGL is unavailable or lost.
+    try {
+      const webgl = new WebglAddon();
+      webgl.onContextLoss(() => webgl.dispose());
+      term.loadAddon(webgl);
+    } catch { /* DOM renderer */ }
     fitRef.current = fit;
     try { fit.fit(); } catch { /* not laid out yet */ }
 

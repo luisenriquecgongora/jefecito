@@ -295,6 +295,20 @@ export function buildLatestUpdates(
   return items;
 }
 
+/** UI changes must leave before/after screenshots on the ticket, so reviewers can see them. */
+export function appendUiScreenshotRule(lines: string[], t: Task) {
+  lines.push(
+    "",
+    "UI Changes: Before/After Screenshots (required when anything visible changes):",
+    "- Before editing UI (pages, components, styles, layout, copy), capture the current screen; after the change, capture the same screen in the same state and size.",
+    "- Run the app locally and capture with whatever you have: a browser automation tool (Playwright/Chrome), the app's own screenshot script, or the OS screenshot tool. Save PNGs outside the repo; never commit them.",
+    `- Attach them to the ticket:  jefecito shot add ${t.id} <before.png> --before --caption "<screen + state>"`,
+    `                              jefecito shot add ${t.id} <after.png> --after --caption "<screen + state>"`,
+    `- Check what is attached:     jefecito shot list ${t.id}`,
+    "- If the UI cannot be run or captured, say so and why in the ticket note instead of skipping silently.",
+  );
+}
+
 function appendWorkflowGuardrails(lines: string[], t: Task, p?: Project | null) {
   const protBranches = (p?.protectedBranches || "")
     .split(",")
@@ -434,6 +448,7 @@ function formatContinuationPrompt(t: Task, ctx: CopyPromptContext): string {
   }
 
   appendWorkflowGuardrails(lines, t, p);
+  appendUiScreenshotRule(lines, t);
 
   lines.push(
     "",
@@ -525,6 +540,7 @@ export function formatTaskCopyText(t: Task, mode: CopyMode, ctx: CopyPromptConte
   );
 
   appendWorkflowGuardrails(lines, t, p);
+  appendUiScreenshotRule(lines, t);
 
   lines.push(
     "",

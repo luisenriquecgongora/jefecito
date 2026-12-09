@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { attentionSummary, chunksAfterSnapshot, clipboardKey, handoffPrompt, handoffTarget, HARNESS_LAUNCHERS, launchKeystrokes, liveStatus, pasteHasText, withRunning } from "../src/terminalState.ts";
+import { attentionSummary, chunksAfterSnapshot, clipboardKey, freeShell, handoffPrompt, handoffTarget, HARNESS_LAUNCHERS, launchKeystrokes, liveStatus, pasteHasText, withRunning } from "../src/terminalState.ts";
 
 test("chunks already in the snapshot are dropped, later ones kept in order", () => {
   const pending = [
@@ -173,4 +173,24 @@ test("a limit shows on the card and counts on the board", () => {
   assert.equal(liveStatus(t).label, "Antigravity · limit reached");
   assert.match(liveStatus(t).title, /hand the ticket/);
   assert.equal(attentionSummary({ A: t }, ["A"]).limit, 1);
+});
+
+test("a launch first stops a harness that would swallow the command", async () => {
+  const sent: string[] = [];
+  let running: string | null = "Antigravity";
+  const stopped = await freeShell(async () => running, async k => { sent.push(k); if (sent.length === 2) running = null; }, async () => {});
+  assert.equal(stopped, "Antigravity");
+  assert.deepEqual(sent, ["\x03", "\x03"]);
+});
+
+test("an idle shell gets no extra keys", async () => {
+  const sent: string[] = [];
+  assert.equal(await freeShell(async () => null, async k => { sent.push(k); }, async () => {}), null);
+  assert.deepEqual(sent, []);
+});
+
+test("a harness that will not exit blocks the launch", async () => {
+  const sent: string[] = [];
+  await assert.rejects(freeShell(async () => "Antigravity", async k => { sent.push(k); }, async () => {}), /still running .* nothing was sent/);
+  assert.deepEqual(sent, ["\x03", "\x03", "/quit\r"]);
 });

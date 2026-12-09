@@ -376,6 +376,17 @@ fn write_ticket_prompt(task_id: String, content: String) -> Result<String, ApiEr
     terminal::write_prompt(&task_id, &content).map(|p| p.to_string_lossy().to_string()).map_err(Into::into)
 }
 
+/// Last `lines` readable lines of every running terminal, for the board cards.
+#[tauri::command]
+fn terminal_tails(lines: usize) -> std::collections::HashMap<String, Vec<String>> {
+    terminal::tails(lines.min(db::MAX_TERMINAL_PREVIEW_LINES as usize))
+}
+
+#[tauri::command]
+async fn set_project_terminal_preview(id: String, lines: i64) -> Result<Option<Project>, ApiError> {
+    run_blocking(move || db::set_project_terminal_preview(&id, lines).map_err(Into::into)).await
+}
+
 #[tauri::command]
 fn terminal_list() -> Vec<String> {
     terminal::running()
@@ -525,6 +536,8 @@ fn main() {
             terminal_list,
             open_terminal_window,
             write_ticket_prompt,
+            terminal_tails,
+            set_project_terminal_preview,
             list_task_screens,
             add_task_screen_file,
             add_task_screen_data,

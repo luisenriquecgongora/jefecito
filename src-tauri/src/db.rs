@@ -44,6 +44,8 @@ pub struct Project {
     pub workflow_policy: String,
     pub workflow_mode: String,
     pub dev_branch: String,
+    /// Lines of a running terminal shown on this board's cards (0 = off).
+    pub terminal_preview_lines: i64,
     pub protected_branches: String,
     pub created_at: String,
     pub updated_at: String,
@@ -526,6 +528,10 @@ fn init(conn: &Connection) -> SqlResult<()> {
     let has_dev_branch: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('projects') WHERE name='dev_branch'", [], |r| r.get(0)).unwrap_or(0);
     if has_dev_branch == 0 {
         let _ = conn.execute("ALTER TABLE projects ADD COLUMN dev_branch TEXT NOT NULL DEFAULT 'dev'", []);
+    }
+    let has_term_preview: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('projects') WHERE name='terminal_preview_lines'", [], |r| r.get(0)).unwrap_or(0);
+    if has_term_preview == 0 {
+        let _ = conn.execute("ALTER TABLE projects ADD COLUMN terminal_preview_lines INTEGER NOT NULL DEFAULT 3", []);
     }
     let has_prot_branches: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('projects') WHERE name='protected_branches'", [], |r| r.get(0)).unwrap_or(0);
     if has_prot_branches == 0 {
@@ -1421,6 +1427,7 @@ pub fn list_projects() -> SqlResult<Vec<Project>> {
         let workflow_policy = r.get::<_, String>("workflow_policy").unwrap_or_default();
         let workflow_mode = r.get::<_, String>("workflow_mode").unwrap_or_else(|_| "custom".into());
         let dev_branch = r.get::<_, String>("dev_branch").unwrap_or_else(|_| "dev".into());
+        let terminal_preview_lines = r.get::<_, i64>("terminal_preview_lines").unwrap_or(3);
         let protected_branches = r.get::<_, String>("protected_branches").unwrap_or_else(|_| "main,master,prod".into());
         Ok((
             r.get::<_, String>("id")?,
@@ -1429,7 +1436,7 @@ pub fn list_projects() -> SqlResult<Vec<Project>> {
             prefix,
             workflow_policy,
             workflow_mode,
-            dev_branch,
+            (dev_branch, terminal_preview_lines),
             protected_branches,
             r.get::<_, String>("created_at")?,
             r.get::<_, String>("updated_at")?,
@@ -1438,10 +1445,10 @@ pub fn list_projects() -> SqlResult<Vec<Project>> {
     })?;
     let mut out = vec![];
     for row in rows {
-        let (id,name,description,ticket_prefix,workflow_policy,workflow_mode,dev_branch,protected_branches,created_at,updated_at,last_opened_at) = row?;
+        let (id,name,description,ticket_prefix,workflow_policy,workflow_mode,(dev_branch,terminal_preview_lines),protected_branches,created_at,updated_at,last_opened_at) = row?;
         let (primary_path, paths) = project_paths(&conn, &id)?;
         let statuses = project_statuses(&conn, &id)?;
-        out.push(Project { id, name, description, ticket_prefix, workflow_policy, workflow_mode, dev_branch, protected_branches, created_at, updated_at, last_opened_at, primary_path, paths, statuses });
+        out.push(Project { id, name, description, ticket_prefix, workflow_policy, workflow_mode, dev_branch, terminal_preview_lines, protected_branches, created_at, updated_at, last_opened_at, primary_path, paths, statuses });
     }
     Ok(out)
 }
@@ -1696,6 +1703,18 @@ pub fn set_project_workflow_policy(
         "UPDATE projects SET workflow_policy=?1, workflow_mode=?2, dev_branch=?3, protected_branches=?4, updated_at=?5 WHERE id=?6",
         params![workflow_policy.trim(), mode, dev_b, prot_b, ts, id],
     )?;
+    Ok(list_projects()?.into_iter().find(|p| p.id == id))
+}
+
+/// Largest terminal preview a board's cards can show.
+pub const MAX_TERMINAL_PREVIEW_LINES: i64 = 12;
+
+/// Sets how many lines of a running terminal this board's cards show (0 turns it off).
+pub fn set_project_terminal_preview(id: &str, lines: i64) -> SqlResult<Option<Project>> {
+    let conn = open()?;
+    let n = lines.clamp(0, MAX_TERMINAL_PREVIEW_LINES);
+    let changed = conn.execute("UPDATE projects SET terminal_preview_lines=?1, updated_at=?2 WHERE id=?3", params![n, now(), id])?;
+    if changed == 0 { return Ok(None); }
     Ok(list_projects()?.into_iter().find(|p| p.id == id))
 }
 

@@ -1,0 +1,156 @@
+name: Build & Publish Release (GitHub + Cloudflare R2)
+
+# Every release ships both installers: Windows (NSIS .exe) and macOS (Apple Silicon .dmg).
+# They are attached to the GitHub Release and, when the R2 secrets are set, uploaded to
+# Cloudflare R2 (jefecito/vX.Y.Z/ and jefecito/latest/, which the Luis Enrique Builds site links to).
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version semver (e.g. 0.1.0)'
+        required: true
+
+# One release at a time, so two publishes never prune the bucket concurrently
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write  # needed to create the GitHub Release
+
+jobs:
+  build:
+    name: Build ${{ matrix.platform }} installer
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows-x64
+            bundle: nsis
+            built: src-tauri/target/release/bundle/nsis/*-setup.exe
+            suffix: windows-x64-setup.exe
+          - os: macos-latest  # Apple Silicon
+            platform: macos-arm64
+            bundle: dmg
+            built: src-tauri/target/release/bundle/dmg/*.dmg
+            suffix: macos-arm64.dmg
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Determine version
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then ver="${{ github.event.inputs.version }}"; else ver="${{ github.ref_name }}"; fi
+          echo "VERSION=${ver#v}" >> "$GITHUB_ENV"
+
+      - name: Check version matches the code
+        run: |
+          app=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          pkg=$(node -p "require('./package.json').version")
+          if [ "$app" != "$VERSION" ] || [ "$pkg" != "$VERSION" ]; then
+            echo "::error::Release v$VERSION does not match tauri.conf.json ($app) and package.json ($pkg)."
+            exit 1
+          fi
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Build the installer
+        run: npx tauri build --bundles ${{ matrix.bundle }}
+
+      - name: Name the installer for the release
+        run: |
+          mkdir -p dist
+          files=( ${{ matrix.built }} )
+          if [ "${#files[@]}" -ne 1 ] || [ ! -f "${files[0]}" ]; then echo "::error::Expected one installer, found: ${files[*]}"; exit 1; fi
+          cp "${files[0]}" "dist/Jefecito-v${VERSION}-${{ matrix.suffix }}"
+          ls -l dist
+
+      - name: Keep the installer for the publish job
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-${{ matrix.platform }}
+          path: dist/Jefecito-v*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish to GitHub and R2
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME || 'luisenrique-releases' }}
+      R2_CUSTOM_DOMAIN: ${{ secrets.R2_CUSTOM_DOMAIN || 'https://pub-fb9de4da4f48439ebb34b3795d05ab11.r2.dev' }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install publish tools
+        run: pip install boto3 packaging
+
+      - name: Determine version
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then ver="${{ github.event.inputs.version }}"; else ver="${{ github.ref_name }}"; fi
+          echo "VERSION=${ver#v}" >> "$GITHUB_ENV"
+
+      - name: Test the release scripts
+        run: python -m unittest scripts/test_prune_r2_releases.py scripts/test_publish_release_to_r2.py
+
+      - name: Collect the installers
+        uses: actions/download-artifact@v4
+        with:
+          pattern: installer-*
+          path: dist
+          merge-multiple: true
+
+      - name: Publish to Cloudflare R2 (writes version.json, keeps the newest 3 releases)
+        if: env.R2_ACCOUNT_ID != ''
+        run: python scripts/publish_release_to_r2.py --version ${{ env.VERSION }}
+
+      - name: Note that R2 was skipped
+        if: env.R2_ACCOUNT_ID == ''
+        run: echo "::warning::R2 secrets are not set on this repository, so only the GitHub Release was published."
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.VERSION }}
+          target_commitish: ${{ github.sha }}
+          files: |
+            dist/Jefecito-v${{ env.VERSION }}-windows-x64-setup.exe
+            dist/Jefecito-v${{ env.VERSION }}-macos-arm64.dmg
+            dist/version.json
+          fail_on_unmatched_files: false
+          generate_release_notes: true
+          draft: false
+          prerelease: false

@@ -9,7 +9,7 @@ import { DEFAULT_PANEL_WIDTH, PANEL_WIDTH_KEY, clampPanelWidth, parseSavedWidth,
 import { PriorityBadge } from "./PriorityBadge";
 import { PRIORITY_LABELS } from "./priority";
 import { TerminalPanel } from "./TerminalPanel";
-import { attentionSummary, liveStatus, presetPrompt, PREVIEW_LINE_CHOICES, sameTails, TerminalTail, withRunning } from "./terminalState";
+import { attentionSummary, liveStatus, presetPrompt, PREVIEW_LINE_CHOICES, rememberHarness, sameTails, TerminalTail, withRunning } from "./terminalState";
 import { ScreensPanel } from "./ScreensPanel";
 import { GraphMode, GraphView } from "./GraphView";
 import { EpicPanel } from "./EpicPanel";
@@ -461,7 +461,7 @@ export default function App() {
   useEffect(() => {
     let live = true;
     const tick = () => api.terminalTails(previewLines)
-      .then(t => { if (live) setTerminalTails(prev => (sameTails(prev, t) ? prev : t)); })
+      .then(t => { if (!live) return; rememberHarness(localStorage, t); setTerminalTails(prev => (sameTails(prev, t) ? prev : t)); })
       .catch(() => {});
     tick();
     const timer = setInterval(tick, 2000);

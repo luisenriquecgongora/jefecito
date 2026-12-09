@@ -1,0 +1,32 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { BOARD_FEATURES, BOARD_PRESETS, featureEnabled, findPreset, visibleDetailTabs } from "../src/boardPresets.ts";
+
+test("every preset has one done and one cancelled column, unique keys and positions", () => {
+  for (const bp of BOARD_PRESETS) {
+    const keys = bp.columns.map(c => c.key);
+    assert.equal(new Set(keys).size, keys.length, bp.key);
+    assert.equal(bp.columns.filter(c => c.isDone).length, 1, `${bp.key} done`);
+    assert.equal(bp.columns.filter(c => c.isCancelled).length, 1, `${bp.key} cancelled`);
+    assert.deepEqual(bp.columns.map(c => c.position), bp.columns.map((_, i) => i));
+    for (const f of bp.disabledFeatures) assert.ok(BOARD_FEATURES.some(x => x.key === f), f);
+  }
+});
+
+test("presets go from everything on to a plain to-do list", () => {
+  assert.deepEqual(findPreset("ecosystem")!.disabledFeatures, []);
+  assert.equal(findPreset("ecosystem")!.workflow, "auto_dev_confirm_prod");
+  const todos = findPreset("todos")!;
+  assert.equal(todos.workflow, null);
+  assert.equal(todos.terminalPreviewLines, 0);
+  assert.deepEqual(todos.columns.map(c => c.label), ["Inbox", "Today", "Later", "Done", "Dropped"]);
+  assert.equal(findPreset("nope"), undefined);
+});
+
+test("switched-off features hide their ticket tabs", () => {
+  assert.deepEqual(visibleDetailTabs(null), ["details", "plan", "updates", "git", "terminal", "screens"]);
+  assert.deepEqual(visibleDetailTabs({ disabledFeatures: findPreset("todos")!.disabledFeatures }), ["details", "updates"]);
+  assert.ok(!featureEnabled({ disabledFeatures: ["git"] }, "git"));
+  assert.ok(featureEnabled({ disabledFeatures: ["git"] }, "terminal"));
+  assert.ok(featureEnabled(undefined, "gates"));
+});

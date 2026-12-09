@@ -5,6 +5,7 @@ mod db;
 mod logger;
 mod deploy;
 mod terminal;
+mod sessions;
 mod screens;
 mod workspace;
 
@@ -387,6 +388,23 @@ async fn set_project_terminal_preview(id: String, lines: i64) -> Result<Option<P
     run_blocking(move || db::set_project_terminal_preview(&id, lines).map_err(Into::into)).await
 }
 
+/// Records a harness start for a ticket; for Claude returns the session id to pass as --session-id.
+#[tauri::command]
+async fn harness_start(task_id: String, harness: String, cwd: String, session_id: Option<String>) -> Result<sessions::HarnessSession, ApiError> {
+    run_blocking(move || sessions::record_start(&task_id, &harness, &cwd, session_id).map_err(Into::into)).await
+}
+
+/// The conversation to resume for a ticket and harness (recorded, found after the start, or a guess).
+#[tauri::command]
+async fn harness_resume(task_id: String, harness: String, cwd: String) -> Result<Option<sessions::HarnessSession>, ApiError> {
+    run_blocking(move || sessions::resolve(&task_id, &harness, &cwd).map_err(Into::into)).await
+}
+
+#[tauri::command]
+async fn harness_sessions(task_id: String) -> Result<Vec<sessions::HarnessSession>, ApiError> {
+    run_blocking(move || sessions::list(&task_id).map_err(Into::into)).await
+}
+
 #[tauri::command]
 fn terminal_list() -> Vec<String> {
     terminal::running()
@@ -537,6 +555,9 @@ fn main() {
             open_terminal_window,
             write_ticket_prompt,
             terminal_tails,
+            harness_start,
+            harness_resume,
+            harness_sessions,
             set_project_terminal_preview,
             list_task_screens,
             add_task_screen_file,

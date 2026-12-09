@@ -1203,3 +1203,4 @@ input:focus, select:focus, textarea:focus, button:focus { outline: 2px solid var
 @keyframes live-pulse { 50% { opacity: 0.3; } }
 .resume-group { display: inline-flex; }
 .resume-group .resume-pick { padding-left: 5px; padding-right: 5px; margin-left: -1px; }
+.terminal-note { font-size: 11px; padding: 2px 4px; }

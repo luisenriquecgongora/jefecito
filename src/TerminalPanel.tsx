@@ -7,7 +7,7 @@ import { api } from "./api";
 import { Task } from "./types";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebglAddon } from "@xterm/addon-webgl";
-import { chunksAfterSnapshot, defaultPromptMode, HARNESS_LAUNCHERS, lastHarness, launchKeystrokes, PROMPT_MODES, PromptMode, promptLaunchCommand, RESUME_LAUNCHERS, TERMINAL_OPTIONS, TerminalChunk, terminalWindowTitle } from "./terminalState";
+import { chunksAfterSnapshot, defaultPromptMode, HARNESS_LAUNCHERS, lastHarness, launchKeystrokes, PROMPT_MODES, PromptMode, promptLaunchCommand, RESUME_LAUNCHERS, resumeCommand, startCommand, defaultHarnessKey, TERMINAL_OPTIONS, TerminalChunk, terminalWindowTitle } from "./terminalState";
 
 type Status = "connecting" | "running" | "exited" | "error";
 
@@ -33,10 +33,19 @@ export function TerminalPanel({ task, onRunningChange, standalone = false, build
   const [promptFile, setPromptFile] = useState("");
   const [message, setMessage] = useState("");
   // One harness choice drives Start, Resume and Send; it defaults to the one this ticket last ran.
-  const [harnessKey, setHarnessKey] = useState(() => {
-    const last = lastHarness(localStorage, task.id);
-    return HARNESS_LAUNCHERS.find(h => h.label === last)?.key || HARNESS_LAUNCHERS[0].key;
-  });
+  const [harnessKey, setHarnessKey] = useState(() => defaultHarnessKey([], lastHarness(localStorage, task.id)));
+  const harnessPicked = useRef(false);
+  const [resumeNote, setResumeNote] = useState("");
+  // The ticket's recorded harness sessions decide which harness the dropdown starts on.
+  useEffect(() => {
+    let live = true;
+    harnessPicked.current = false;
+    setResumeNote("");
+    api.harnessSessions(task.id)
+      .then(list => { if (live && !harnessPicked.current) setHarnessKey(defaultHarnessKey(list, lastHarness(localStorage, task.id))); })
+      .catch(() => {});
+    return () => { live = false; };
+  }, [task.id]);
   const [composerOpen, setComposerOpen] = useState(false);
   const loadPreset = async (mode: PromptMode) => {
     if (!buildPrompt) return;
@@ -131,7 +140,8 @@ export function TerminalPanel({ task, onRunningChange, standalone = false, build
     setError("");
     try {
       const path = await api.writeTicketPrompt(task.id, text);
-      const command = promptLaunchCommand(harnessKey, info.shell, path);
+      const started = await api.harnessStart(task.id, harnessKey, info.cwd);
+      const command = promptLaunchCommand(harnessKey, info.shell, path, started.sessionId);
       if (!command) return;
       setPromptFile(path);
       await api.terminalWrite(task.id, launchKeystrokes(command));
@@ -142,6 +152,31 @@ export function TerminalPanel({ task, onRunningChange, standalone = false, build
   const harness = HARNESS_LAUNCHERS.find(h => h.key === harnessKey) || HARNESS_LAUNCHERS[0];
   const resume = RESUME_LAUNCHERS.find(r => r.harness === harness.label);
   const ready = status === "running";
+  /** Start fresh, recording the start so Resume can find this conversation later. */
+  const startHarness = async () => {
+    if (!info) return;
+    setError("");
+    try {
+      const started = await api.harnessStart(task.id, harness.key, info.cwd);
+      const command = startCommand(harness.key, started.sessionId);
+      if (command) await api.terminalWrite(task.id, launchKeystrokes(command));
+    } catch (e: any) { setError(String(e?.message || e)); }
+  };
+  /** Reopen this ticket's own conversation; fall back to the folder's most recent one. */
+  const resumeHarness = async () => {
+    if (!info) return;
+    setError("");
+    try {
+      const found = await api.harnessResume(task.id, harness.key, info.cwd);
+      const command = resumeCommand(harness.key, found?.sessionId);
+      if (!command) return;
+      if (found?.sessionId) await api.harnessStart(task.id, harness.key, info.cwd, found.sessionId);
+      setResumeNote(found?.sessionId
+        ? `${harness.label} conversation ${found.sessionId.slice(0, 8)}… (${found.source === "guess" ? "best match: the one that mentions this ticket most" : "this ticket's own"})`
+        : `No ${harness.label} conversation on record for this ticket: continuing the folder's most recent one`);
+      await api.terminalWrite(task.id, launchKeystrokes(command));
+    } catch (e: any) { setError(String(e?.message || e)); }
+  };
   const launch = (command: string) => { api.terminalWrite(task.id, launchKeystrokes(command)).catch(e => setError(String(e?.message || e))); };
   const stop = async () => { await api.terminalClose(task.id).catch(() => false); };
   const restart = async () => {
@@ -167,13 +202,13 @@ export function TerminalPanel({ task, onRunningChange, standalone = false, build
         )}
       </div>
       <div className="terminal-toolbar terminal-prompt-row">
-        <select value={harnessKey} onChange={e => setHarnessKey(e.target.value)} title="Harness used by Start, Resume and Send">
+        <select value={harnessKey} onChange={e => { harnessPicked.current = true; setHarnessKey(e.target.value); }} title="Harness used by Start, Resume and Send">
           {HARNESS_LAUNCHERS.map(h => <option key={h.key} value={h.key}>{h.label}</option>)}
         </select>
-        <button className="ghost" disabled={!ready} onClick={() => launch(harness.command)} title={`Type "${harness.command}": a new session with no message`}>Start</button>
+        <button className="ghost" disabled={!ready} onClick={startHarness} title={`Start a new ${harness.label} session with no message (Jefecito records it so Resume can reopen it)`}>Start</button>
         {resume && (
           <span className="resume-group">
-            <button className="ghost" disabled={!ready} onClick={() => launch(resume.last)} title={`Type "${resume.last}": continue the most recent ${harness.label} conversation in this folder (history is kept on disk, so a Jefecito restart does not lose it)`}>⟲ Resume</button>
+            <button className="ghost" disabled={!ready} onClick={resumeHarness} title={`Reopen this ticket's own ${harness.label} conversation (by its id when recorded or found; otherwise the folder's most recent). History is kept on disk, so a Jefecito restart does not lose it.`}>⟲ Resume</button>
             {resume.pick !== resume.last && <button className="ghost resume-pick" disabled={!ready} onClick={() => launch(resume.pick)} title={`Type "${resume.pick}": choose which conversation to reopen (use this when several tickets share the folder)`}>…</button>}
           </span>
         )}
@@ -209,6 +244,7 @@ export function TerminalPanel({ task, onRunningChange, standalone = false, build
           />
         </div>
       )}
+      {resumeNote && <div className="terminal-note muted">{resumeNote}</div>}
       {error && <div className="terminal-error">{error}</div>}
       <div className="terminal-host" ref={host} />
       <div className="muted terminal-hint">Runs in this ticket's repo with <span className="mono">JEFECITO_TASK_ID={task.id}</span>. Leaving the tab keeps it running.</div>

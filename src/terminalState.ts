@@ -312,3 +312,34 @@ export function handoffPrompt(base: string, file: string, fromLabel: string): st
     "Read that file first. Then check the repository and git state for what was actually done, and continue from where it stopped. Do not redo finished work.",
   ].filter(Boolean).join("\n\n");
 }
+
+/** Keys that ask a harness to exit, in order: Ctrl+C twice (Claude, Codex, Antigravity), then a quit command. */
+export const EXIT_KEYS: { keys: string; waitMs: number }[] = [
+  { keys: "\x03", waitMs: 400 },
+  { keys: "\x03", waitMs: 2500 },
+  { keys: "/quit\r", waitMs: 3000 },
+];
+
+/**
+ * Makes sure the ticket's shell prompt, not a harness, gets the next command.
+ * A harness still running would take a typed `claude ...` line as a chat message instead.
+ * Returns the harness that was stopped (null if none was running). Throws if it would not exit,
+ * and then nothing should be typed.
+ */
+export async function freeShell(
+  runningHarness: () => Promise<string | null>,
+  send: (keys: string) => Promise<unknown>,
+  sleep: (ms: number) => Promise<unknown> = ms => new Promise(r => setTimeout(r, ms)),
+): Promise<string | null> {
+  const first = await runningHarness();
+  if (!first) return null;
+  for (const step of EXIT_KEYS) {
+    await send(step.keys);
+    // Poll in short slices so a quick exit does not wait the whole step.
+    for (let waited = 0; waited < step.waitMs; waited += 250) {
+      await sleep(250);
+      if (!(await runningHarness())) return first;
+    }
+  }
+  throw new Error(`${first} is still running in this terminal and did not exit, so nothing was sent. Stop it in the terminal (Ctrl+C or /quit), then try again.`);
+}

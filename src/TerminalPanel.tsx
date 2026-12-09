@@ -29,6 +29,14 @@ export function TerminalPanel({ task, onRunningChange, standalone = false, build
   const [generation, setGeneration] = useState(0);
   const [promptMode, setPromptMode] = useState<PromptMode>(() => defaultPromptMode(task));
   const [promptFile, setPromptFile] = useState("");
+  const [message, setMessage] = useState("");
+  const [useMessage, setUseMessage] = useState(false);
+  const [composerOpen, setComposerOpen] = useState(false);
+  const loadPreset = async (mode: PromptMode) => {
+    if (!buildPrompt) return;
+    setPromptMode(mode);
+    try { setMessage(await buildPrompt(mode)); } catch (e: any) { setError(String(e?.message || e)); }
+  };
   const fitRef = useRef<FitAddon | null>(null);
   const runningChange = useRef(onRunningChange);
   runningChange.current = onRunningChange;
@@ -110,11 +118,11 @@ export function TerminalPanel({ task, onRunningChange, standalone = false, build
     return () => window.removeEventListener("keydown", onKey);
   }, [expanded]);
 
-  const launchWithPrompt = async (harnessKey: string) => {
-    if (!buildPrompt || !info) return;
+  const launchWithMessage = async (harnessKey: string, text: string) => {
+    if (!info) return;
     setError("");
     try {
-      const path = await api.writeTicketPrompt(task.id, await buildPrompt(promptMode));
+      const path = await api.writeTicketPrompt(task.id, text);
       const command = promptLaunchCommand(harnessKey, info.shell, path);
       if (!command) return;
       setPromptFile(path);
@@ -123,6 +131,7 @@ export function TerminalPanel({ task, onRunningChange, standalone = false, build
       setError(String(e?.message || e));
     }
   };
+  const sendMessage = !!buildPrompt && useMessage && message.trim().length > 0;
   const launch = (command: string) => { api.terminalWrite(task.id, launchKeystrokes(command)).catch(e => setError(String(e?.message || e))); };
   const stop = async () => { await api.terminalClose(task.id).catch(() => false); };
   const restart = async () => {
@@ -138,7 +147,13 @@ export function TerminalPanel({ task, onRunningChange, standalone = false, build
         <span className="mono muted terminal-cwd" title={info?.cwd}>{info ? `${info.shell} · ${info.cwd}` : status === "error" ? "not started" : "starting..."}</span>
         <span style={{ flex: 1 }} />
         {HARNESS_LAUNCHERS.map(h => (
-          <button key={h.key} className="ghost" disabled={status !== "running"} onClick={() => launch(h.command)} title={`Type "${h.command}" in this terminal`}>{h.label}</button>
+          <button
+            key={h.key}
+            className={sendMessage ? "primary" : "ghost"}
+            disabled={status !== "running"}
+            onClick={() => (sendMessage ? launchWithMessage(h.key, message) : launch(h.command))}
+            title={sendMessage ? `Start ${h.label} with the message below` : `Type "${h.command}" in this terminal`}
+          >{sendMessage ? "▶ " : ""}{h.label}</button>
         ))}
         {status === "running"
           ? <button className="ghost" onClick={stop} title="Stop this ticket's shell">Stop</button>
@@ -151,21 +166,29 @@ export function TerminalPanel({ task, onRunningChange, standalone = false, build
         )}
       </div>
       {buildPrompt && (
-        <div className="terminal-toolbar terminal-prompt-row">
-          <span className="muted">Start with ticket prompt</span>
-          <select value={promptMode} onChange={e => setPromptMode(e.target.value as PromptMode)} title={PROMPT_MODES.find(m => m.key === promptMode)?.title}>
-            {PROMPT_MODES.map(m => <option key={m.key} value={m.key} title={m.title}>{m.label}</option>)}
-          </select>
-          {HARNESS_LAUNCHERS.map(h => (
-            <button
-              key={h.key}
-              className="ghost"
-              disabled={status !== "running"}
-              onClick={() => launchWithPrompt(h.key)}
-              title={`Start ${h.label} with this ticket's ${PROMPT_MODES.find(m => m.key === promptMode)?.label.toLowerCase()} prompt (types the command into the shell, so the shell should be at its prompt)`}
-            >▶ {h.label}</button>
-          ))}
-          {promptFile && <span className="muted mono terminal-prompt-file" title={promptFile}>{promptFile.split(/[\\/]/).pop()}</span>}
+        <div className="terminal-composer">
+          <div className="terminal-toolbar terminal-prompt-row">
+            <button className="ghost" onClick={() => { const open = !composerOpen; setComposerOpen(open); if (open && !message) loadPreset(promptMode); }} aria-expanded={composerOpen} title="Write or load the first message a harness starts with">
+              {composerOpen ? "▾" : "▸"} Message
+            </button>
+            <select value={promptMode} onChange={e => { setComposerOpen(true); loadPreset(e.target.value as PromptMode); }} title={PROMPT_MODES.find(m => m.key === promptMode)?.title}>
+              {PROMPT_MODES.map(m => <option key={m.key} value={m.key} title={m.title}>{m.label}</option>)}
+            </select>
+            <label className="terminal-use" title="When ticked, the Claude / Antigravity / Codex buttons start the harness with this message">
+              <input type="checkbox" checked={useMessage} onChange={e => { setUseMessage(e.target.checked); if (e.target.checked && !message) loadPreset(promptMode); }} />
+              Start with this message
+            </label>
+            {promptFile && <span className="muted mono terminal-prompt-file" title={promptFile}>{promptFile.split(/[\\/]/).pop()}</span>}
+          </div>
+          {composerOpen && (
+            <textarea
+              className="mono terminal-message"
+              rows={6}
+              value={message}
+              onChange={e => setMessage(e.target.value)}
+              placeholder="Pick a preset or type what the harness should do first"
+            />
+          )}
         </div>
       )}
       {error && <div className="terminal-error">{error}</div>}

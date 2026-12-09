@@ -1187,3 +1187,7 @@ input:focus, select:focus, textarea:focus, button:focus { outline: 2px solid var
 .board-setting-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 16px; border-top: 1px solid var(--border); font-size: 12px; }
 .board-setting-row label { font-weight: 600; }
 .board-setting-row .muted { font-size: 11px; }
+.terminal-composer { display: grid; gap: 4px; }
+.terminal-use { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; cursor: pointer; }
+.terminal-message { width: 100%; box-sizing: border-box; font-size: 11px; resize: vertical; min-height: 60px; }
+.terminal-panel.standalone .terminal-message { max-height: 30vh; }

@@ -3,7 +3,7 @@ import { api } from "./api";
 import { ProjectStatus, Task } from "./types";
 import { TerminalPanel } from "./TerminalPanel";
 import { formatTaskCopyText } from "./ticketUpdates";
-import { PromptMode } from "./terminalState";
+import { presetPrompt, PromptMode } from "./terminalState";
 
 /** The ticket's prompt for a mode, with the same context the main window uses (project, events, commits, gates). */
 async function buildTicketPrompt(task: Task, mode: PromptMode): Promise<string> {
@@ -16,7 +16,7 @@ async function buildTicketPrompt(task: Task, mode: PromptMode): Promise<string> 
   const project = projects.find(p => p.id === task.projectId) || null;
   const statusMap: Record<string, ProjectStatus> = {};
   for (const st of project?.statuses || []) statusMap[st.key] = st;
-  return formatTaskCopyText(task, mode, { project, statusMap, events, gitHistory, approvals });
+  return presetPrompt(mode, m => formatTaskCopyText(task, m, { project, statusMap, events, gitHistory, approvals }), task.id);
 }
 
 /** What a stand-alone terminal window renders: the ticket's shell filling the window. */

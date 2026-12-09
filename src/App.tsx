@@ -9,7 +9,7 @@ import { DEFAULT_PANEL_WIDTH, PANEL_WIDTH_KEY, clampPanelWidth, parseSavedWidth,
 import { PriorityBadge } from "./PriorityBadge";
 import { PRIORITY_LABELS } from "./priority";
 import { TerminalPanel } from "./TerminalPanel";
-import { PREVIEW_LINE_CHOICES, sameTails, withRunning } from "./terminalState";
+import { presetPrompt, PREVIEW_LINE_CHOICES, sameTails, withRunning } from "./terminalState";
 import { ScreensPanel } from "./ScreensPanel";
 import { GraphMode, GraphView } from "./GraphView";
 import { EpicPanel } from "./EpicPanel";
@@ -1879,7 +1879,7 @@ export default function App() {
             )}
 
             {detailTab === "terminal" && (
-              <TerminalPanel task={selected} onRunningChange={(id, alive) => setRunningTerminals(r => withRunning(r, id, alive))} buildPrompt={mode => taskRef(selected, mode)} />
+              <TerminalPanel task={selected} onRunningChange={(id, alive) => setRunningTerminals(r => withRunning(r, id, alive))} buildPrompt={mode => presetPrompt(mode, m => taskRef(selected, m), selected.id)} />
             )}
 
             {detailTab === "screens" && (

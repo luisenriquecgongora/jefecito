@@ -176,6 +176,8 @@ struct Session {
     shell: String,
     /// The shell's process id: harnesses are found among its descendants.
     pid: Option<u32>,
+    /// The harness last seen running, to record a new one once.
+    seen: Mutex<Option<&'static str>>,
 }
 
 fn sessions() -> &'static Mutex<HashMap<String, Session>> {
@@ -288,7 +290,7 @@ pub fn open(app: AppHandle, task_id: &str, cwd: PathBuf, env: Vec<(String, Strin
 
     map.insert(
         task_id.to_string(),
-        Session { generation, master: pair.master, writer, killer, scrollback, cwd: cwd_s.clone(), shell: argv[0].clone(), pid },
+        Session { generation, master: pair.master, writer, killer, scrollback, cwd: cwd_s.clone(), shell: argv[0].clone(), pid, seen: Mutex::new(None) },
     );
     Ok(Snapshot { task_id: task_id.into(), cwd: cwd_s, shell: argv[0].clone(), data: String::new(), end: 0, started: true })
 }
@@ -487,6 +489,26 @@ pub struct TerminalTail {
 
 /// Preview lines and state of every running terminal, by ticket id.
 pub fn tails(n: usize) -> HashMap<String, TerminalTail> {
+    let mut newly_seen: Vec<(String, &'static str, String)> = vec![];
+    let out = tails_locked(n, &mut newly_seen);
+    // Outside the sessions lock: remember harnesses typed by hand, so Resume can find their conversation.
+    for (task_id, key, cwd) in newly_seen {
+        crate::sessions::record_seen(&task_id, key, &cwd);
+    }
+    out
+}
+
+/// UI harness key for a detected harness label (only the ones that can be resumed).
+pub fn harness_key(label: &str) -> Option<&'static str> {
+    match label {
+        "Claude" => Some("claude"),
+        "Codex" => Some("codex"),
+        "Antigravity" => Some("agy"),
+        _ => None,
+    }
+}
+
+fn tails_locked(n: usize, newly_seen: &mut Vec<(String, &'static str, String)>) -> HashMap<String, TerminalTail> {
     let Ok(map) = sessions().lock() else { return HashMap::new() };
     let procs = if map.is_empty() { vec![] } else { process_table() };
     map.iter()
@@ -497,6 +519,14 @@ pub fn tails(n: usize) -> HashMap<String, TerminalTail> {
             let state = attention(&recent, quiet_secs);
             let skip = recent.len().saturating_sub(n);
             let harness = s.pid.and_then(|pid| detect_harness(&procs, pid));
+            if let Ok(mut seen) = s.seen.lock() {
+                if *seen != harness {
+                    if let Some(key) = harness.and_then(harness_key) {
+                        newly_seen.push((id.clone(), key, s.cwd.clone()));
+                    }
+                    *seen = harness;
+                }
+            }
             // No harness and quiet: the user is at the shell prompt, not being asked anything.
             let state = if harness.is_none() && state != "working" { "idle" } else { state };
             Some((id.clone(), TerminalTail { lines: recent[skip..].to_vec(), state, quiet_secs, harness }))

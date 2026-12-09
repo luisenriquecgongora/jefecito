@@ -112,3 +112,24 @@ test("terminal uses VS Code's dark palette and contrast", async () => {
   assert.equal(TERMINAL_OPTIONS.minimumContrastRatio, 4.5);
   assert.ok(TERMINAL_OPTIONS.allowProposedApi, "required by the Unicode 11 addon");
 });
+
+test("start, send and resume name the ticket's own conversation", async () => {
+  const { defaultHarnessKey, promptLaunchCommand, resumeCommand, startCommand } = await import("../src/terminalState.ts");
+  const id = "0ff4d9ba-ad1b-46fe-9312-669ffcab8b84";
+  assert.equal(startCommand("claude", id), `claude --session-id ${id}`);
+  assert.equal(startCommand("agy", ""), "agy --mode auto");
+  assert.equal(startCommand("codex"), "codex");
+  assert.ok(promptLaunchCommand("claude", "powershell.exe", "C:/p.md", id)!.startsWith(`claude --session-id ${id} '`));
+  assert.ok(promptLaunchCommand("agy", "powershell.exe", "C:/p.md", id)!.startsWith("agy --mode auto -i '"), "only Claude can take a chosen id");
+
+  assert.equal(resumeCommand("claude", id), `claude --resume ${id}`);
+  assert.equal(resumeCommand("codex", id), `codex resume ${id}`);
+  assert.equal(resumeCommand("agy", id), `agy --mode auto --conversation ${id}`);
+  assert.equal(resumeCommand("agy", null), "agy --mode auto --continue", "unknown id: the folder's most recent");
+  assert.equal(resumeCommand("claude", "x; rm -rf /"), "claude --continue", "ids that are not plain are never typed");
+
+  const s = (harness: string) => ({ harness, sessionId: "", taskId: "T", cwd: "", startedAt: "", updatedAt: "", source: "" });
+  assert.equal(defaultHarnessKey([s("agy"), s("claude")], "Claude"), "agy", "the ticket's latest recorded session wins");
+  assert.equal(defaultHarnessKey([], "Codex"), "codex");
+  assert.equal(defaultHarnessKey([], null), "claude");
+});

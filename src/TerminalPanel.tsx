@@ -7,7 +7,7 @@ import { api } from "./api";
 import { Task } from "./types";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebglAddon } from "@xterm/addon-webgl";
-import { chunksAfterSnapshot, defaultPromptMode, HARNESS_LAUNCHERS, lastHarness, launchKeystrokes, PROMPT_MODES, PromptMode, promptLaunchCommand, RESUME_LAUNCHERS, resumeCommand, startCommand, defaultHarnessKey, TERMINAL_OPTIONS, TerminalChunk, terminalWindowTitle } from "./terminalState";
+import { chunksAfterSnapshot, clipboardKey, pasteHasText, defaultPromptMode, HARNESS_LAUNCHERS, lastHarness, launchKeystrokes, PROMPT_MODES, PromptMode, promptLaunchCommand, RESUME_LAUNCHERS, resumeCommand, startCommand, defaultHarnessKey, TERMINAL_OPTIONS, TerminalChunk, terminalWindowTitle } from "./terminalState";
 
 type Status = "connecting" | "running" | "exited" | "error";
 
@@ -74,6 +74,17 @@ export function TerminalPanel({ task, onRunningChange, standalone = false, build
     } catch { /* DOM renderer */ }
     fitRef.current = fit;
     try { fit.fit(); } catch { /* not laid out yet */ }
+    // Paste and copy go through the browser, which hands xterm the text (see clipboardKey).
+    term.attachCustomKeyEventHandler(e => clipboardKey(e, term.hasSelection()) === null);
+    const onPaste = (e: ClipboardEvent) => {
+      if (e.clipboardData && !pasteHasText(Array.from(e.clipboardData.types))) {
+        e.preventDefault();
+        e.stopPropagation();
+        api.terminalWrite(taskId, "\x16").catch(() => {});
+      }
+    };
+    // Capture phase on the outer element runs before xterm's own paste handler.
+    term.element?.addEventListener("paste", onPaste, true);
 
     let disposed = false;
     let snapshotEnd: number | null = null;

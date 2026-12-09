@@ -9,7 +9,7 @@ import { DEFAULT_PANEL_WIDTH, PANEL_WIDTH_KEY, clampPanelWidth, parseSavedWidth,
 import { PriorityBadge } from "./PriorityBadge";
 import { PRIORITY_LABELS } from "./priority";
 import { TerminalPanel } from "./TerminalPanel";
-import { withRunning } from "./terminalState";
+import { PREVIEW_LINE_CHOICES, sameTails, withRunning } from "./terminalState";
 import { ScreensPanel } from "./ScreensPanel";
 import { GraphMode, GraphView } from "./GraphView";
 import { EpicPanel } from "./EpicPanel";
@@ -167,6 +167,7 @@ export default function App() {
     window.addEventListener("pointerup", up);
   };
   const [runningTerminals, setRunningTerminals] = useState<string[]>([]);
+  const [terminalTails, setTerminalTails] = useState<Record<string, string[]>>({});
   const [screenCount, setScreenCount] = useState(0);
   const [plan, setPlan] = useState<TaskPlan | null>(null);
   const [planDraft, setPlanDraft] = useState<string | null>(null); // null = viewing, string = editing
@@ -455,6 +456,18 @@ export default function App() {
 
   useEffect(() => { refresh(); }, []); // eslint-disable-line
   useEffect(() => { api.terminalList().then(setRunningTerminals).catch(() => {}); }, [selectedId]);
+  // Board cards show the last lines of a ticket's running terminal; poll while the board wants them.
+  const previewLines = activeProject?.terminalPreviewLines ?? 3;
+  useEffect(() => {
+    if (previewLines <= 0) { setTerminalTails({}); return; }
+    let live = true;
+    const tick = () => api.terminalTails(previewLines)
+      .then(t => { if (live) setTerminalTails(prev => (sameTails(prev, t) ? prev : t)); })
+      .catch(() => {});
+    tick();
+    const timer = setInterval(tick, 2000);
+    return () => { live = false; clearInterval(timer); };
+  }, [previewLines]);
   useEffect(() => { setScreenCount(0); if (selectedId) api.listTaskScreens(selectedId).then(s => setScreenCount(s.length)).catch(() => {}); }, [selectedId]);
   useEffect(() => { const t = setTimeout(() => refresh(), 150); return () => clearTimeout(t); }, [q, repoFilter, activeProjectId]); // eslint-disable-line
 
@@ -1053,6 +1066,13 @@ export default function App() {
                     {isOrphan && <span className="badge" style={{borderColor:"#F2C6C2",background:"#FFF1F0",color:"#B42318"}}>{t.status}</span>}
                   </div>
                   {t.claimedBy && <div className="card-meta"><span className="badge" style={{borderColor:"#F0C9B5",background:"#FFF4ED",color:"#9A3412"}}>claimed: {t.claimedBy}</span></div>}
+                  {previewLines > 0 && terminalTails[t.id] && (
+                    <pre
+                      className="card-term"
+                      title="Live terminal output · click to open the terminal"
+                      onClick={e => { e.stopPropagation(); setSelectedId(t.id); setDetailTab("terminal"); }}
+                    >{terminalTails[t.id].length ? terminalTails[t.id].join("\n") : "(terminal running)"}</pre>
+                  )}
                   {(() => {
                     const pending = approvals.find(a => a.taskId === t.id && a.status === "pending");
                     if (!pending) return null;
@@ -2336,6 +2356,21 @@ export default function App() {
                   </div>
                 ))}
               </div>
+            </div>
+            <div className="board-setting-row">
+              <label htmlFor="term-preview-lines">Terminal preview on cards</label>
+              <select
+                id="term-preview-lines"
+                value={activeProject?.terminalPreviewLines ?? 3}
+                onChange={async e => {
+                  if (!activeProject) return;
+                  const p = await api.setProjectTerminalPreview(activeProject.id, Number(e.target.value));
+                  if (p) setProjects(ps => ps.map(x => (x.id === p.id ? p : x)));
+                }}
+              >
+                {PREVIEW_LINE_CHOICES.map(n => <option key={n} value={n}>{n === 0 ? "Off" : `Last ${n} line${n > 1 ? "s" : ""}`}</option>)}
+              </select>
+              <span className="muted">Cards of tickets with a running terminal show its latest output. Saved right away.</span>
             </div>
             <div style={{display:"flex", justifyContent:"space-between", alignItems:"center", padding:"12px 16px", borderTop:"1px solid var(--border)", flexShrink:0, background:"var(--panel)"}}>
               <button className="ghost" onClick={()=>{ const n=workflowDraft.length+1; setWorkflowDraft([...workflowDraft,{key:`status_${n}`,label:`Status ${n}`,color:"#7A7F87",description:"",position:workflowDraft.length,isDone:false,isCancelled:false,wipLimit:0}]); }}>+ Add column</button>

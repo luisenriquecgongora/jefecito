@@ -94,3 +94,16 @@ export function promptLaunchCommand(harnessKey: string, shell: string, path: str
   const build = WITH_PROMPT[harnessKey];
   return build ? build(quoteForShell(promptInstruction(path), shell)) : null;
 }
+
+/** Choices for a board's "terminal preview on cards" setting. */
+export const PREVIEW_LINE_CHOICES = [0, 1, 2, 3, 4, 5, 6, 8, 10, 12];
+
+/** True when two tail snapshots show the same text, so the board need not re-render. */
+export function sameTails(a: Record<string, string[]>, b: Record<string, string[]>): boolean {
+  const ka = Object.keys(a), kb = Object.keys(b);
+  if (ka.length !== kb.length) return false;
+  return ka.every(k => {
+    const x = a[k], y = b[k];
+    return !!y && x.length === y.length && x.every((line, i) => line === y[i]);
+  });
+}

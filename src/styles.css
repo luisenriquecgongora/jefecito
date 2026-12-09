@@ -1118,7 +1118,7 @@ input:focus, select:focus, textarea:focus, button:focus { outline: 2px solid var
 .terminal-dot.connecting { background: #B7791F; }
 .terminal-dot.exited { background: var(--muted); }
 .terminal-dot.error { background: var(--red, #C53030); }
-.terminal-host { flex: 1; min-height: 320px; height: 420px; background: #1F2328; border-radius: 4px; padding: 6px; overflow: hidden; }
+.terminal-host { flex: 1; min-height: 320px; height: 420px; background: #1E1E1E; border-radius: 4px; padding: 6px; overflow: hidden; }
 .terminal-panel.expanded .terminal-host { height: auto; }
 .terminal-error { font-size: 11px; color: var(--red, #C53030); }
 .terminal-hint { font-size: 11px; }

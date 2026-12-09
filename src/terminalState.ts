@@ -195,3 +195,33 @@ export function rememberHarness(store: Pick<Storage, "getItem" | "setItem">, tai
 export function lastHarness(store: Pick<Storage, "getItem">, taskId: string): string | null {
   try { return (JSON.parse(store.getItem(LAST_HARNESS_KEY) || "{}") || {})[taskId] || null; } catch { return null; }
 }
+
+/**
+ * Colours of VS Code's default dark terminal, so harness output (diffs, prompts, dim hints)
+ * looks the same as there. xterm.js's own defaults are a different, flatter palette.
+ */
+export const TERMINAL_THEME = {
+  background: "#1E1E1E",
+  foreground: "#CCCCCC",
+  cursor: "#AEAFAD",
+  cursorAccent: "#1E1E1E",
+  selectionBackground: "#264F78",
+  black: "#000000", red: "#CD3131", green: "#0DBC79", yellow: "#E5E510",
+  blue: "#2472C8", magenta: "#BC3FBC", cyan: "#11A8CD", white: "#E5E5E5",
+  brightBlack: "#666666", brightRed: "#F14C4C", brightGreen: "#23D18B", brightYellow: "#F5F543",
+  brightBlue: "#3B8EEA", brightMagenta: "#D670D6", brightCyan: "#29B8DB", brightWhite: "#E5E5E5",
+};
+
+/** xterm.js options matching VS Code's terminal defaults (font, spacing, contrast). */
+export const TERMINAL_OPTIONS = {
+  cursorBlink: true,
+  fontFamily: '"Cascadia Mono", "Cascadia Code", Consolas, "JetBrains Mono", "Courier New", monospace',
+  fontSize: 13,
+  lineHeight: 1.2,
+  scrollback: 10000,
+  // VS Code lifts text that is too faint against the background up to this contrast ratio.
+  minimumContrastRatio: 4.5,
+  // Needed by the Unicode 11 width tables (emoji and symbols used by harness UIs).
+  allowProposedApi: true,
+  theme: TERMINAL_THEME,
+};

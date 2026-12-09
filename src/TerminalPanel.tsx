@@ -5,7 +5,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { api } from "./api";
 import { Task } from "./types";
-import { chunksAfterSnapshot, HARNESS_LAUNCHERS, launchKeystrokes, TerminalChunk } from "./terminalState";
+import { chunksAfterSnapshot, defaultPromptMode, HARNESS_LAUNCHERS, launchKeystrokes, PROMPT_MODES, PromptMode, promptLaunchCommand, TerminalChunk, terminalWindowTitle } from "./terminalState";
 
 type Status = "connecting" | "running" | "exited" | "error";
 
@@ -13,13 +13,22 @@ type Status = "connecting" | "running" | "exited" | "error";
  * The ticket's own shell, opened in its repo. Leaving the tab keeps the shell running;
  * coming back redraws its recent output.
  */
-export function TerminalPanel({ task, onRunningChange }: { task: Task; onRunningChange: (taskId: string, alive: boolean) => void }) {
+export function TerminalPanel({ task, onRunningChange, standalone = false, buildPrompt }: {
+  task: Task;
+  onRunningChange: (taskId: string, alive: boolean) => void;
+  /** True in the ticket's own terminal window: no Expand / Own window buttons, fills the window. */
+  standalone?: boolean;
+  /** The ticket's prompt text for a mode (the same text as the ticket's Copy menu). */
+  buildPrompt?: (mode: PromptMode) => string | Promise<string>;
+}) {
   const host = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<Status>("connecting");
   const [info, setInfo] = useState<{ cwd: string; shell: string } | null>(null);
   const [error, setError] = useState("");
   const [expanded, setExpanded] = useState(false);
   const [generation, setGeneration] = useState(0);
+  const [promptMode, setPromptMode] = useState<PromptMode>(() => defaultPromptMode(task));
+  const [promptFile, setPromptFile] = useState("");
   const fitRef = useRef<FitAddon | null>(null);
   const runningChange = useRef(onRunningChange);
   runningChange.current = onRunningChange;
@@ -101,6 +110,19 @@ export function TerminalPanel({ task, onRunningChange }: { task: Task; onRunning
     return () => window.removeEventListener("keydown", onKey);
   }, [expanded]);
 
+  const launchWithPrompt = async (harnessKey: string) => {
+    if (!buildPrompt || !info) return;
+    setError("");
+    try {
+      const path = await api.writeTicketPrompt(task.id, await buildPrompt(promptMode));
+      const command = promptLaunchCommand(harnessKey, info.shell, path);
+      if (!command) return;
+      setPromptFile(path);
+      await api.terminalWrite(task.id, launchKeystrokes(command));
+    } catch (e: any) {
+      setError(String(e?.message || e));
+    }
+  };
   const launch = (command: string) => { api.terminalWrite(task.id, launchKeystrokes(command)).catch(e => setError(String(e?.message || e))); };
   const stop = async () => { await api.terminalClose(task.id).catch(() => false); };
   const restart = async () => {
@@ -110,7 +132,7 @@ export function TerminalPanel({ task, onRunningChange }: { task: Task; onRunning
   };
 
   return (
-    <div className={`terminal-panel ${expanded ? "expanded" : ""}`}>
+    <div className={`terminal-panel ${expanded ? "expanded" : ""} ${standalone ? "standalone" : ""}`}>
       <div className="terminal-toolbar">
         <span className={`terminal-dot ${status}`} title={status} />
         <span className="mono muted terminal-cwd" title={info?.cwd}>{info ? `${info.shell} · ${info.cwd}` : status === "error" ? "not started" : "starting..."}</span>
@@ -121,8 +143,31 @@ export function TerminalPanel({ task, onRunningChange }: { task: Task; onRunning
         {status === "running"
           ? <button className="ghost" onClick={stop} title="Stop this ticket's shell">Stop</button>
           : <button className="ghost" onClick={restart} title="Start a new shell">Restart</button>}
-        <button className="ghost" onClick={() => setExpanded(v => !v)} title={expanded ? "Back to the side panel (Shift+Esc)" : "Fill the window"}>{expanded ? "Collapse" : "Expand"}</button>
+        {!standalone && (
+          <>
+            <button className="ghost" onClick={() => api.openTerminalWindow(task.id, terminalWindowTitle(task.id, task.title)).catch(e => setError(String(e?.message || e)))} title="Open this terminal in its own window (same shell; it keeps running here too)">Own window</button>
+            <button className="ghost" onClick={() => setExpanded(v => !v)} title={expanded ? "Back to the side panel (Shift+Esc)" : "Fill the window"}>{expanded ? "Collapse" : "Expand"}</button>
+          </>
+        )}
       </div>
+      {buildPrompt && (
+        <div className="terminal-toolbar terminal-prompt-row">
+          <span className="muted">Start with ticket prompt</span>
+          <select value={promptMode} onChange={e => setPromptMode(e.target.value as PromptMode)} title={PROMPT_MODES.find(m => m.key === promptMode)?.title}>
+            {PROMPT_MODES.map(m => <option key={m.key} value={m.key} title={m.title}>{m.label}</option>)}
+          </select>
+          {HARNESS_LAUNCHERS.map(h => (
+            <button
+              key={h.key}
+              className="ghost"
+              disabled={status !== "running"}
+              onClick={() => launchWithPrompt(h.key)}
+              title={`Start ${h.label} with this ticket's ${PROMPT_MODES.find(m => m.key === promptMode)?.label.toLowerCase()} prompt (types the command into the shell, so the shell should be at its prompt)`}
+            >▶ {h.label}</button>
+          ))}
+          {promptFile && <span className="muted mono terminal-prompt-file" title={promptFile}>{promptFile.split(/[\\/]/).pop()}</span>}
+        </div>
+      )}
       {error && <div className="terminal-error">{error}</div>}
       <div className="terminal-host" ref={host} />
       <div className="muted terminal-hint">Runs in this ticket's repo with <span className="mono">JEFECITO_TASK_ID={task.id}</span>. Leaving the tab keeps it running.</div>

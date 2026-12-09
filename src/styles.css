@@ -1214,5 +1214,7 @@ input:focus, select:focus, textarea:focus, button:focus { outline: 2px solid var
 .board-preset-card.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
 button.board-preset-card { cursor: pointer; }
 .board-preset-card > button { justify-self: start; margin-top: 2px; }
+.board-preset-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex-shrink: 0; margin-bottom: 10px; font-size: 12px; }
+.board-preset-bar > button { font-size: 11px; padding: 3px 10px; }
 .board-feature-toggles { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; font-size: 12px; }
-.board-feature-toggles label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.board-feature-toggles label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; white-space: nowrap; }

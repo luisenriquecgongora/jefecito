@@ -5,6 +5,7 @@ mod db;
 mod logger;
 mod deploy;
 mod terminal;
+mod ptyd;
 mod sessions;
 mod screens;
 mod workspace;
@@ -321,7 +322,7 @@ fn open_logs_folder() -> Result<(), ApiError> {
 }
 
 #[tauri::command]
-async fn terminal_open(app: tauri::AppHandle, task_id: String, cols: u16, rows: u16) -> Result<terminal::Snapshot, ApiError> {
+async fn terminal_open(task_id: String, cols: u16, rows: u16) -> Result<terminal::Snapshot, ApiError> {
     run_blocking(move || {
         let task = db::get_task(&task_id)?.ok_or_else(|| ApiError { message: format!("task {task_id} not found") })?;
         let project_paths = db::list_projects()?
@@ -331,7 +332,7 @@ async fn terminal_open(app: tauri::AppHandle, task_id: String, cols: u16, rows: 
             .unwrap_or_default();
         let cwd = terminal::resolve_cwd(&task.repo_path, &project_paths, dirs::home_dir());
         let env = terminal::ticket_env(&task.id, &task.project_id, &task.branch, &cwd.to_string_lossy());
-        terminal::open(app, &task.id, cwd, env, cols, rows).map_err(Into::into)
+        terminal::open(&task.id, cwd, env, cols, rows).map_err(Into::into)
     }).await
 }
 
@@ -453,6 +454,9 @@ async fn delete_task_screen(id: String) -> Result<bool, ApiError> {
 }
 
 fn main() {
+    if std::env::args().any(|a| a == ptyd::FLAG) {
+        ptyd::run();
+    }
     logger::init();
     logger::info("lifecycle", "Initializing Tauri application...");
 
@@ -469,6 +473,7 @@ fn main() {
         .setup(|app| {
             logger::info("lifecycle", "Tauri setup hook started, launching API server...");
             api::start_server();
+            terminal::start(app.handle().clone());
             let file = SubmenuBuilder::new(app, "File")
                 .text("new_project", "New Project...")
                 .text("open_project_dialog", "Open/Switch Project...")
@@ -588,8 +593,8 @@ fn main() {
                     logger::info("lifecycle", &format!("RunEvent::ExitRequested (code: {code:?})"));
                 }
                 tauri::RunEvent::Exit => {
+                    // Shells live in the terminal daemon and keep running for the next start.
                     logger::info("lifecycle", "RunEvent::Exit - application shutting down");
-                    terminal::close_all();
                 }
                 tauri::RunEvent::Ready => {
                     logger::info("lifecycle", "RunEvent::Ready - main event loop running");

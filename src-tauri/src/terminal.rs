@@ -123,6 +123,31 @@ pub fn ticket_env(task_id: &str, project_id: &str, branch: &str, repo: &str) -> 
     ]
 }
 
+/// Label of the window that shows a ticket's terminal on its own: `terminal-<ticket id>`.
+/// Labels allow letters, digits, `-` and `_`; anything else in the id is dropped.
+pub fn window_label(task_id: &str) -> String {
+    let safe: String = task_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+    format!("terminal-{safe}")
+}
+
+/// Where a ticket's launch prompt is written: `prompts/<ticket id>.md` beside the database.
+pub fn prompt_path(task_id: &str) -> PathBuf {
+    let db = crate::db::db_path();
+    let base = db.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
+    let safe: String = task_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+    base.join("prompts").join(format!("{safe}.md"))
+}
+
+/// Saves the prompt a harness is started with, so the command line only has to carry its path.
+pub fn write_prompt(task_id: &str, content: &str) -> Result<PathBuf, String> {
+    let path = prompt_path(task_id);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
+    }
+    std::fs::write(&path, content).map_err(|e| format!("could not write {}: {e}", path.display()))?;
+    Ok(path)
+}
+
 fn on_path(exe: &str) -> bool {
     std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).any(|d| d.join(exe).is_file()))
@@ -350,6 +375,20 @@ mod tests {
         assert_eq!(pick_shell(None, true, false, None)[0], "powershell.exe");
         assert_eq!(pick_shell(Some(" ".into()), false, false, Some("/bin/zsh".into())), vec!["/bin/zsh"]);
         assert_eq!(pick_shell(None, false, false, None), vec!["/bin/bash"]);
+    }
+
+    #[test]
+    fn prompt_files_are_named_after_the_ticket_only() {
+        assert_eq!(prompt_path("JEF-1A2B").file_name().unwrap(), "JEF-1A2B.md");
+        let tricky = prompt_path("../../evil");
+        assert_eq!(tricky.file_name().unwrap(), "evil.md");
+        assert_eq!(tricky.parent().unwrap().file_name().unwrap(), "prompts");
+    }
+
+    #[test]
+    fn window_label_keeps_only_safe_characters() {
+        assert_eq!(window_label("JEF-1A2B3C4D"), "terminal-JEF-1A2B3C4D");
+        assert_eq!(window_label("../x y"), "terminal-xy");
     }
 
     #[test]

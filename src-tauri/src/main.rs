@@ -349,6 +349,33 @@ fn terminal_close(task_id: String) -> Result<bool, ApiError> {
     terminal::close(&task_id).map_err(Into::into)
 }
 
+/// Shows a ticket's terminal in its own window (focusing it if already open). The window loads
+/// the same app; its label tells the page which ticket to attach to.
+#[tauri::command]
+async fn open_terminal_window(app: tauri::AppHandle, task_id: String, title: String) -> Result<(), ApiError> {
+    let label = terminal::window_label(&task_id);
+    if let Some(w) = app.get_webview_window(&label) {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+        return Ok(());
+    }
+    tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App("index.html".into()))
+        .title(title)
+        .inner_size(980.0, 640.0)
+        .min_inner_size(520.0, 320.0)
+        .disable_drag_drop_handler()
+        .build()
+        .map_err(|e| ApiError { message: e.to_string() })?;
+    Ok(())
+}
+
+/// Writes a ticket's launch prompt to a file and returns its path (for "Start with ticket prompt").
+#[tauri::command]
+fn write_ticket_prompt(task_id: String, content: String) -> Result<String, ApiError> {
+    terminal::write_prompt(&task_id, &content).map(|p| p.to_string_lossy().to_string()).map_err(Into::into)
+}
+
 #[tauri::command]
 fn terminal_list() -> Vec<String> {
     terminal::running()
@@ -496,6 +523,8 @@ fn main() {
             terminal_resize,
             terminal_close,
             terminal_list,
+            open_terminal_window,
+            write_ticket_prompt,
             list_task_screens,
             add_task_screen_file,
             add_task_screen_data,

@@ -7,7 +7,7 @@ import { api } from "./api";
 import { Task } from "./types";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebglAddon } from "@xterm/addon-webgl";
-import { chunksAfterSnapshot, clipboardKey, handoffPrompt, handoffTarget, pasteHasText, defaultPromptMode, HARNESS_LAUNCHERS, lastHarness, launchKeystrokes, PROMPT_MODES, PromptMode, promptLaunchCommand, RESUME_LAUNCHERS, resumeCommand, startCommand, defaultHarnessKey, TERMINAL_OPTIONS, TerminalChunk, terminalWindowTitle } from "./terminalState";
+import { chunksAfterSnapshot, clipboardKey, freeShell, handoffPrompt, handoffTarget, pasteHasText, defaultPromptMode, HARNESS_LAUNCHERS, lastHarness, launchKeystrokes, PROMPT_MODES, PromptMode, promptLaunchCommand, RESUME_LAUNCHERS, resumeCommand, startCommand, defaultHarnessKey, TERMINAL_OPTIONS, TerminalChunk, terminalWindowTitle } from "./terminalState";
 
 type Status = "connecting" | "running" | "exited" | "error";
 
@@ -49,7 +49,6 @@ export function TerminalPanel({ task, onRunningChange, standalone = false, build
   const [composerOpen, setComposerOpen] = useState(false);
   // Hand-off: the harness that got stuck (for example at its usage limit) and whose conversation was loaded.
   const [handoffFromKey, setHandoffFromKey] = useState("");
-  const [handoffLoaded, setHandoffLoaded] = useState(false);
   const loadHandoff = async () => {
     if (!buildPrompt || !info) return;
     const from = handoffFromKey || harnessKey;
@@ -61,10 +60,9 @@ export function TerminalPanel({ task, onRunningChange, standalone = false, build
       setHandoffFromKey(from);
       setPromptMode("continuation");
       setMessage(handoffPrompt(base, saved.path, fromLabel));
-      setHandoffLoaded(true);
       harnessPicked.current = true;
       if (harnessKey === from) setHarnessKey(handoffTarget(from));
-      setResumeNote(`${fromLabel} conversation ${saved.sessionId.slice(0, 8)}… saved for the hand-off: ${saved.turns} messages${saved.notes ? ` and ${saved.notes} plan file${saved.notes > 1 ? "s" : ""}` : ""}. Send stops ${fromLabel} first.`);
+      setResumeNote(`${fromLabel} conversation ${saved.sessionId.slice(0, 8)}… saved for the hand-off: ${saved.turns} messages${saved.notes ? ` and ${saved.notes} plan file${saved.notes > 1 ? "s" : ""}` : ""}. Send stops ${fromLabel} first if it is still running.`);
     } catch (e: any) { setError(String(e?.message || e)); }
   };
   const loadPreset = async (mode: PromptMode) => {
@@ -170,14 +168,7 @@ export function TerminalPanel({ task, onRunningChange, standalone = false, build
     if (!info) return;
     setError("");
     try {
-      if (handoffLoaded) {
-        // The stuck harness still owns the terminal: Ctrl+C twice exits Claude, Codex and Antigravity.
-        await api.terminalWrite(task.id, "\x03");
-        await new Promise(r => setTimeout(r, 400));
-        await api.terminalWrite(task.id, "\x03");
-        await new Promise(r => setTimeout(r, 1500));
-        setHandoffLoaded(false);
-      }
+      await toShellPrompt();
       const path = await api.writeTicketPrompt(task.id, text);
       const started = await api.harnessStart(task.id, harnessKey, info.cwd);
       const command = promptLaunchCommand(harnessKey, info.shell, path, started.sessionId);
@@ -192,10 +183,19 @@ export function TerminalPanel({ task, onRunningChange, standalone = false, build
   const resume = RESUME_LAUNCHERS.find(r => r.harness === harness.label);
   const ready = status === "running";
   /** Start fresh, recording the start so Resume can find this conversation later. */
+  /** Stops a harness still running in this terminal, so the launch line reaches the shell (see freeShell). */
+  const toShellPrompt = async () => {
+    const stopped = await freeShell(
+      async () => (await api.terminalTails(1))[task.id]?.harness || null,
+      keys => api.terminalWrite(task.id, keys),
+    );
+    if (stopped) setResumeNote(`Stopped ${stopped} first, so the command went to the shell and not into ${stopped}'s chat.`);
+  };
   const startHarness = async () => {
     if (!info) return;
     setError("");
     try {
+      await toShellPrompt();
       const started = await api.harnessStart(task.id, harness.key, info.cwd);
       const command = startCommand(harness.key, started.sessionId);
       if (command) await api.terminalWrite(task.id, launchKeystrokes(command));
@@ -206,6 +206,7 @@ export function TerminalPanel({ task, onRunningChange, standalone = false, build
     if (!info) return;
     setError("");
     try {
+      await toShellPrompt();
       const found = await api.harnessResume(task.id, harness.key, info.cwd);
       const command = resumeCommand(harness.key, found?.sessionId);
       if (!command) return;
@@ -216,7 +217,13 @@ export function TerminalPanel({ task, onRunningChange, standalone = false, build
       await api.terminalWrite(task.id, launchKeystrokes(command));
     } catch (e: any) { setError(String(e?.message || e)); }
   };
-  const launch = (command: string) => { api.terminalWrite(task.id, launchKeystrokes(command)).catch(e => setError(String(e?.message || e))); };
+  const launch = async (command: string) => {
+    setError("");
+    try {
+      await toShellPrompt();
+      await api.terminalWrite(task.id, launchKeystrokes(command));
+    } catch (e: any) { setError(String(e?.message || e)); }
+  };
   const stop = async () => { await api.terminalClose(task.id).catch(() => false); };
   const restart = async () => {
     await api.terminalClose(task.id).catch(() => false);

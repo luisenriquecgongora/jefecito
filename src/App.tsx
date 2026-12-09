@@ -9,7 +9,7 @@ import { DEFAULT_PANEL_WIDTH, PANEL_WIDTH_KEY, clampPanelWidth, parseSavedWidth,
 import { PriorityBadge } from "./PriorityBadge";
 import { PRIORITY_LABELS } from "./priority";
 import { TerminalPanel } from "./TerminalPanel";
-import { presetPrompt, PREVIEW_LINE_CHOICES, sameTails, withRunning } from "./terminalState";
+import { attentionSummary, liveStatus, presetPrompt, PREVIEW_LINE_CHOICES, sameTails, TerminalTail, withRunning } from "./terminalState";
 import { ScreensPanel } from "./ScreensPanel";
 import { GraphMode, GraphView } from "./GraphView";
 import { EpicPanel } from "./EpicPanel";
@@ -167,7 +167,7 @@ export default function App() {
     window.addEventListener("pointerup", up);
   };
   const [runningTerminals, setRunningTerminals] = useState<string[]>([]);
-  const [terminalTails, setTerminalTails] = useState<Record<string, string[]>>({});
+  const [terminalTails, setTerminalTails] = useState<Record<string, TerminalTail>>({});
   const [screenCount, setScreenCount] = useState(0);
   const [plan, setPlan] = useState<TaskPlan | null>(null);
   const [planDraft, setPlanDraft] = useState<string | null>(null); // null = viewing, string = editing
@@ -456,10 +456,9 @@ export default function App() {
 
   useEffect(() => { refresh(); }, []); // eslint-disable-line
   useEffect(() => { api.terminalList().then(setRunningTerminals).catch(() => {}); }, [selectedId]);
-  // Board cards show the last lines of a ticket's running terminal; poll while the board wants them.
+  // Board cards show each running terminal's live status and, if the board wants, its last lines.
   const previewLines = activeProject?.terminalPreviewLines ?? 3;
   useEffect(() => {
-    if (previewLines <= 0) { setTerminalTails({}); return; }
     let live = true;
     const tick = () => api.terminalTails(previewLines)
       .then(t => { if (live) setTerminalTails(prev => (sameTails(prev, t) ? prev : t)); })
@@ -923,6 +922,18 @@ export default function App() {
               {scope === "epics" && <span className="pill">{railCounts.epics} active</span>}
               {(scope === "now" || scope === "tasks" || scope === "archive") && <span className="pill">{visible.length} tasks</span>}
               <span className="pill">{activeProject?.name || "Project"}</span>
+              {(() => {
+                const c = attentionSummary(terminalTails, tasks.map(t => t.id));
+                if (!c.working && !c.waiting && !c.plan && !c.idle) return null;
+                return (
+                  <span className="live-summary" title="Live status of this board's ticket terminals">
+                    {c.waiting > 0 && <span className="live-badge waiting">{c.waiting} need you</span>}
+                    {c.plan > 0 && <span className="live-badge plan">{c.plan} plan ready</span>}
+                    {c.working > 0 && <span className="live-badge working">{c.working} working</span>}
+                    {c.idle > 0 && <span className="live-badge idle">{c.idle} idle</span>}
+                  </span>
+                );
+              })()}
               {epicFilter !== "all" && (
                 <span className="pill" style={{ borderColor: "#D6BCFA", color: "#6B46C1", display: "inline-flex", alignItems: "center", gap: 4 }}>
                   {epicFilter === "__standalone__" ? "Standalone" : `Epic: ${activeEpic?.id || epicFilter}`}
@@ -1066,13 +1077,19 @@ export default function App() {
                     {isOrphan && <span className="badge" style={{borderColor:"#F2C6C2",background:"#FFF1F0",color:"#B42318"}}>{t.status}</span>}
                   </div>
                   {t.claimedBy && <div className="card-meta"><span className="badge" style={{borderColor:"#F0C9B5",background:"#FFF4ED",color:"#9A3412"}}>claimed: {t.claimedBy}</span></div>}
-                  {previewLines > 0 && terminalTails[t.id] && (
-                    <pre
-                      className="card-term"
-                      title="Live terminal output · click to open the terminal"
-                      onClick={e => { e.stopPropagation(); setSelectedId(t.id); setDetailTab("terminal"); }}
-                    >{terminalTails[t.id].length ? terminalTails[t.id].join("\n") : "(terminal running)"}</pre>
-                  )}
+                  {terminalTails[t.id] && (() => {
+                    const tail = terminalTails[t.id];
+                    const st = liveStatus(tail);
+                    const open = (e: { stopPropagation: () => void }) => { e.stopPropagation(); setSelectedId(t.id); setDetailTab("terminal"); };
+                    return (
+                      <>
+                        <div className="card-meta"><button type="button" className={`live-badge ${st.tone}`} title={`${st.title} · click to open the terminal`} onClick={open}>{st.label}</button></div>
+                        {previewLines > 0 && tail.lines.length > 0 && (
+                          <pre className="card-term" title="Live terminal output · click to open the terminal" onClick={open}>{tail.lines.join("\n")}</pre>
+                        )}
+                      </>
+                    );
+                  })()}
                   {(() => {
                     const pending = approvals.find(a => a.taskId === t.id && a.status === "pending");
                     if (!pending) return null;
@@ -1594,7 +1611,9 @@ export default function App() {
                 title="A shell in this ticket's repo, for running claude, agy or any harness"
               >
                 <span>Terminal</span>
-                {runningTerminals.includes(selected.id) ? <span className="detail-tab-badge" title="Shell running">●</span> : null}
+                {terminalTails[selected.id]
+                  ? <span className={`live-badge small ${terminalTails[selected.id].state}`} title={liveStatus(terminalTails[selected.id]).title}>{liveStatus(terminalTails[selected.id]).label}</span>
+                  : runningTerminals.includes(selected.id) ? <span className="detail-tab-badge" title="Shell running">●</span> : null}
               </button>
               <button
                 type="button"

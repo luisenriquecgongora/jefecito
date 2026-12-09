@@ -376,9 +376,9 @@ fn write_ticket_prompt(task_id: String, content: String) -> Result<String, ApiEr
     terminal::write_prompt(&task_id, &content).map(|p| p.to_string_lossy().to_string()).map_err(Into::into)
 }
 
-/// Last `lines` readable lines of every running terminal, for the board cards.
+/// Last `lines` readable lines and the state (working/waiting/plan/idle) of every running terminal.
 #[tauri::command]
-fn terminal_tails(lines: usize) -> std::collections::HashMap<String, Vec<String>> {
+fn terminal_tails(lines: usize) -> std::collections::HashMap<String, terminal::TerminalTail> {
     terminal::tails(lines.min(db::MAX_TERMINAL_PREVIEW_LINES as usize))
 }
 

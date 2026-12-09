@@ -86,3 +86,18 @@ test("verify preset asks for evidence against acceptance criteria", async () => 
   assert.ok(presetPrompt("verify", fmt, "JEF-1").startsWith("<ref>"));
   assert.deepEqual(asked, ["continuation", "ref"]);
 });
+
+test("the last harness per ticket is remembered for resuming", async () => {
+  const { lastHarness, rememberHarness, RESUME_LAUNCHERS } = await import("../src/terminalState.ts");
+  const data: Record<string, string> = {};
+  const store = { getItem: (k: string) => data[k] ?? null, setItem: (k: string, v: string) => { data[k] = v; } };
+  rememberHarness(store, { A: { harness: "Claude" }, B: { harness: null } });
+  rememberHarness(store, { B: { harness: "Codex" } });
+  rememberHarness(store, { A: { harness: null } });
+  assert.equal(lastHarness(store, "A"), "Claude", "a quiet shell does not forget the harness");
+  assert.equal(lastHarness(store, "B"), "Codex");
+  assert.equal(lastHarness(store, "C"), null);
+  data["jefecito.lastHarness"] = "not json";
+  assert.equal(lastHarness(store, "A"), null);
+  assert.deepEqual(RESUME_LAUNCHERS.map(r => r.last), ["claude --continue", "codex resume --last", "agy --mode auto --continue"]);
+});

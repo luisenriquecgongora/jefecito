@@ -123,6 +123,31 @@ pub fn ticket_env(task_id: &str, project_id: &str, branch: &str, repo: &str) -> 
     ]
 }
 
+/// Label of the window that shows a ticket's terminal on its own: `terminal-<ticket id>`.
+/// Labels allow letters, digits, `-` and `_`; anything else in the id is dropped.
+pub fn window_label(task_id: &str) -> String {
+    let safe: String = task_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+    format!("terminal-{safe}")
+}
+
+/// Where a ticket's launch prompt is written: `prompts/<ticket id>.md` beside the database.
+pub fn prompt_path(task_id: &str) -> PathBuf {
+    let db = crate::db::db_path();
+    let base = db.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
+    let safe: String = task_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+    base.join("prompts").join(format!("{safe}.md"))
+}
+
+/// Saves the prompt a harness is started with, so the command line only has to carry its path.
+pub fn write_prompt(task_id: &str, content: &str) -> Result<PathBuf, String> {
+    let path = prompt_path(task_id);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
+    }
+    std::fs::write(&path, content).map_err(|e| format!("could not write {}: {e}", path.display()))?;
+    Ok(path)
+}
+
 fn on_path(exe: &str) -> bool {
     std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).any(|d| d.join(exe).is_file()))
@@ -289,6 +314,71 @@ pub fn close(task_id: &str) -> Result<bool, String> {
     }
 }
 
+/// Readable last lines of terminal output for a small preview: colour and cursor codes
+/// removed, carriage-return redraws (progress bars, spinners) collapsed to their final text,
+/// trailing blank lines dropped.
+pub fn tail_lines(raw: &str, n: usize) -> Vec<String> {
+    if n == 0 {
+        return vec![];
+    }
+    // Only the end matters; 32 KB holds far more than a dozen lines.
+    let mut start = raw.len().saturating_sub(32 * 1024);
+    while !raw.is_char_boundary(start) {
+        start += 1;
+    }
+    let mut clean = String::with_capacity(raw.len() - start);
+    let mut chars = raw[start..].chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            match chars.peek() {
+                // CSI: ESC [ params, then a final byte in @..~
+                Some('[') => {
+                    chars.next();
+                    while let Some(&d) = chars.peek() {
+                        chars.next();
+                        if ('@'..='~').contains(&d) { break; }
+                    }
+                }
+                // OSC (e.g. window title): ESC ] ... ended by BEL or ESC \\
+                Some(']') => {
+                    chars.next();
+                    while let Some(d) = chars.next() {
+                        if d == '\u{7}' { break; }
+                        if d == '\u{1b}' { chars.next(); break; }
+                    }
+                }
+                _ => { chars.next(); }
+            }
+        } else if c == '\r' || c == '\n' || c == '\t' || !c.is_control() {
+            clean.push(c);
+        }
+    }
+    let mut lines: Vec<String> = clean
+        .split('\n')
+        .map(|line| {
+            // A carriage return redraws the line: keep what was written last.
+            let line = line.trim_end_matches('\r');
+            line.rsplit('\r').next().unwrap_or("").trim_end().to_string()
+        })
+        .collect();
+    while lines.last().is_some_and(|l| l.is_empty()) {
+        lines.pop();
+    }
+    let skip = lines.len().saturating_sub(n);
+    lines.split_off(skip)
+}
+
+/// The preview lines of every running terminal, by ticket id.
+pub fn tails(n: usize) -> HashMap<String, Vec<String>> {
+    let Ok(map) = sessions().lock() else { return HashMap::new() };
+    map.iter()
+        .map(|(id, s)| {
+            let lines = s.scrollback.lock().map(|sb| tail_lines(&sb.data, n)).unwrap_or_default();
+            (id.clone(), lines)
+        })
+        .collect()
+}
+
 /// Ids of tickets that have a running shell.
 pub fn running() -> Vec<String> {
     sessions().lock().map(|m| m.keys().cloned().collect()).unwrap_or_default()
@@ -350,6 +440,31 @@ mod tests {
         assert_eq!(pick_shell(None, true, false, None)[0], "powershell.exe");
         assert_eq!(pick_shell(Some(" ".into()), false, false, Some("/bin/zsh".into())), vec!["/bin/zsh"]);
         assert_eq!(pick_shell(None, false, false, None), vec!["/bin/bash"]);
+    }
+
+    #[test]
+    fn prompt_files_are_named_after_the_ticket_only() {
+        assert_eq!(prompt_path("JEF-1A2B").file_name().unwrap(), "JEF-1A2B.md");
+        let tricky = prompt_path("../../evil");
+        assert_eq!(tricky.file_name().unwrap(), "evil.md");
+        assert_eq!(tricky.parent().unwrap().file_name().unwrap(), "prompts");
+    }
+
+    #[test]
+    fn tail_lines_cleans_codes_redraws_and_blank_ends() {
+        assert_eq!(tail_lines("a\nb\nc\n", 2), vec!["b", "c"]);
+        assert_eq!(tail_lines("\u{1b}[1;31mred\u{1b}[0m text\n", 3), vec!["red text"]);
+        assert_eq!(tail_lines("\u{1b}]0;window title\u{7}prompt> ", 3), vec!["prompt>"]);
+        assert_eq!(tail_lines("10%\r50%\r100%\ndone\n\n\n", 5), vec!["100%", "done"]);
+        assert_eq!(tail_lines("line\r\n", 1), vec!["line"], "CRLF endings");
+        assert!(tail_lines("anything", 0).is_empty());
+        assert!(tail_lines("", 3).is_empty());
+    }
+
+    #[test]
+    fn window_label_keeps_only_safe_characters() {
+        assert_eq!(window_label("JEF-1A2B3C4D"), "terminal-JEF-1A2B3C4D");
+        assert_eq!(window_label("../x y"), "terminal-xy");
     }
 
     #[test]

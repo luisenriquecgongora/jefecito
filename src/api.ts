@@ -61,6 +61,10 @@ export const api = {
   terminalResize: (taskId: string, cols: number, rows: number) => invoke<void>("terminal_resize", { taskId, cols, rows }),
   terminalClose: (taskId: string) => invoke<boolean>("terminal_close", { taskId }),
   terminalList: () => invoke<string[]>("terminal_list"),
+  terminalTails: (lines: number) => invoke<Record<string, string[]>>("terminal_tails", { lines }),
+  setProjectTerminalPreview: (id: string, lines: number) => invoke<import("./types").Project | null>("set_project_terminal_preview", { id, lines }),
+  openTerminalWindow: (taskId: string, title: string) => invoke<void>("open_terminal_window", { taskId, title }),
+  writeTicketPrompt: (taskId: string, content: string) => invoke<string>("write_ticket_prompt", { taskId, content }),
   listTaskScreens: (taskId: string) => invoke<import("./types").TaskScreen[]>("list_task_screens", { taskId }),
   addTaskScreenFile: (taskId: string, path: string, kind: string, caption = "") =>
     invoke<import("./types").TaskScreen | null>("add_task_screen_file", { taskId, path, kind, caption }),

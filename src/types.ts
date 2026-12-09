@@ -20,6 +20,8 @@ export interface Project {
   workflowPolicy: string;
   workflowMode: string;
   devBranch: string;
+  /** Lines of a running terminal shown on this board's cards (0 = off). */
+  terminalPreviewLines: number;
   protectedBranches: string;
   createdAt: string;
   updatedAt: string;

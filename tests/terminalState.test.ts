@@ -24,3 +24,50 @@ test("running set adds once and removes", () => {
   assert.deepEqual(withRunning(["T"], "T", true), ["T"]);
   assert.deepEqual(withRunning(["T", "U"], "T", false), ["U"]);
 });
+
+test("terminal windows carry their ticket in the label", async () => {
+  const { taskIdFromWindowLabel, terminalWindowTitle } = await import("../src/terminalState.ts");
+  assert.equal(taskIdFromWindowLabel("terminal-JEF-1A2B"), "JEF-1A2B");
+  assert.equal(taskIdFromWindowLabel("main"), null);
+  assert.equal(taskIdFromWindowLabel(undefined), null);
+  assert.equal(terminalWindowTitle("JEF-1", "Fix login"), "JEF-1 · Fix login · Terminal");
+  assert.ok(terminalWindowTitle("JEF-1", "x".repeat(80)).includes("..."));
+});
+
+test("start-with-prompt quotes the instruction for each shell and harness", async () => {
+  const { defaultPromptMode, promptLaunchCommand, quoteForShell } = await import("../src/terminalState.ts");
+  assert.equal(defaultPromptMode({ startedAt: null, notes: "" }), "prompt");
+  assert.equal(defaultPromptMode({ startedAt: "2026-12-09", notes: "" }), "continuation");
+  assert.equal(defaultPromptMode({ startedAt: null, notes: "[x] did y" }), "continuation");
+
+  assert.equal(quoteForShell("it's", "powershell.exe"), "'it''s'");
+  assert.equal(quoteForShell("it's", "/bin/bash"), "'it'\\''s'");
+  assert.equal(quoteForShell('say "hi"', "cmd.exe"), '"say ""hi"""');
+
+  const path = "C:\\Users\\me\\.jefecito\\prompts\\JEF-1.md";
+  const claude = promptLaunchCommand("claude", "powershell.exe", path)!;
+  assert.ok(claude.startsWith("claude '") && claude.includes(path) && !claude.includes('"'), claude);
+  assert.ok(promptLaunchCommand("agy", "pwsh.exe", path)!.startsWith("agy --mode auto -i '"));
+  assert.ok(promptLaunchCommand("codex", "/bin/zsh", "/home/me/p.md")!.startsWith("codex '"));
+  assert.equal(promptLaunchCommand("unknown", "bash", path), null);
+});
+
+test("tail snapshots compare by content", async () => {
+  const { sameTails } = await import("../src/terminalState.ts");
+  assert.ok(sameTails({ A: ["x", "y"] }, { A: ["x", "y"] }));
+  assert.ok(!sameTails({ A: ["x"] }, { A: ["x", "y"] }));
+  assert.ok(!sameTails({ A: ["x"] }, { B: ["x"] }));
+  assert.ok(!sameTails({}, { A: [] }));
+});
+
+test("verify preset asks for evidence against acceptance criteria", async () => {
+  const { presetPrompt, verificationPrompt } = await import("../src/terminalState.ts");
+  const v = verificationPrompt("ID: JEF-1\nTitle: Fix login", "JEF-1");
+  assert.ok(v.startsWith("ID: JEF-1"));
+  assert.ok(v.includes("Acceptance Criteria") && v.includes("jefecito review JEF-1") && v.includes("jefecito block JEF-1"));
+  const asked: string[] = [];
+  const fmt = (m: string) => { asked.push(m); return `<${m}>`; };
+  assert.equal(presetPrompt("continuation", fmt, "JEF-1"), "<continuation>");
+  assert.ok(presetPrompt("verify", fmt, "JEF-1").startsWith("<ref>"));
+  assert.deepEqual(asked, ["continuation", "ref"]);
+});

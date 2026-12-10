@@ -96,7 +96,7 @@ yellow = the drift check.
 | 1 | **Read-only Workflow diagram** as its own **Workflow** item in the left bar (Advanced, boards with Git on): **one row per repo** in the project (or a repo picker when there are many). Stations and rules are *derived* from today's settings and each repo's manifest stages; no new config yet. Shows local vs remote, each branch, gates and deploys. | Shows the process immediately, from data we already have |
 | 2 | **Live overlay**: on each station, how many tickets are there now (from the promotion matrix and In flight), gates waiting for approval (glow, click to approve), last deploy per environment. | Turns the picture into a control panel |
 | 3 | **Editor and presets**, per repo: in Board settings › Workflow, pick a repo, then add / remove / reorder stations, set the rule on each arrow, map stations to columns. Presets: *Agents to dev, human to main* (today's default), *GitHub flow*, *Git flow*, *Trunk-based*, *Confirm every merge*. Agent briefs and the exported policy are **generated** from the model instead of free text. | One place to change the process |
-| 4 | **Check and follow git**: compare the model with GitHub branch protection / rulesets via `gh` and show drift ("main needs approval here, but GitHub does not protect it"); optionally install a local pre-push hook for protected branches; optionally move cards when a branch is pushed / a PR opens / a merge lands (Linear-style). | Makes the diagram true, not just drawn |
+| 4 | **Check and follow git**: compare the model with GitHub branch protection / rulesets via `gh` and show drift ("main needs approval here, but GitHub does not protect it"); optionally install a local pre-push hook for protected branches; move cards on their own when a PR opens or a merge lands (Linear-style; decided), logged in the ticket's Updates. | Makes the diagram true, not just drawn |
 
 ## What Jefecito can and cannot enforce
 
@@ -110,9 +110,10 @@ yellow = the drift check.
 
 1. ~~Name and place~~: **decided, its own "Workflow" item in the left bar** (Advanced, boards
    with Git & delivery on), not a mode inside Delivery.
-2. **Moving cards automatically on git events** (phase 4): on by default, or suggestions only.
-Still open for whoever builds it: decision 2 (move cards on git events automatically, or
-suggest only). The building work is tracked in another ticket.
+2. ~~Moving cards on git events~~: **decided, cards move on their own** to the next column
+   when a PR opens or a merge lands (each station's linked column says where), with an entry
+   in the ticket's Updates saying which git event moved it. The building work is tracked in
+   another ticket.
 
 3. ~~Per-repo differences~~: **decided, one workflow per repo** (project keeps a default preset
    new repos start from).

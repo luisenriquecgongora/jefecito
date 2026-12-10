@@ -257,6 +257,8 @@ fn label(harness: &str) -> &str {
         "claude" => "Claude Code",
         "codex" => "Codex",
         "agy" => "Antigravity",
+        "opencode" => "OpenCode",
+        "grok" => "Grok",
         other => other,
     }
 }

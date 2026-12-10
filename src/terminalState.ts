@@ -27,6 +27,8 @@ export const HARNESS_LAUNCHERS: HarnessLauncher[] = [
   { key: "claude", label: "Claude", command: "claude" },
   { key: "agy", label: "Antigravity", command: "agy --mode auto" },
   { key: "codex", label: "Codex", command: "codex" },
+  { key: "opencode", label: "OpenCode", command: "opencode" },
+  { key: "grok", label: "Grok", command: "grok" },
 ];
 
 /** The keystrokes that run `command` in the shell (Enter is a carriage return in a terminal). */
@@ -112,6 +114,8 @@ const WITH_PROMPT: Record<string, (arg: string) => string> = {
   claude: arg => `claude ${arg}`,
   codex: arg => `codex ${arg}`,
   agy: arg => `agy --mode auto -i ${arg}`,
+  opencode: arg => `opencode --prompt ${arg}`,
+  grok: arg => `grok ${arg}`,
 };
 
 export function promptLaunchCommand(harnessKey: string, shell: string, path: string, sessionId?: string): string | null {
@@ -148,6 +152,8 @@ export function resumeCommand(harnessKey: string, sessionId?: string | null): st
     case "claude": return safe ? `claude --resume ${safe}` : "claude --continue";
     case "codex": return safe ? `codex resume ${safe}` : "codex resume --last";
     case "agy": return safe ? `agy --mode auto --conversation ${safe}` : "agy --mode auto --continue";
+    case "opencode": return safe ? `opencode --session ${safe}` : "opencode --continue";
+    case "grok": return safe ? `grok --resume ${safe}` : "grok --continue";
     default: return null;
   }
 }
@@ -219,6 +225,9 @@ export const RESUME_LAUNCHERS: { harness: string; last: string; pick: string }[]
   { harness: "Claude", last: "claude --continue", pick: "claude --resume" },
   { harness: "Codex", last: "codex resume --last", pick: "codex resume" },
   { harness: "Antigravity", last: "agy --mode auto --continue", pick: "agy --mode auto --continue" },
+  // OpenCode lists its sessions inside the app (/sessions), so there is no picker to type.
+  { harness: "OpenCode", last: "opencode --continue", pick: "opencode --continue" },
+  { harness: "Grok", last: "grok --continue", pick: "grok --resume" },
 ];
 
 const LAST_HARNESS_KEY = "jefecito.lastHarness";

@@ -19,7 +19,7 @@ use serde::Serialize;
 use crate::db;
 
 /// Harness keys as the UI names them.
-pub const HARNESS_KEYS: &[&str] = &["claude", "codex", "agy"];
+pub const HARNESS_KEYS: &[&str] = &["claude", "codex", "agy", "opencode", "grok"];
 
 /// How far back a file's time may sit before the recorded start and still count (clock skew, slow start).
 const START_SLACK: Duration = Duration::from_secs(15);

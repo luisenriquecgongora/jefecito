@@ -6,6 +6,7 @@ import { TicketTracePanel } from "./TicketTracePanel";
 import { TabStrip } from "./TabStrip";
 import { escLeavesFullView } from "./tabStripState";
 import { CardThumb } from "./CardThumb";
+import { ScreenPreview } from "./ScreenPreviewModal";
 import { CARD_SCREENS_CHOICES, CardScreensMode, cardThumbIds, loadCardScreens, saveCardScreens } from "./screenThumbs";
 import { DEFAULT_PANEL_WIDTH, PANEL_HEIGHT_KEY, PANEL_WIDTH_KEY, STACKED_MAX_WIDTH, clampPanelHeight, clampPanelWidth, heightFromPointer, parseSavedHeight, parseSavedWidth, widthFromPointer } from "./panelWidth";
 import { DEFAULT_RAIL_WIDTH, RAIL_WIDTH_KEY, parseSavedRailWidth, railWidthFromPointer } from "./railWidth";
@@ -139,6 +140,8 @@ export default function App() {
   const [topLevelOnly, setTopLevelOnly] = useState(false);
   // Screenshot thumbnails on cards (screenThumbs.ts), per board on this device.
   const [cardScreens, setCardScreens] = useState<CardScreensMode>("compare");
+  // Clicking a card thumbnail shows the ticket's screenshots large, over the board.
+  const [previewTask, setPreviewTask] = useState<{ id: string; title: string } | null>(null);
   /** Cards whose subtask list is open while subtasks are hidden from the board. */
   const [openSubtasks, setOpenSubtasks] = useState<Set<string>>(new Set());
   const [graphInitialMode, setGraphInitialMode] = useState<GraphMode>("flight");
@@ -1139,6 +1142,15 @@ export default function App() {
         <button className="primary" onClick={() => setShowNewTask(true)}>+ Task</button>
       </div>
 
+      {previewTask && (
+        <ScreenPreview
+          taskId={previewTask.id}
+          title={previewTask.title}
+          onClose={() => setPreviewTask(null)}
+          onOpenTab={() => { const id = previewTask.id; setPreviewTask(null); chooseTab("screens", id); selectTask(id); }}
+        />
+      )}
+
       <div ref={layoutRef} className={`layout ${selected ? "" : "no-detail"} ${resizingPanel || resizingRail ? "resizing" : ""} ${resizingPanel && panelStacked ? "resizing-rows" : ""}`} style={{ ["--detail-w" as any]: `${panelWidth}px`, ["--rail-w" as any]: `${railWidth}px`, ...(panelHeight === null ? {} : { ["--detail-h" as any]: `${panelHeight}px` }) }}>
         <div
           className="rail-resizer"
@@ -1379,7 +1391,7 @@ export default function App() {
                     return (
                       <div className="card-title-row">
                         {title}
-                        <CardThumb main={thumb.main} before={thumb.before} onOpen={() => { chooseTab("screens", t.id); selectTask(t.id); }} />
+                        <CardThumb main={thumb.main} before={thumb.before} onOpen={() => setPreviewTask({ id: t.id, title: t.title })} />
                       </div>
                     );
                   })()}

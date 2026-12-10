@@ -86,7 +86,7 @@ export function CardThumb({ main, before, onOpen }: { main: string; before: stri
       onClick={e => { e.stopPropagation(); onOpen(); }}
       onMouseDown={e => e.stopPropagation()}
       draggable={false}
-      title={pair ? "Before → after (hover the card to see the change) · click to open Screens" : "Latest screenshot · click to open Screens"}
+      title={pair ? "Before → after (hover the card to see the change) · click to see the screenshots large" : "Latest screenshot · click to see it large"}
     >
       {pair && <img className="card-thumb-before" src={old!} alt="" draggable={false} />}
       <img className="card-thumb-after" src={after} alt="" draggable={false} />

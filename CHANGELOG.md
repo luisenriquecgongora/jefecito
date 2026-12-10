@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.9.0](https://github.com/luisenriquecgongora/jefecito/compare/v0.8.0...v0.9.0) (2026-12-10)
+
+
+### Features
+
+* **ui:** [JEF-403525A9] resize ticket panel in narrow windows ([a89707b](https://github.com/luisenriquecgongora/jefecito/commit/a89707b20fc912bd868c7b82d25087ad3ed444da))
+* **ui:** resize ticket panel in narrow windows ([3cdb0c8](https://github.com/luisenriquecgongora/jefecito/commit/3cdb0c8c5f9aef892b0c1028620a9ca721e878fb))
+
 ## [0.8.0](https://github.com/luisenriquecgongora/jefecito/compare/v0.7.0...v0.8.0) (2026-12-10)
 
 

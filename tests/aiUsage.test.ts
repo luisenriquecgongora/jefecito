@@ -34,3 +34,14 @@ test("labels", () => {
   assert.equal(windowLabel(43200), "30-day");
   assert.equal(windowLabel(null), "limit");
 });
+
+test("each harness lists its running tickets, the ones needing attention first", () => {
+  const t = (harness: string, state: "working" | "waiting" | "limit" | "idle") => ({ lines: [], state, quietSecs: 0, harness });
+  const [claude] = summarizeUsage([], { B: t("Claude", "idle"), A: t("Claude", "working"), C: t("Claude", "waiting"), Z: t("Codex", "working") });
+  assert.equal(claude.running, 3);
+  assert.deepEqual(claude.live, [
+    { taskId: "C", state: "waiting" },
+    { taskId: "A", state: "working" },
+    { taskId: "B", state: "idle" },
+  ]);
+});

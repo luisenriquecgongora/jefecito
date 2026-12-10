@@ -99,7 +99,7 @@ test("the last harness per ticket is remembered for resuming", async () => {
   assert.equal(lastHarness(store, "C"), null);
   data["jefecito.lastHarness"] = "not json";
   assert.equal(lastHarness(store, "A"), null);
-  assert.deepEqual(RESUME_LAUNCHERS.map(r => r.last), ["claude --continue", "codex resume --last", "agy --mode auto --continue"]);
+  assert.deepEqual(RESUME_LAUNCHERS.map(r => r.last), ["claude --continue", "codex resume --last", "agy --mode auto --continue", "opencode --continue", "grok --continue"]);
 });
 
 test("terminal uses VS Code's dark palette and contrast", async () => {
@@ -216,4 +216,16 @@ test("closing or archiving stops only the terminals that are open", () => {
   const tails = { A: { lines: [], state: "idle" as const, quietSecs: 0, harness: null } };
   assert.deepEqual(terminalsToStop(["A", "B", "C"], tails, ["C"]), ["A", "C"]);
   assert.deepEqual(terminalsToStop(["B"], tails, []), [], "no terminal, nothing to stop");
+});
+
+test("OpenCode and Grok start, take a first prompt and resume", async () => {
+  const m = await import("../src/terminalState.ts");
+  assert.equal(m.startCommand("opencode"), "opencode");
+  assert.equal(m.startCommand("grok"), "grok");
+  assert.match(m.promptLaunchCommand("opencode", "powershell", "C:/p.md")!, /^opencode --prompt /);
+  assert.match(m.promptLaunchCommand("grok", "powershell", "C:/p.md")!, /^grok /);
+  assert.equal(m.resumeCommand("opencode"), "opencode --continue");
+  assert.equal(m.resumeCommand("opencode", "ses_abc"), "opencode --session ses_abc");
+  assert.equal(m.resumeCommand("grok"), "grok --continue");
+  assert.equal(m.resumeCommand("grok", "1234-abcd"), "grok --resume 1234-abcd");
 });

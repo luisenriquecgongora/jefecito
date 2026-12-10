@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { archivableIds, archivePrompt, collapseFinishedColumn, DONE_COLUMN_LIMIT, newestFinishedFirst } from "../src/doneColumn.ts";
+import { archiveAction, archivableIds, archivePrompt, collapseFinishedColumn, DONE_COLUMN_LIMIT, newestFinishedFirst } from "../src/doneColumn.ts";
 
 const card = (id: string, completedAt: string | null, archivedAt: string | null = null) => ({
   id,
@@ -45,4 +45,12 @@ test("the confirm text says nothing is deleted and names the column", () => {
   assert.match(text, /3 tickets in "Done"/);
   assert.match(text, /restored/);
   assert.match(archivePrompt(1, "Done"), /1 ticket in/);
+});
+
+test("the header archives one finished ticket and restores an archived one", () => {
+  assert.equal(archiveAction({ archivedAt: null }, false), null, "open tickets cannot be archived");
+  assert.equal(archiveAction({ archivedAt: null }, true)?.archive, true);
+  const restore = archiveAction({ archivedAt: "2026-12-10T00:00:00Z" }, true);
+  assert.equal(restore?.archive, false);
+  assert.match(restore?.label || "", /Restore/);
 });

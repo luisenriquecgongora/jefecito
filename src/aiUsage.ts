@@ -55,9 +55,22 @@ export function currentHarnessByTask(rows: SessionUsage[], tails: Record<string,
 /** Order of the running-ticket list: what needs the person first. */
 const LIVE_ORDER: TerminalTail["state"][] = ["limit", "waiting", "plan", "working", "idle"];
 
-export function summarizeUsage(rows: SessionUsage[], tails: Record<string, TerminalTail>): HarnessUsageRow[] {
+/** "board": only the open board's tickets; "all": every board. */
+export type UsageScope = "board" | "all";
+export const USAGE_SCOPE_KEY = "jefecito.aiUsageScope";
+export function parseUsageScope(raw: string | null): UsageScope {
+  return raw === "all" ? "all" : "board";
+}
+
+/**
+ * One row per harness. With `onlyTasks`, running tickets and context come from those tickets only
+ * (the open board); the reported usage limit is the account's, so it is always taken from everything.
+ */
+export function summarizeUsage(allRows: SessionUsage[], allTails: Record<string, TerminalTail>, onlyTasks?: Set<string>): HarnessUsageRow[] {
   const out: HarnessUsageRow[] = [];
-  const owner = currentHarnessByTask(rows, tails);
+  const owner = currentHarnessByTask(allRows, allTails);
+  const rows = onlyTasks ? allRows.filter(r => onlyTasks.has(r.taskId)) : allRows;
+  const tails = onlyTasks ? Object.fromEntries(Object.entries(allTails).filter(([id]) => onlyTasks.has(id))) : allTails;
   for (const h of ROWS) {
     const liveEntries = Object.entries(tails).filter(([, t]) => t.harness && h.tailNames.includes(t.harness));
     const live = liveEntries.map(([, t]) => t);
@@ -71,7 +84,7 @@ export function summarizeUsage(rows: SessionUsage[], tails: Record<string, Termi
       const better = !context || (percent ?? -1) > (context.percent ?? -1) || (percent === context.percent && r.contextTokens > context.tokens);
       if (better) context = { taskId: r.taskId, tokens: r.contextTokens, percent };
     }
-    const newest = [...mine].filter(r => r.limits.length).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+    const newest = allRows.filter(r => r.harness === h.key && r.limits.length).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
     const limit = newest ? newest.limits.reduce((a, b) => (b.usedPercent > a.usedPercent ? b : a)) : null;
     out.push({ key: h.key, label: h.label, running: live.length, live: liveEntries.map(([taskId, t]) => ({ taskId, state: t.state })).sort((a, b) => LIVE_ORDER.indexOf(a.state) - LIVE_ORDER.indexOf(b.state) || a.taskId.localeCompare(b.taskId)), atLimit: live.filter(t => t.state === "limit").length, context, limit });
   }

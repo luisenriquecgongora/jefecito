@@ -72,3 +72,26 @@ test("OpenCode and Grok terminals get their own rows", () => {
   const out = summarizeUsage([], { A: tail("OpenCode"), B: tail("Grok", "waiting") });
   assert.deepEqual(out.map(r => [r.label, r.running]), [["OpenCode", 1], ["Grok", 1]]);
 });
+
+test("on one board, only its tickets count, but the account's limit still shows", () => {
+  const rows = [
+    row({ taskId: "A-1", harness: "codex", updatedAt: "2026-12-10T10:00:00Z", contextTokens: 9000, limits: [{ usedPercent: 40, windowMinutes: 300, resetsAt: null }] }),
+    row({ taskId: "B-1", harness: "codex", updatedAt: "2026-12-10T11:00:00Z", contextTokens: 5000, limits: [{ usedPercent: 55, windowMinutes: 300, resetsAt: null }] }),
+  ];
+  const tails = { "A-1": tail("Codex"), "B-1": tail("Codex"), "B-2": tail("Claude") };
+  const board = summarizeUsage(rows, tails, new Set(["B-1", "B-2"]));
+  const codex = board.find(r => r.key === "codex")!;
+  assert.deepEqual(codex.live.map(l => l.taskId), ["B-1"]);
+  assert.equal(codex.context?.taskId, "B-1");
+  assert.equal(codex.limit?.usedPercent, 55, "newest account limit");
+  assert.deepEqual(board.find(r => r.key === "claude")?.live.map(l => l.taskId), ["B-2"]);
+  assert.equal(summarizeUsage(rows, tails).find(r => r.key === "codex")!.running, 2, "all boards");
+  assert.equal(summarizeUsage(rows, tails, new Set(["Z-9"])).length, 0, "nothing on this board");
+});
+
+test("the scope is this board unless all was saved", async () => {
+  const { parseUsageScope } = await import("../src/aiUsage.ts");
+  assert.equal(parseUsageScope(null), "board");
+  assert.equal(parseUsageScope("all"), "all");
+  assert.equal(parseUsageScope("weird"), "board");
+});

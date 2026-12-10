@@ -6,6 +6,7 @@ import { TicketTracePanel } from "./TicketTracePanel";
 import { TabStrip } from "./TabStrip";
 import { escLeavesFullView } from "./tabStripState";
 import { CardThumb } from "./CardThumb";
+import { ScreenPreview } from "./ScreenPreviewModal";
 import { CARD_SCREENS_CHOICES, CardScreensMode, cardThumbIds, loadCardScreens, saveCardScreens } from "./screenThumbs";
 import { DEFAULT_PANEL_WIDTH, PANEL_HEIGHT_KEY, PANEL_WIDTH_KEY, STACKED_MAX_WIDTH, clampPanelHeight, clampPanelWidth, heightFromPointer, parseSavedHeight, parseSavedWidth, widthFromPointer } from "./panelWidth";
 import { DEFAULT_RAIL_WIDTH, RAIL_WIDTH_KEY, parseSavedRailWidth, railWidthFromPointer } from "./railWidth";
@@ -45,7 +46,7 @@ import { renderMarkdown } from "./markdown";
 import { PlanMarkdown } from "./PlanMarkdown";
 import { RestoreTerminalsDialog } from "./RestoreTerminalsDialog";
 import { AiUsagePanel } from "./AiUsagePanel";
-import { SessionUsage, summarizeUsage } from "./aiUsage";
+import { parseUsageScope, SessionUsage, summarizeUsage, USAGE_SCOPE_KEY, UsageScope } from "./aiUsage";
 import { byIdMap, CARD_KINDS, CardKind, filterByKind, filterTopLevel, loadShowKinds, loadTopLevelOnly, parentLabel, saveShowKinds, saveTopLevelOnly, SHOW_ALL, ShowKinds, subtasksOf } from "./cardFilter";
 import { cardChips, chipForTab, ensureBaseline, markSeen, readSeen } from "./ticketChips";
 import { buildLatestUpdates, COPY_MODE_INFO, copyModeTooltip, formatRelativeTime, formatTaskCopyText, isCommitLinkedToTask } from "./ticketUpdates";
@@ -139,6 +140,8 @@ export default function App() {
   const [topLevelOnly, setTopLevelOnly] = useState(false);
   // Screenshot thumbnails on cards (screenThumbs.ts), per board on this device.
   const [cardScreens, setCardScreens] = useState<CardScreensMode>("compare");
+  // Clicking a card thumbnail shows the ticket's screenshots large, over the board.
+  const [previewTask, setPreviewTask] = useState<{ id: string; title: string } | null>(null);
   /** Cards whose subtask list is open while subtasks are hidden from the board. */
   const [openSubtasks, setOpenSubtasks] = useState<Set<string>>(new Set());
   const [graphInitialMode, setGraphInitialMode] = useState<GraphMode>("flight");
@@ -610,7 +613,9 @@ export default function App() {
     const id = window.setInterval(load, 60_000);
     return () => { live = false; window.clearInterval(id); };
   }, [showAiUsage]);
-  const aiUsageRows = useMemo(() => summarizeUsage(aiUsage, terminalTails), [aiUsage, terminalTails]);
+  // The panel counts the open board's tickets unless switched to every board (remembered on this device).
+  const [usageScope, setUsageScope] = useState<UsageScope>(() => parseUsageScope(localStorage.getItem(USAGE_SCOPE_KEY)));
+  useEffect(() => { localStorage.setItem(USAGE_SCOPE_KEY, usageScope); }, [usageScope]);
   // Board cards show each running terminal's live status and, if the board wants, its last lines.
   const previewLines = activeProject?.terminalPreviewLines ?? 3;
   useEffect(() => {
@@ -954,6 +959,10 @@ export default function App() {
   );
   const visible = useMemo(() => filterByLiveState(boardTasks, terminalTails, liveFilter), [boardTasks, terminalTails, liveFilter]);
   const taskById = useMemo(() => byIdMap(projectTasks), [projectTasks]);
+  const aiUsageRows = useMemo(
+    () => summarizeUsage(aiUsage, terminalTails, usageScope === "board" ? new Set(projectTasks.map(t => t.id)) : undefined),
+    [aiUsage, terminalTails, usageScope, projectTasks],
+  );
   const doneStatusKeys = useMemo(() => new Set(statuses.filter(s => s.isDone).map(s => s.key)), [statuses]);
   useEffect(() => {
     if (activeProject?.id) setShowKinds(loadShowKinds(activeProject.id));
@@ -1139,6 +1148,15 @@ export default function App() {
         <button className="primary" onClick={() => setShowNewTask(true)}>+ Task</button>
       </div>
 
+      {previewTask && (
+        <ScreenPreview
+          taskId={previewTask.id}
+          title={previewTask.title}
+          onClose={() => setPreviewTask(null)}
+          onOpenTab={() => { const id = previewTask.id; setPreviewTask(null); chooseTab("screens", id); selectTask(id); }}
+        />
+      )}
+
       <div ref={layoutRef} className={`layout ${selected ? "" : "no-detail"} ${resizingPanel || resizingRail ? "resizing" : ""} ${resizingPanel && panelStacked ? "resizing-rows" : ""}`} style={{ ["--detail-w" as any]: `${panelWidth}px`, ["--rail-w" as any]: `${railWidth}px`, ...(panelHeight === null ? {} : { ["--detail-h" as any]: `${panelHeight}px` }) }}>
         <div
           className="rail-resizer"
@@ -1185,6 +1203,8 @@ export default function App() {
           {showAiUsage && (
             <AiUsagePanel
               rows={aiUsageRows}
+              scope={usageScope}
+              onScope={setUsageScope}
               onOpenTask={openTicketTerminal}
               describe={describeTicket}
             />
@@ -1379,7 +1399,7 @@ export default function App() {
                     return (
                       <div className="card-title-row">
                         {title}
-                        <CardThumb main={thumb.main} before={thumb.before} onOpen={() => { chooseTab("screens", t.id); selectTask(t.id); }} />
+                        <CardThumb main={thumb.main} before={thumb.before} onOpen={() => setPreviewTask({ id: t.id, title: t.title })} />
                       </div>
                     );
                   })()}

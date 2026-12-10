@@ -16,7 +16,7 @@ function readAsDataUrl(file: File): Promise<string> {
  * Newest before and newest after stacked on one stage: drag (or use the arrow keys on the slider)
  * to wipe between them and see exactly what changed.
  */
-function CompareSlider({ before, after }: { before: TaskScreen; after: TaskScreen }) {
+export function CompareSlider({ before, after }: { before: TaskScreen; after: TaskScreen }) {
   const [src, setSrc] = useState<{ before: string | null; after: string | null }>({ before: null, after: null });
   const [pos, setPos] = useState(50);
   const stage = useRef<HTMLDivElement>(null);

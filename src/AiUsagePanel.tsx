@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { HarnessUsageRow, shortTokens, windowLabel } from "./aiUsage";
+import { HarnessUsageRow, shortTokens, UsageScope, windowLabel } from "./aiUsage";
 import { liveStatus } from "./terminalState";
 
 function Bar({ percent }: { percent: number }) {
@@ -19,8 +19,11 @@ function resetText(resetsAt: number | null): string {
  */
 export interface LiveTicketInfo { title: string; board: string }
 
-export function AiUsagePanel({ rows, onOpenTask, describe }: {
+export function AiUsagePanel({ rows, onOpenTask, describe, scope, onScope }: {
   rows: HarnessUsageRow[];
+  /** This board's tickets only, or every board's. */
+  scope: UsageScope;
+  onScope: (scope: UsageScope) => void;
   /** Opens the ticket (switching board if needed) on its Terminal tab. */
   onOpenTask: (taskId: string) => void;
   /** Title and board of a ticket, loaded on demand for tickets on other boards. */
@@ -41,8 +44,22 @@ export function AiUsagePanel({ rows, onOpenTask, describe }: {
   }, [openRow, info, describe]);
   return (
     <div className="ai-usage" aria-label="AI usage">
-      <div className="ai-usage-head" title="Read from the agents' own files on this computer. Claude Code does not save its limits, so those show only when a terminal says it hit one.">AI usage</div>
-      {rows.length === 0 && <span className="muted ai-usage-empty">No agent sessions in the last 24 h</span>}
+      <div className="ai-usage-head">
+        <span title="Read from the agents' own files on this computer. Claude Code does not save its limits, so those show only when a terminal says it hit one.">AI usage</span>
+        <span className="ai-usage-scope" role="group" aria-label="Which tickets to count">
+          {(["board", "all"] as const).map(s => (
+            <button
+              key={s}
+              type="button"
+              className={scope === s ? "active" : ""}
+              aria-pressed={scope === s}
+              onClick={() => onScope(s)}
+              title={s === "board" ? "Only this board's tickets (usage limits are for the whole account and always show)" : "Tickets of every board"}
+            >{s === "board" ? "This board" : "All"}</button>
+          ))}
+        </span>
+      </div>
+      {rows.length === 0 && <span className="muted ai-usage-empty">{scope === "board" ? "No agent sessions on this board in the last 24 h" : "No agent sessions in the last 24 h"}</span>}
       {rows.map(r => {
         const expanded = openKey === r.key;
         const canOpen = r.live.length > 0 || !!r.context;

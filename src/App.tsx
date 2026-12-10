@@ -36,6 +36,8 @@ import {
 import { renderMarkdown } from "./markdown";
 import { PlanMarkdown } from "./PlanMarkdown";
 import { RestoreTerminalsDialog } from "./RestoreTerminalsDialog";
+import { AiUsagePanel } from "./AiUsagePanel";
+import { SessionUsage, summarizeUsage } from "./aiUsage";
 import { byIdMap, CARD_KINDS, CardKind, filterByKind, loadShowKinds, parentLabel, saveShowKinds, SHOW_ALL, ShowKinds, subtasksOf } from "./cardFilter";
 import { buildLatestUpdates, COPY_MODE_INFO, copyModeTooltip, formatRelativeTime, formatTaskCopyText, isCommitLinkedToTask } from "./ticketUpdates";
 import { ColumnMigrationItem, computeColumnMigrations, moveWorkflowStatus, normalizeWorkflowStatuses } from "./workflowMigration";
@@ -518,6 +520,19 @@ export default function App() {
     return () => { live = false; clearInterval(timer); };
   }, []); // eslint-disable-line
   useEffect(() => { api.terminalList().then(setRunningTerminals).catch(() => {}); }, [selectedId]);
+
+  // AI usage panel (Advanced mode, boards with Terminal & agents): poll the agents' own files every minute.
+  const showAiUsage = appMode === "advanced" && feat("terminal");
+  const [aiUsage, setAiUsage] = useState<SessionUsage[]>([]);
+  useEffect(() => {
+    if (!showAiUsage) return;
+    let live = true;
+    const load = () => api.aiUsage().then(r => { if (live) setAiUsage(r); }).catch(() => {});
+    load();
+    const id = window.setInterval(load, 60_000);
+    return () => { live = false; window.clearInterval(id); };
+  }, [showAiUsage]);
+  const aiUsageRows = useMemo(() => summarizeUsage(aiUsage, terminalTails), [aiUsage, terminalTails]);
   // Board cards show each running terminal's live status and, if the board wants, its last lines.
   const previewLines = activeProject?.terminalPreviewLines ?? 3;
   useEffect(() => {
@@ -1031,6 +1046,12 @@ export default function App() {
             <span className="nav-count">{railCounts.archive}</span>
           </button>
           {err && <div style={{marginTop:8, padding:8, border:"1px solid #E8B4AE", background:"#FDF1EF", color:"#8A1C13", borderRadius:4, fontSize:11}}>{err}</div>}
+          {showAiUsage && (
+            <AiUsagePanel
+              rows={aiUsageRows}
+              onOpenTask={id => { rememberTab(localStorage, id, "terminal"); setSelectedId(id); setDetailTab("terminal"); }}
+            />
+          )}
         </aside>
 
         <main className="main">

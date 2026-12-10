@@ -75,6 +75,7 @@ export const api = {
     invoke<{ ready: boolean; running: string[]; ended: import("./terminalState").HarnessSession[] }>("restore_candidates", { hours }),
   harnessHandoff: (taskId: string, harness: string, cwd: string) =>
     invoke<{ path: string; harness: string; sessionId: string; turns: number; notes: number }>("harness_handoff", { taskId, harness, cwd }),
+  aiUsage: (hours?: number) => invoke<import("./aiUsage").SessionUsage[]>("ai_usage", { hours }),
   harnessSessions: (taskId: string) => invoke<import("./terminalState").HarnessSession[]>("harness_sessions", { taskId }),
   listTaskScreens: (taskId: string) => invoke<import("./types").TaskScreen[]>("list_task_screens", { taskId }),
   addTaskScreenFile: (taskId: string, path: string, kind: string, caption = "") =>

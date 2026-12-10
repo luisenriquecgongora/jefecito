@@ -1269,3 +1269,14 @@ button.board-preset-card { cursor: pointer; }
 .mode-choice-card strong { font-size: 14px; }
 .mode-choice-tag { justify-self: start; font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
 .board-preset-mode { justify-self: start; font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+.ai-usage { margin-top: auto; display: grid; gap: 6px; padding: 8px 6px 4px; border-top: 1px solid var(--border); font-size: 11px; }
+.ai-usage-head { font-weight: 600; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.ai-usage-empty { font-size: 11px; }
+.ai-usage-row { display: grid; gap: 3px; text-align: left; padding: 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); font-size: 11px; font-weight: 400; }
+.ai-usage-row:disabled { cursor: default; opacity: 1; }
+.ai-usage-line { display: flex; justify-content: space-between; gap: 6px; }
+.ai-usage-alert { color: var(--red, #B42318); font-weight: 600; }
+.ai-usage-bar { height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; }
+.ai-usage-bar i { display: block; height: 100%; background: #2563eb; }
+.ai-usage-bar.mid i { background: #ca8a04; }
+.ai-usage-bar.high i { background: #dc2626; }

@@ -1389,3 +1389,16 @@ button.board-preset-card { cursor: pointer; }
 .screens-slider-stage .slider-after { position: absolute; inset: 0; height: 100%; object-fit: cover; object-position: top left; }
 .screens-slider-line { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--accent); transform: translateX(-1px); pointer-events: none; }
 .screens-slider-labels { display: flex; justify-content: space-between; font-size: 11px; }
+
+/* Screenshot preview opened from a card thumbnail (ScreenPreview.tsx) */
+.screen-preview { position: fixed; inset: 0; z-index: 60; background: rgba(20, 20, 20, .82); display: flex; align-items: center; justify-content: center; padding: 24px; cursor: zoom-out; }
+.screen-preview-box { width: min(1280px, 100%); max-height: 100%; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 20px 60px rgba(0,0,0,.45); overflow: hidden; cursor: default; }
+.screen-preview-head { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 12px; min-width: 0; }
+.screen-preview-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; max-width: 45%; }
+.screen-preview-spacer { flex: 1; }
+.screen-preview-body { position: relative; display: flex; align-items: center; gap: 6px; padding: 12px; min-height: 0; overflow: auto; }
+.screen-preview-stage { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; }
+.screen-preview-stage .screens-slider { width: 100%; }
+.screen-preview-img { max-width: 100%; max-height: calc(100vh - 140px); object-fit: contain; border: 1px solid var(--border); border-radius: 6px; }
+.screen-preview-loading { padding: 60px 0; }
+.screen-preview-nav { flex: 0 0 auto; width: 34px; height: 60px; font-size: 26px; line-height: 1; padding: 0; border-radius: 8px; }

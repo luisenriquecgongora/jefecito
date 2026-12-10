@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.13.0](https://github.com/luisenriquecgongora/jefecito/compare/v0.12.0...v0.13.0) (2026-12-10)
+
+
+### Features
+
+* **tauri:** [JEF-32D72893] merge tickets into one ([fc14fa0](https://github.com/luisenriquecgongora/jefecito/commit/fc14fa0c0d2306ff9a6834b2ddd2158f8b7e4807))
+* **ui:** [JEF-32D72893] multi-select cards and card menu ([72cdd32](https://github.com/luisenriquecgongora/jefecito/commit/72cdd32cb0b32079f2e4d7ee41dd2ea6e72ecc9d))
+* **ui:** multi-select cards, right-click menu and merge ([00daac5](https://github.com/luisenriquecgongora/jefecito/commit/00daac51e7980f9877823021123fb086c15239dd))
+
 ## [0.12.0](https://github.com/luisenriquecgongora/jefecito/compare/v0.11.0...v0.12.0) (2026-12-10)
 
 

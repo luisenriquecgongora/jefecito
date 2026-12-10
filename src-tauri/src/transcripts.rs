@@ -147,7 +147,7 @@ fn read_lines(path: &Path) -> Vec<String> {
     std::fs::File::open(path).map(|f| BufReader::new(f).lines().map_while(Result::ok).collect()).unwrap_or_default()
 }
 
-fn codex_file(root: &Path, session_id: &str) -> Option<PathBuf> {
+pub(crate) fn codex_file(root: &Path, session_id: &str) -> Option<PathBuf> {
     // rollout-<date>-<id>.jsonl under YYYY/MM/DD, newest first.
     let mut found = None;
     for y in std::fs::read_dir(root).ok()?.flatten() {
@@ -191,7 +191,7 @@ pub fn load(stores: &Stores, harness: &str, session_id: &str, cwd: &str) -> Resu
     }
 }
 
-fn find_claude(root: &Path, session_id: &str) -> Option<PathBuf> {
+pub(crate) fn find_claude(root: &Path, session_id: &str) -> Option<PathBuf> {
     std::fs::read_dir(root).ok()?.flatten().map(|d| d.path().join(format!("{session_id}.jsonl"))).find(|p| p.is_file())
 }
 

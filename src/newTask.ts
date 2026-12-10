@@ -74,3 +74,35 @@ export function parseStoredDraft(raw: string | null | undefined): StoredNewTaskD
 export function hasDraftText(d: StoredNewTaskDraft): boolean {
   return Boolean(d.title.trim() || d.description.trim() || d.acceptance.trim());
 }
+
+/** An image waiting in the New task dialog; it is saved to the ticket's Screens tab on create. */
+export interface PendingImage {
+  name: string;
+  dataUrl: string;
+  bytes: number;
+}
+
+export const NEW_TASK_MAX_IMAGES = 10;
+/** Same cap as the backend's screenshot store (20 MB). */
+export const NEW_TASK_MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+
+/** Every image file in a paste or drop (a drop can carry several). */
+export function imageFiles(items: ArrayLike<{ kind: string; type: string; getAsFile(): File | null }>): File[] {
+  const out: File[] = [];
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    if (it.kind === "file" && it.type.startsWith("image/")) {
+      const f = it.getAsFile();
+      if (f) out.push(f);
+    }
+  }
+  return out;
+}
+
+/** Adds an image unless it is a duplicate, too big, or the list is full; says why when it is refused. */
+export function addPendingImage(list: PendingImage[], img: PendingImage): { list: PendingImage[]; error: string } {
+  if (list.some(x => x.dataUrl === img.dataUrl)) return { list, error: "" };
+  if (img.bytes > NEW_TASK_MAX_IMAGE_BYTES) return { list, error: `${img.name || "Image"} is over 20 MB` };
+  if (list.length >= NEW_TASK_MAX_IMAGES) return { list, error: `At most ${NEW_TASK_MAX_IMAGES} images per new task` };
+  return { list: [...list, img], error: "" };
+}

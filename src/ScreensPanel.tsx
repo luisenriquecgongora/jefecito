@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { TaskScreen } from "./types";
-import { firstImageFile, formatBytes, groupScreens, pairRows, SCREEN_KINDS, ScreenKind } from "./screensState";
+import { describeAttach, firstImageFile, formatBytes, groupScreens, pairRows, SCREEN_KINDS, ScreenKind } from "./screensState";
 
 function readAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -23,7 +23,6 @@ function Shot({ shot, onOpen, onChanged }: { shot: TaskScreen; onOpen: (src: str
     api.readTaskScreen(shot.id).then(u => { if (live) setSrc(u); }).catch(() => { if (live) setSrc(null); });
     return () => { live = false; };
   }, [shot.id]);
-  const when = new Date(shot.createdAt);
   return (
     <figure className="shot">
       <button type="button" className="shot-img" onClick={() => src && onOpen(src, shot)} title="Open full size">
@@ -39,7 +38,7 @@ function Shot({ shot, onOpen, onChanged }: { shot: TaskScreen; onOpen: (src: str
           <div className="shot-caption">{shot.caption || <span className="muted">No caption</span>}</div>
         )}
         <div className="muted shot-meta">
-          {shot.createdBy}{shot.harness ? ` · ${shot.harness}` : ""} · {isNaN(when.getTime()) ? shot.createdAt : when.toLocaleString()} · {formatBytes(shot.bytes)}
+          {describeAttach(shot, new Date())} · {formatBytes(shot.bytes)}
         </div>
         <div className="shot-actions">
           <select value={shot.kind} onChange={e => api.updateTaskScreen(shot.id, e.target.value, shot.caption).then(onChanged)} title="Move to Before / After / Other">
@@ -74,9 +73,9 @@ export function ScreensPanel({ taskId, onCount }: { taskId: string; onCount: (n:
     .catch(e => setError(String(e?.message || e)));
   useEffect(() => { setScreens([]); setError(""); load(); }, [taskId]); // eslint-disable-line
 
-  const addData = async (file: File) => {
+  const addData = async (file: File, source: "paste" | "drop") => {
     setBusy(true); setError("");
-    try { await api.addTaskScreenData(taskId, await readAsDataUrl(file), kind); await load(); }
+    try { await api.addTaskScreenData(taskId, await readAsDataUrl(file), kind, "", source); await load(); }
     catch (e: any) { setError(String(e?.message || e)); }
     finally { setBusy(false); }
   };
@@ -88,7 +87,7 @@ export function ScreensPanel({ taskId, onCount }: { taskId: string; onCount: (n:
       const paths = picked === null ? [] : Array.isArray(picked) ? picked : [picked];
       if (!paths.length) return;
       setBusy(true);
-      for (const p of paths) await api.addTaskScreenFile(taskId, String(p), kind);
+      for (const p of paths) await api.addTaskScreenFile(taskId, String(p), kind, "", "file");
       await load();
     } catch (e: any) { setError(String(e?.message || e)); }
     finally { setBusy(false); }
@@ -99,7 +98,7 @@ export function ScreensPanel({ taskId, onCount }: { taskId: string; onCount: (n:
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
       const file = e.clipboardData ? firstImageFile(e.clipboardData.items) : null;
-      if (file) { e.preventDefault(); addData(file); }
+      if (file) { e.preventDefault(); addData(file, "paste"); }
     };
     window.addEventListener("paste", onPaste);
     return () => window.removeEventListener("paste", onPaste);
@@ -120,7 +119,7 @@ export function ScreensPanel({ taskId, onCount }: { taskId: string; onCount: (n:
       className={`screens-panel ${dragging ? "dragging" : ""}`}
       onDragOver={e => { e.preventDefault(); setDragging(true); }}
       onDragLeave={() => setDragging(false)}
-      onDrop={e => { e.preventDefault(); setDragging(false); const f = firstImageFile(e.dataTransfer.items); if (f) addData(f); }}
+      onDrop={e => { e.preventDefault(); setDragging(false); const f = firstImageFile(e.dataTransfer.items); if (f) addData(f, "drop"); }}
     >
       <div className="screens-toolbar">
         <span className="muted">Add as</span>

@@ -75,12 +75,14 @@ export const api = {
     invoke<{ ready: boolean; running: string[]; ended: import("./terminalState").HarnessSession[] }>("restore_candidates", { hours }),
   harnessHandoff: (taskId: string, harness: string, cwd: string) =>
     invoke<{ path: string; harness: string; sessionId: string; turns: number; notes: number }>("harness_handoff", { taskId, harness, cwd }),
+  aiUsage: (hours?: number) => invoke<import("./aiUsage").SessionUsage[]>("ai_usage", { hours }),
   harnessSessions: (taskId: string) => invoke<import("./terminalState").HarnessSession[]>("harness_sessions", { taskId }),
   listTaskScreens: (taskId: string) => invoke<import("./types").TaskScreen[]>("list_task_screens", { taskId }),
-  addTaskScreenFile: (taskId: string, path: string, kind: string, caption = "") =>
-    invoke<import("./types").TaskScreen | null>("add_task_screen_file", { taskId, path, kind, caption }),
-  addTaskScreenData: (taskId: string, data: string, kind: string, caption = "") =>
-    invoke<import("./types").TaskScreen | null>("add_task_screen_data", { taskId, data, kind, caption }),
+  /** `source` says how the image came in (paste, drop, file, new-task); it is shown on the shot. */
+  addTaskScreenFile: (taskId: string, path: string, kind: string, caption = "", source?: string) =>
+    invoke<import("./types").TaskScreen | null>("add_task_screen_file", { taskId, path, kind, caption, source }),
+  addTaskScreenData: (taskId: string, data: string, kind: string, caption = "", source?: string) =>
+    invoke<import("./types").TaskScreen | null>("add_task_screen_data", { taskId, data, kind, caption, source }),
   readTaskScreen: (id: string) => invoke<string | null>("read_task_screen", { id }),
   updateTaskScreen: (id: string, kind: string, caption: string) => invoke<import("./types").TaskScreen | null>("update_task_screen", { id, kind, caption }),
   deleteTaskScreen: (id: string) => invoke<boolean>("delete_task_screen", { id }),

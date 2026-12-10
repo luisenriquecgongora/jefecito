@@ -8,6 +8,7 @@ mod terminal;
 mod ptyd;
 mod sessions;
 mod transcripts;
+mod usage;
 mod screens;
 mod workspace;
 
@@ -414,6 +415,12 @@ async fn harness_handoff(task_id: String, harness: String, cwd: String) -> Resul
     run_blocking(move || transcripts::handoff(&task_id, &harness, &cwd).map_err(Into::into)).await
 }
 
+/// Context and usage-limit numbers of each ticket's latest agent conversation (AI usage panel).
+#[tauri::command]
+async fn ai_usage(hours: Option<i64>) -> Result<Vec<usage::SessionUsage>, ApiError> {
+    run_blocking(move || usage::recent_usage(hours.unwrap_or(24).clamp(1, 24 * 14)).map_err(Into::into)).await
+}
+
 #[tauri::command]
 async fn harness_sessions(task_id: String) -> Result<Vec<sessions::HarnessSession>, ApiError> {
     run_blocking(move || sessions::list(&task_id).map_err(Into::into)).await
@@ -462,13 +469,15 @@ async fn list_task_screens(task_id: String) -> Result<Vec<screens::TaskScreen>, 
 }
 
 #[tauri::command]
-async fn add_task_screen_file(task_id: String, path: String, kind: String, caption: String) -> Result<Option<screens::TaskScreen>, ApiError> {
-    run_blocking(move || screens::add_screen_file(&task_id, &path, &kind, &caption, "user", "ui").map_err(Into::into)).await
+async fn add_task_screen_file(task_id: String, path: String, kind: String, caption: String, source: Option<String>) -> Result<Option<screens::TaskScreen>, ApiError> {
+    let harness = screens::ui_harness(source.as_deref());
+    run_blocking(move || screens::add_screen_file(&task_id, &path, &kind, &caption, "user", harness).map_err(Into::into)).await
 }
 
 #[tauri::command]
-async fn add_task_screen_data(task_id: String, data: String, kind: String, caption: String) -> Result<Option<screens::TaskScreen>, ApiError> {
-    run_blocking(move || screens::add_screen_base64(&task_id, &data, &kind, &caption, "user", "ui").map_err(Into::into)).await
+async fn add_task_screen_data(task_id: String, data: String, kind: String, caption: String, source: Option<String>) -> Result<Option<screens::TaskScreen>, ApiError> {
+    let harness = screens::ui_harness(source.as_deref());
+    run_blocking(move || screens::add_screen_base64(&task_id, &data, &kind, &caption, "user", harness).map_err(Into::into)).await
 }
 
 #[tauri::command]
@@ -610,6 +619,7 @@ fn main() {
             harness_start,
             harness_resume,
             harness_sessions,
+            ai_usage,
             harness_handoff,
             set_project_terminal_preview,
             set_project_board,

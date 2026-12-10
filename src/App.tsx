@@ -1,4 +1,4 @@
-﻿import { useEffect, useMemo, useRef, useState } from "react";
+﻿import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
 import { BoardStats, CopyMode, DetailTab, GitCommit, PRIORITIES, Priority, Project, ProjectStatus, Task, TaskApproval, TaskEvent, TaskPlan } from "./types";
@@ -15,7 +15,7 @@ import { BOARD_FEATURES, BOARD_PRESETS, BoardFeature, featureEnabled, findPreset
 import { visibleSubtasks } from "./cardClamp";
 import { closeAction } from "./closeTicket";
 import { APP_MODE_KEY, APP_MODES, AppMode, MODE_CHOICES, modeCopy, needsModeChoice, parseAppMode, showsDevChrome, suggestedMode, withAppMode } from "./appMode";
-import { attentionSummary, liveStatus, presetPrompt, PREVIEW_LINE_CHOICES, rememberHarness, sameTails, TerminalTail, withRunning } from "./terminalState";
+import { attentionSummary, filterByLiveState, hiddenLiveIds, liveStatus, presetPrompt, PREVIEW_LINE_CHOICES, rememberHarness, sameTails, TerminalState, TerminalTail, withRunning } from "./terminalState";
 import { ScreensPanel } from "./ScreensPanel";
 import { GraphMode, GraphView } from "./GraphView";
 import { EpicPanel } from "./EpicPanel";
@@ -199,6 +199,8 @@ export default function App() {
   };
   const [runningTerminals, setRunningTerminals] = useState<string[]>([]);
   const [terminalTails, setTerminalTails] = useState<Record<string, TerminalTail>>({});
+  /** Board header live chip the person clicked: show only tickets whose terminal is in this state. */
+  const [liveFilter, setLiveFilter] = useState<TerminalState | null>(null);
   /** The startup question about terminals that outlived the last Jefecito; asked once per launch. */
   const [restoreOpen, setRestoreOpen] = useState(true);
   const [screenCount, setScreenCount] = useState(0);
@@ -773,9 +775,27 @@ export default function App() {
       await refresh(null, p.id);
     } catch (e: any) { setErr(String(e?.message || e)); }
   }
+  /** Opens a ticket on its Terminal tab, switching to its board first when it lives on another one. */
+  async function openTicketTerminal(id: string) {
+    const here = allProjectTasks.find(t => t.id === id) || tasks.find(t => t.id === id);
+    if (!here) {
+      const t = await api.getTask(id).catch(() => null);
+      if (t?.projectId && t.projectId !== activeProjectId) await switchProject(t.projectId);
+    }
+    setLiveFilter(null);
+    rememberTab(localStorage, id, "terminal");
+    setSelectedId(id);
+    setDetailTab("terminal");
+  }
+  const describeTicket = useCallback(async (id: string) => {
+    const t = allProjectTasks.find(x => x.id === id) || await api.getTask(id).catch(() => null);
+    if (!t) return null;
+    return { title: t.title, board: projects.find(p => p.id === t.projectId)?.name || "" };
+  }, [allProjectTasks, projects]);
   async function switchProject(id: string) {
     setRepoFilter("all");
     setEpicFilter("all");
+    setLiveFilter(null);
     await api.setActiveProject(id);
     setActiveProjectId(id);
     await refresh(null, id);
@@ -872,10 +892,12 @@ export default function App() {
     () => filterTasksForScope(scope, layout, tasks, statuses, approvals),
     [scope, layout, tasks, statuses, approvals],
   );
-  const visible = useMemo(
+  // What the board shows before the live chip filter; the header chips count these.
+  const boardTasks = useMemo(
     () => filterByKind(filterTasksByEpic(scopedTasks, projectTasks, epicFilter), projectTasks, showKinds),
     [scopedTasks, projectTasks, epicFilter, showKinds],
   );
+  const visible = useMemo(() => filterByLiveState(boardTasks, terminalTails, liveFilter), [boardTasks, terminalTails, liveFilter]);
   const taskById = useMemo(() => byIdMap(projectTasks), [projectTasks]);
   const doneStatusKeys = useMemo(() => new Set(statuses.filter(s => s.isDone).map(s => s.key)), [statuses]);
   useEffect(() => {
@@ -1096,7 +1118,8 @@ export default function App() {
           {showAiUsage && (
             <AiUsagePanel
               rows={aiUsageRows}
-              onOpenTask={id => { rememberTab(localStorage, id, "terminal"); setSelectedId(id); setDetailTab("terminal"); }}
+              onOpenTask={openTicketTerminal}
+              describe={describeTicket}
             />
           )}
         </aside>
@@ -1110,15 +1133,33 @@ export default function App() {
               {(scope === "now" || scope === "tasks" || scope === "archive") && <span className="pill">{visible.length} tasks</span>}
               <span className="pill">{activeProject?.name || "Project"}</span>
               {feat("terminal") && (() => {
-                const c = attentionSummary(terminalTails, tasks.map(t => t.id));
-                if (!c.working && !c.waiting && !c.plan && !c.limit && !c.idle) return null;
+                const shownIds = boardTasks.map(t => t.id);
+                const c = attentionSummary(terminalTails, shownIds);
+                if (!c.working && !c.waiting && !c.plan && !c.limit && !c.idle && !liveFilter) return null;
+                const chip = (state: TerminalState, label: string, hint: string) => {
+                  const n = c[state];
+                  if (!n && liveFilter !== state) return null;
+                  const hidden = hiddenLiveIds(terminalTails, tasks.map(t => t.id), shownIds, state);
+                  const active = liveFilter === state;
+                  return (
+                    <button
+                      type="button"
+                      className={`live-badge ${state} ${active ? "active" : ""}`}
+                      aria-pressed={active}
+                      onClick={() => setLiveFilter(active ? null : state)}
+                      title={`${hint}. ${active ? "Click to show every ticket again." : "Click to show only these tickets."}${hidden.length ? ` Not counted, not on this view (archived, filtered or folded): ${hidden.join(", ")}.` : ""}`}
+                    >
+                      {n} {label}{active ? " ×" : ""}
+                    </button>
+                  );
+                };
                 return (
-                  <span className="live-summary" title="Live status of this board's ticket terminals">
-                    {c.limit > 0 && <span className="live-badge limit" title="Stopped at a usage or rate limit: hand these tickets to another harness">{c.limit} at limit</span>}
-                    {c.waiting > 0 && <span className="live-badge waiting">{c.waiting} need you</span>}
-                    {c.plan > 0 && <span className="live-badge plan">{c.plan} plan ready</span>}
-                    {c.working > 0 && <span className="live-badge working">{c.working} working</span>}
-                    {c.idle > 0 && <span className="live-badge idle">{c.idle} idle</span>}
+                  <span className="live-summary" title="Live status of the ticket terminals on this view">
+                    {chip("limit", "at limit", "Stopped at a usage or rate limit: hand these tickets to another harness")}
+                    {chip("waiting", "need you", "Stopped on a question or confirmation")}
+                    {chip("plan", "plan ready", "Proposed a plan and waiting for approval")}
+                    {chip("working", "working", "Printing output right now")}
+                    {chip("idle", "idle", "Terminal open but quiet")}
                   </span>
                 );
               })()}
@@ -1530,7 +1571,7 @@ export default function App() {
                   const isFinishedCol = scope==="tasks" && !isOrphan && isTerminalStatus(smap[status]);
                   const archiveIds = isFinishedCol ? archivableIds(items) : [];
                   const expanded = Boolean(expandedDoneCols[status]);
-                  const folded = isFinishedCol ? collapseFinishedColumn(items, expanded) : { shown: items, hiddenCount: 0 };
+                  const folded = isFinishedCol ? collapseFinishedColumn(items, expanded || !!liveFilter) : { shown: items, hiddenCount: 0 };
                   return (
                   <div
                     className={`col ${dragOverCol === status ? "drag-over" : ""}`}

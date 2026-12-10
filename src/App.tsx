@@ -2656,7 +2656,7 @@ export default function App() {
                     {f.label}
                   </label>
                 ))}
-                {appMode === "light" && <span className="muted">Light mode hides Git, Terminal, Screenshots and Gates on every board. Switch to Advanced in the top bar to see them.</span>}
+                {appMode === "light" && <span className="muted">Light mode hides Git, Terminal and Gates on every board. Switch to Advanced in the top bar to see them.</span>}
               </div>
             </div>
             <div style={{display:"flex", justifyContent:"flex-end", padding:"10px 16px", borderTop:"1px solid var(--border)", flexShrink:0}}>

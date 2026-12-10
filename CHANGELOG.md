@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.4.0](https://github.com/luisenriquecgongora/jefecito/compare/v0.3.0...v0.4.0) (2026-12-10)
+
+
+### Features
+
+* **db:** [JEF-6591A427] archive finished tickets by hand ([4f3f24c](https://github.com/luisenriquecgongora/jefecito/commit/4f3f24cb1b0e951034a32031041fcc6ccf2a4499))
+* **db:** [JEF-EB572027] expose latest agent activity ids ([8fd369c](https://github.com/luisenriquecgongora/jefecito/commit/8fd369ca67b34835d4317fce12b4753006216a04))
+* **ui:** [JEF-6591A427] archive one ticket from its header ([427451c](https://github.com/luisenriquecgongora/jefecito/commit/427451c0647c474acb7f99adc8c7ccee9cb66f57))
+* **ui:** [JEF-6591A427] collapse Done and add Archive ([079f564](https://github.com/luisenriquecgongora/jefecito/commit/079f56419808ceb9390138153becf93bca494e1c))
+* **ui:** [JEF-6591A427] collapse Done columns and archive by hand ([b366552](https://github.com/luisenriquecgongora/jefecito/commit/b3665522081f94966a0bc322c3e8dbdd0b55570c))
+* **ui:** [JEF-EB572027] news chips on cards ([115a087](https://github.com/luisenriquecgongora/jefecito/commit/115a087a44c42060cf3d45d03066c8b2ea1675c5))
+* **ui:** [JEF-EB572027] show news chips on cards ([df8a323](https://github.com/luisenriquecgongora/jefecito/commit/df8a323f5267bd1a11b90f076738b9a6e100d57e))
+* **ui:** fold a stopped terminal to one bar ([e8c0d48](https://github.com/luisenriquecgongora/jefecito/commit/e8c0d48072dd64ac46353ce7687f8b1bada2df72))
+* **ui:** fold a stopped terminal to one bar ([9249c76](https://github.com/luisenriquecgongora/jefecito/commit/9249c76af9ad93a018b98ed5d15ab3c52da69a21))
+
 ## [0.3.0](https://github.com/luisenriquecgongora/jefecito/compare/v0.2.0...v0.3.0) (2026-12-10)
 
 

@@ -33,10 +33,12 @@ built from one setting that is configurable**.
 Lesson: **stations left to right, rules on the arrows, presets for the common flows,
 and a check against what GitHub really enforces**.
 
-## Proposal: one Delivery workflow per project
+## Proposal: one Delivery workflow per repo
 
-A project gets one structured **workflow**: an ordered list of *stations* and the *rule* on
-each arrow between them. Everything else is generated from it or checked against it.
+Each **repo** gets its own structured **workflow**: an ordered list of *stations* and the
+*rule* on each arrow between them (decided 2026-12-10: repos differ, for example a library
+with no production, or a backend that deploys from `master`). Everything else is generated
+from it or checked against it.
 
 ```mermaid
 flowchart LR
@@ -59,10 +61,12 @@ green = where users get it. Arrow text = the rule.
 | :--- | :--- | :--- |
 | Station | name, kind (`local`, `remote-branch`, `branch`, `environment`), branch pattern or environment name, linked board column | `dev` · branch · column *Review in Local Dev* |
 | Arrow (transition) | how it happens (`push`, `pull request`, `merge`, `deploy`), who may do it (`agent`, `human`), what must pass first (checks, reviews, a Jefecito gate), approvers | `dev → main` · merge · human · gate `merge_prod` |
-| Repo overrides | stations a repo skips or adds | a library repo with no production station |
+| Repo | which repo the workflow belongs to (path, as the workspace manifest names it) | `api-takient` |
 
-Stored per project (DB, next to `devBranch` today), with the workspace manifest still able
-to override stages per repo.
+Stored per repo in the DB. A project keeps a **default preset** that a repo starts from
+when it is first seen; after that each repo's workflow is its own, and editing one never
+changes another. The workspace manifest's `stages` / `deployEnvironments` seed the first
+version.
 
 ### Built from what exists, so nobody starts blank
 
@@ -89,9 +93,9 @@ yellow = the drift check.
 
 | # | What | Why first |
 | :--- | :--- | :--- |
-| 1 | **Read-only Workflow diagram** as the first mode of the Delivery view (Advanced, boards with Git on). Stations and rules are *derived* from today's settings; no new config yet. Shows local vs remote, each branch, gates and deploys. | Shows the process immediately, from data we already have |
+| 1 | **Read-only Workflow diagram** as the first mode of the Delivery view (Advanced, boards with Git on): **one row per repo** in the project (or a repo picker when there are many). Stations and rules are *derived* from today's settings and each repo's manifest stages; no new config yet. Shows local vs remote, each branch, gates and deploys. | Shows the process immediately, from data we already have |
 | 2 | **Live overlay**: on each station, how many tickets are there now (from the promotion matrix and In flight), gates waiting for approval (glow, click to approve), last deploy per environment. | Turns the picture into a control panel |
-| 3 | **Editor and presets**: in Board settings › Workflow, add / remove / reorder stations, set the rule on each arrow, map stations to columns. Presets: *Agents to dev, human to main* (today's default), *GitHub flow*, *Git flow*, *Trunk-based*, *Confirm every merge*. Agent briefs and the exported policy are **generated** from the model instead of free text. | One place to change the process |
+| 3 | **Editor and presets**, per repo: in Board settings › Workflow, pick a repo, then add / remove / reorder stations, set the rule on each arrow, map stations to columns. Presets: *Agents to dev, human to main* (today's default), *GitHub flow*, *Git flow*, *Trunk-based*, *Confirm every merge*. Agent briefs and the exported policy are **generated** from the model instead of free text. | One place to change the process |
 | 4 | **Check and follow git**: compare the model with GitHub branch protection / rulesets via `gh` and show drift ("main needs approval here, but GitHub does not protect it"); optionally install a local pre-push hook for protected branches; optionally move cards when a branch is pushed / a PR opens / a merge lands (Linear-style). | Makes the diagram true, not just drawn |
 
 ## What Jefecito can and cannot enforce
@@ -107,5 +111,5 @@ yellow = the drift check.
 1. **Name and place**: a "Workflow" mode inside Delivery (recommended: next to In flight,
    Promotion matrix and Commit graph), or its own item in the left bar.
 2. **Moving cards automatically on git events** (phase 4): on by default, or suggestions only.
-3. **Per-repo differences**: one workflow per project with per-repo overrides (recommended),
-   or a workflow per repo.
+3. ~~Per-repo differences~~: **decided, one workflow per repo** (project keeps a default preset
+   new repos start from).

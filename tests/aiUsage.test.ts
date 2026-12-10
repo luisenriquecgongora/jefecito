@@ -45,3 +45,30 @@ test("each harness lists its running tickets, the ones needing attention first",
     { taskId: "B", state: "idle" },
   ]);
 });
+
+test("a ticket handed from Claude to Codex counts only under Codex", () => {
+  const rows = [
+    row({ taskId: "PLA-1", harness: "claude", updatedAt: "2026-12-10T16:25:00Z", contextTokens: 150000, contextWindow: 200000 }),
+    row({ taskId: "PLA-2", harness: "claude", updatedAt: "2026-12-10T15:00:00Z", contextTokens: 40000, contextWindow: 200000 }),
+  ];
+  const out = summarizeUsage(rows, { "PLA-1": tail("Codex") });
+  const claude = out.find(r => r.key === "claude")!;
+  const codex = out.find(r => r.key === "codex")!;
+  assert.equal(claude.context?.taskId, "PLA-2", "the handed-off ticket's old context is no longer Claude's");
+  assert.deepEqual(codex.live.map(l => l.taskId), ["PLA-1"]);
+});
+
+test("with no terminal open, a ticket belongs to the harness of its newest session", () => {
+  const rows = [
+    row({ taskId: "T", harness: "claude", updatedAt: "2026-12-10T10:00:00Z", contextTokens: 9000 }),
+    row({ taskId: "T", harness: "codex", updatedAt: "2026-12-10T12:00:00Z", contextTokens: 5000 }),
+  ];
+  const out = summarizeUsage(rows, {});
+  assert.equal(out.find(r => r.key === "codex")?.context?.taskId, "T");
+  assert.equal(out.find(r => r.key === "claude"), undefined, "Claude has nothing left to show");
+});
+
+test("OpenCode and Grok terminals get their own rows", () => {
+  const out = summarizeUsage([], { A: tail("OpenCode"), B: tail("Grok", "waiting") });
+  assert.deepEqual(out.map(r => [r.label, r.running]), [["OpenCode", 1], ["Grok", 1]]);
+});

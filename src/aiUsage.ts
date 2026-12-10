@@ -32,7 +32,24 @@ const ROWS: { key: string; label: string; tailNames: string[] }[] = [
   { key: "claude", label: "Claude", tailNames: ["Claude"] },
   { key: "codex", label: "Codex", tailNames: ["Codex"] },
   { key: "agy", label: "Antigravity", tailNames: ["Antigravity", "Gemini"] },
+  { key: "opencode", label: "OpenCode", tailNames: ["OpenCode"] },
+  { key: "grok", label: "Grok", tailNames: ["Grok"] },
 ];
+
+/**
+ * Which harness a ticket belongs to now: the one running in its terminal, else its newest session.
+ * After a hand-off (say Claude -> Codex) the old harness's conversation is still on disk, and
+ * without this the ticket would be counted under both.
+ */
+export function currentHarnessByTask(rows: SessionUsage[], tails: Record<string, TerminalTail>): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const r of [...rows].sort((a, b) => a.updatedAt.localeCompare(b.updatedAt))) out.set(r.taskId, r.harness);
+  for (const [taskId, t] of Object.entries(tails)) {
+    const row = t.harness ? ROWS.find(h => h.tailNames.includes(t.harness!)) : undefined;
+    if (row) out.set(taskId, row.key);
+  }
+  return out;
+}
 
 /** Rows for harnesses with something to show: running now, or a session in the usage list. */
 /** Order of the running-ticket list: what needs the person first. */
@@ -40,10 +57,12 @@ const LIVE_ORDER: TerminalTail["state"][] = ["limit", "waiting", "plan", "workin
 
 export function summarizeUsage(rows: SessionUsage[], tails: Record<string, TerminalTail>): HarnessUsageRow[] {
   const out: HarnessUsageRow[] = [];
+  const owner = currentHarnessByTask(rows, tails);
   for (const h of ROWS) {
     const liveEntries = Object.entries(tails).filter(([, t]) => t.harness && h.tailNames.includes(t.harness));
     const live = liveEntries.map(([, t]) => t);
-    const mine = rows.filter(r => r.harness === h.key);
+    // A ticket handed to another harness no longer counts here (its old conversation is history).
+    const mine = rows.filter(r => r.harness === h.key && owner.get(r.taskId) === h.key);
     if (!live.length && !mine.length) continue;
     let context: HarnessUsageRow["context"] = null;
     for (const r of mine) {

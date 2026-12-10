@@ -530,6 +530,7 @@ const HARNESSES: &[(&str, &[&str], &[&str])] = &[
     ("Gemini", &["gemini"], &["gemini-cli"]),
     ("OpenCode", &["opencode"], &["opencode-ai"]),
     ("Aider", &["aider"], &[]),
+    ("Grok", &["grok"], &[]),
 ];
 
 fn harness_of(p: &ProcInfo) -> Option<&'static str> {
@@ -612,6 +613,8 @@ pub fn harness_key(label: &str) -> Option<&'static str> {
         "Claude" => Some("claude"),
         "Codex" => Some("codex"),
         "Antigravity" => Some("agy"),
+        "OpenCode" => Some("opencode"),
+        "Grok" => Some("grok"),
         _ => None,
     }
 }
@@ -782,11 +785,20 @@ mod tests {
             p(32, 31, "agy.exe", "agy --mode auto"),
             p(40, 1, "powershell.exe", "powershell"),
             p(41, 40, "node.exe", "node server.js"),
+            p(50, 1, "powershell.exe", "powershell"),
+            p(51, 50, "node.exe", "node C:/nodejs/node_modules/opencode-ai/bin/opencode"),
+            p(60, 1, "powershell.exe", "powershell"),
+            p(61, 60, "grok.exe", "grok"),
+            p(62, 61, "agent.exe", "agent"),
         ];
         assert_eq!(detect_harness(&procs, 10), Some("Claude"));
         assert_eq!(detect_harness(&procs, 20), Some("Codex"));
         assert_eq!(detect_harness(&procs, 30), Some("Antigravity"));
         assert_eq!(detect_harness(&procs, 40), None, "plain node is not a harness");
+        assert_eq!(detect_harness(&procs, 50), Some("OpenCode"));
+        assert_eq!(detect_harness(&procs, 60), Some("Grok"));
+        assert_eq!(harness_key("OpenCode"), Some("opencode"));
+        assert_eq!(harness_key("Grok"), Some("grok"));
         assert_eq!(detect_harness(&procs, 99), None);
     }
 

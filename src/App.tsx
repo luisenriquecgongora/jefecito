@@ -33,14 +33,18 @@ import {
   computeRailCounts,
   filterTasksByEpic,
   filterTasksForScope,
+  isArchivedTask,
+  isTerminalStatus,
   nowBoardStatuses,
 } from "./viewState";
+import { archiveAction, archivableIds, archivePrompt, collapseFinishedColumn, DONE_COLUMN_LIMIT, newestFinishedFirst } from "./doneColumn";
 import { renderMarkdown } from "./markdown";
 import { PlanMarkdown } from "./PlanMarkdown";
 import { RestoreTerminalsDialog } from "./RestoreTerminalsDialog";
 import { AiUsagePanel } from "./AiUsagePanel";
 import { SessionUsage, summarizeUsage } from "./aiUsage";
 import { byIdMap, CARD_KINDS, CardKind, filterByKind, loadShowKinds, parentLabel, saveShowKinds, SHOW_ALL, ShowKinds, subtasksOf } from "./cardFilter";
+import { cardChips, chipForTab, ensureBaseline, markSeen, readSeen } from "./ticketChips";
 import { buildLatestUpdates, COPY_MODE_INFO, copyModeTooltip, formatRelativeTime, formatTaskCopyText, isCommitLinkedToTask } from "./ticketUpdates";
 import { ColumnMigrationItem, computeColumnMigrations, moveWorkflowStatus, normalizeWorkflowStatuses } from "./workflowMigration";
 import { addPendingImage, buildNewTaskInput, EMPTY_STORED_DRAFT, hasDraftText, imageFiles, NEW_TASK_CREATE_MORE_KEY, NEW_TASK_DRAFT_KEY, parseStoredDraft, PendingImage } from "./newTask";
@@ -244,6 +248,8 @@ export default function App() {
   const [dragTabId, setDragTabId] = useState<string | null>(null);
   const [dragOverTab, setDragOverTab] = useState<{ id: string; side: "left" | "right" } | null>(null);
   const [dragOverCol, setDragOverCol] = useState<string | null>(null);
+  /** Finished columns the person expanded with "Show all" (collapsed by default). */
+  const [expandedDoneCols, setExpandedDoneCols] = useState<Record<string, boolean>>({});
   const [dragWorkflowRow, setDragWorkflowRow] = useState<number | null>(null);
   const [dragOverWorkflowRow, setDragOverWorkflowRow] = useState<{ index: number; side: "above" | "below" } | null>(null);
   const [editingCol, setEditingCol] = useState<string | null>(null);
@@ -318,6 +324,15 @@ export default function App() {
   }
 
   const selected = useMemo(() => tasks.find(t => t.id === selectedId) || allProjectTasks.find(t => t.id === selectedId) || null, [tasks, allProjectTasks, selectedId]);
+  // Card chips (ticketChips.ts): what is new on a ticket since its tab was last opened on this device.
+  const [seenActivity, setSeenActivity] = useState(() => readSeen(localStorage));
+  useEffect(() => {
+    if (!seenActivity && allProjectTasks.length) setSeenActivity(ensureBaseline(localStorage, allProjectTasks));
+  }, [allProjectTasks, seenActivity]);
+  useEffect(() => {
+    const kind = chipForTab(detailTab);
+    if (selected && kind && markSeen(localStorage, selected, kind)) setSeenActivity(readSeen(localStorage));
+  }, [selected?.id, selected?.planEventId, selected?.screenEventId, selected?.updateEventId, detailTab]); // eslint-disable-line
   const activeProject = useMemo(() => projects.find(p => p.id === activeProjectId) || projects[0] || null, [projects, activeProjectId]);
   // Simple boards switch features off (see boardPresets.ts); hidden views fall back to ones that exist.
   // The app mode (appMode.ts) hides dev features on every board, on top of the board's own switches.
@@ -1290,6 +1305,20 @@ export default function App() {
                     {feat("git") && t.branch && <span className="mono" title={t.branch}>⎇ {t.branch}</span>}
                     {isOrphan && <span className="badge" style={{borderColor:"#F2C6C2",background:"#FFF1F0",color:"#B42318"}}>{t.status}</span>}
                   </div>
+                  {(() => {
+                    const chips = cardChips(seenActivity, t, { mode: appMode, plan: feat("plan"), screens: feat("screens") });
+                    if (!chips.length) return null;
+                    return (
+                      <div className="card-meta">
+                        {chips.map(c => (
+                          <button key={c.kind} type="button" className={`news-chip ${c.kind}`} title={`${c.title} · click to open it`}
+                            onClick={e => { e.stopPropagation(); rememberTab(localStorage, t.id, c.tab); setSelectedId(t.id); setDetailTab(c.tab); }}>
+                            {c.label}
+                          </button>
+                        ))}
+                      </div>
+                    );
+                  })()}
                   {t.claimedBy && <div className="card-meta"><span className="badge" style={{borderColor:"#F0C9B5",background:"#FFF4ED",color:"#9A3412"}}>claimed: {t.claimedBy}</span></div>}
                   {feat("terminal") && terminalTails[t.id] && (() => {
                     const tail = terminalTails[t.id];
@@ -1322,9 +1351,9 @@ export default function App() {
               if (!isBoardView) {
                 return (
                   <table className="table">
-                    <thead><tr><th>ID</th><th>Title</th><th>Status</th><th>P</th><th>Repo</th><th>Harness</th><th>Updated</th></tr></thead>
+                    <thead><tr><th>ID</th><th>Title</th><th>Status</th><th>P</th><th>Repo</th><th>Harness</th><th>Updated</th>{scope==="archive" && <th>Board</th>}</tr></thead>
                     <tbody>
-                      {visible.map(t => (
+                      {(scope==="archive" ? newestFinishedFirst(visible) : visible).map(t => (
                         <tr key={t.id} className={selectedId===t.id?"selected":""} onClick={() => selectTask(t.id)}>
                           <td className="mono">{t.id}</td>
                           <td>
@@ -1339,6 +1368,22 @@ export default function App() {
                           <td className="mono" title={t.repoPath}>{relRepo(t.repoPath)}</td>
                           <td className="mono">{t.sourceHarness || "-"}</td>
                           <td className="mono muted">{fmtDate(t.updatedAt)}</td>
+                          {scope==="archive" && (
+                            <td className="archive-board-cell">
+                              {isArchivedTask(t, smap[t.status]) ? (
+                                <>
+                                  <span className="muted" title={`Sent to Archive ${t.archivedAt}`}>Archived {fmtDate(t.archivedAt)}</span>
+                                  <button
+                                    className="ghost"
+                                    title="Put this ticket back on the board (it keeps its status)"
+                                    onClick={async e => { e.stopPropagation(); await api.setTasksArchived([t.id], false); await refresh(selectedId); }}
+                                  >
+                                    ↩ Restore
+                                  </button>
+                                </>
+                              ) : <span className="muted">On board</span>}
+                            </td>
+                          )}
                         </tr>
                       ))}
                     </tbody>
@@ -1482,6 +1527,10 @@ export default function App() {
                   const label = isOrphan ? "Unknown status" : (smap[status]?.label||status);
                   const color = isOrphan ? "#B42318" : (smap[status]?.color||"#999");
                   const items = isOrphan ? orphan : (grouped[status]||[]);
+                  const isFinishedCol = scope==="tasks" && !isOrphan && isTerminalStatus(smap[status]);
+                  const archiveIds = isFinishedCol ? archivableIds(items) : [];
+                  const expanded = Boolean(expandedDoneCols[status]);
+                  const folded = isFinishedCol ? collapseFinishedColumn(items, expanded) : { shown: items, hiddenCount: 0 };
                   return (
                   <div
                     className={`col ${dragOverCol === status ? "drag-over" : ""}`}
@@ -1599,6 +1648,20 @@ export default function App() {
                         >
                           {items.length}{(!isOrphan && (smap[status]?.wipLimit||0)>0)?`/${smap[status]?.wipLimit}`:""}
                         </span>
+                        {isFinishedCol && archiveIds.length > 0 && (
+                          <button
+                            className="ghost col-archive-btn"
+                            title={`Send these ${archiveIds.length} finished ticket(s) to Archive. Nothing is deleted; restore them from Archive.`}
+                            onClick={async (e)=>{
+                              e.stopPropagation();
+                              if(!confirm(archivePrompt(archiveIds.length, label))) return;
+                              await api.setTasksArchived(archiveIds, true);
+                              await refresh(selectedId);
+                            }}
+                          >
+                            → Archive
+                          </button>
+                        )}
                         {scope==="tasks" && !isOrphan && activeProject && (
                           <button
                             className="ghost"
@@ -1637,7 +1700,17 @@ export default function App() {
                         }
                       }}
                     >
-                      {items.map(t => renderCard(t, isOrphan))}
+                      {folded.shown.map(t => renderCard(t, isOrphan))}
+                      {folded.hiddenCount > 0 && (
+                        <button className="ghost col-show-all" onClick={() => setExpandedDoneCols(m => ({ ...m, [status]: true }))}>
+                          Show all ({items.length})
+                        </button>
+                      )}
+                      {isFinishedCol && expanded && items.length > DONE_COLUMN_LIMIT && (
+                        <button className="ghost col-show-all" onClick={() => setExpandedDoneCols(m => ({ ...m, [status]: false }))}>
+                          Show recent only
+                        </button>
+                      )}
                     </div>
                   </div>
                 );})}
@@ -1677,6 +1750,21 @@ export default function App() {
                       title={close.hint}
                       onClick={async () => { await patch(selected.id, { status: close.status }); showToast(`${selected.id} ${close.reopen ? "reopened" : "closed"}`); }}
                     >{close.label}</button>
+                  ) : null;
+                })()}
+                {(() => {
+                  const st = (projects.find(p => p.id === selected.projectId)?.statuses || statuses).find(s => s.key === selected.status);
+                  const arch = archiveAction(selected, isTerminalStatus(st));
+                  return arch ? (
+                    <button
+                      className="ghost"
+                      title={arch.hint}
+                      onClick={async () => {
+                        await api.setTasksArchived([selected.id], arch.archive);
+                        await refresh(selected.id);
+                        showToast(`${selected.id} ${arch.archive ? "sent to Archive" : "back on the board"}`);
+                      }}
+                    >{arch.label}</button>
                   ) : null;
                 })()}
                 <button

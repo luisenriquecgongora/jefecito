@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { attentionSummary, chunksAfterSnapshot, clipboardKey, freeShell, handoffPrompt, handoffTarget, HARNESS_LAUNCHERS, launchKeystrokes, liveStatus, pasteHasText, withRunning } from "../src/terminalState.ts";
+import { attentionSummary, chunksAfterSnapshot, clipboardKey, freeShell, handoffPrompt, handoffTarget, HARNESS_LAUNCHERS, launchKeystrokes, liveStatus, pasteHasText, withRunning, foldStoppedTerminal } from "../src/terminalState.ts";
 
 test("chunks already in the snapshot are dropped, later ones kept in order", () => {
   const pending = [
@@ -193,4 +193,11 @@ test("a harness that will not exit blocks the launch", async () => {
   const sent: string[] = [];
   await assert.rejects(freeShell(async () => "Antigravity", async k => { sent.push(k); }, async () => {}), /still running .* nothing was sent/);
   assert.deepEqual(sent, ["\x03", "\x03", "/quit\r"]);
+});
+
+test("a stopped terminal folds to one bar until its output is asked for", () => {
+  assert.equal(foldStoppedTerminal("exited", false), true);
+  assert.equal(foldStoppedTerminal("exited", true), false);
+  assert.equal(foldStoppedTerminal("running", false), false);
+  assert.equal(foldStoppedTerminal("connecting", false), false);
 });

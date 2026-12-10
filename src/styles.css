@@ -1323,3 +1323,10 @@ button.board-preset-card { cursor: pointer; }
 .news-chip.plan { color: #6D28D9; border-color: #DDD6FE; background: #F5F3FF; }
 .news-chip.screens { color: #0E7490; border-color: #A5F3FC; background: #ECFEFF; }
 .news-chip.updates { color: #1D4ED8; border-color: #BFDBFE; background: #EFF6FF; }
+
+/* A stopped terminal folds to one bar (foldStoppedTerminal); "Show last output" unfolds it. */
+.terminal-stopped { gap: 8px; }
+.terminal-panel.folded .terminal-prompt-row,
+.terminal-panel.folded .terminal-composer,
+.terminal-panel.folded .terminal-host,
+.terminal-panel.folded .terminal-hint { display: none; }

@@ -43,7 +43,7 @@ import { PlanMarkdown } from "./PlanMarkdown";
 import { RestoreTerminalsDialog } from "./RestoreTerminalsDialog";
 import { AiUsagePanel } from "./AiUsagePanel";
 import { SessionUsage, summarizeUsage } from "./aiUsage";
-import { byIdMap, CARD_KINDS, CardKind, filterByKind, loadShowKinds, parentLabel, saveShowKinds, SHOW_ALL, ShowKinds, subtasksOf } from "./cardFilter";
+import { byIdMap, CARD_KINDS, CardKind, filterByKind, filterTopLevel, loadShowKinds, loadTopLevelOnly, parentLabel, saveShowKinds, saveTopLevelOnly, SHOW_ALL, ShowKinds, subtasksOf } from "./cardFilter";
 import { cardChips, chipForTab, ensureBaseline, markSeen, readSeen } from "./ticketChips";
 import { buildLatestUpdates, COPY_MODE_INFO, copyModeTooltip, formatRelativeTime, formatTaskCopyText, isCommitLinkedToTask } from "./ticketUpdates";
 import { ColumnMigrationItem, computeColumnMigrations, moveWorkflowStatus, normalizeWorkflowStatuses } from "./workflowMigration";
@@ -132,6 +132,8 @@ export default function App() {
   const [epicFilter, setEpicFilter] = useState<EpicFilterValue>("all");
   /** Which kinds of ticket the board shows (epics, tasks, subtasks), saved per board. */
   const [showKinds, setShowKinds] = useState<ShowKinds>(SHOW_ALL);
+  /** "Top level only": epics and standalone tasks, nothing that has a parent (per board). */
+  const [topLevelOnly, setTopLevelOnly] = useState(false);
   /** Cards whose subtask list is open while subtasks are hidden from the board. */
   const [openSubtasks, setOpenSubtasks] = useState<Set<string>>(new Set());
   const [graphInitialMode, setGraphInitialMode] = useState<GraphMode>("flight");
@@ -894,14 +896,15 @@ export default function App() {
   );
   // What the board shows before the live chip filter; the header chips count these.
   const boardTasks = useMemo(
-    () => filterByKind(filterTasksByEpic(scopedTasks, projectTasks, epicFilter), projectTasks, showKinds),
-    [scopedTasks, projectTasks, epicFilter, showKinds],
+    () => filterTopLevel(filterByKind(filterTasksByEpic(scopedTasks, projectTasks, epicFilter), projectTasks, showKinds), projectTasks, topLevelOnly),
+    [scopedTasks, projectTasks, epicFilter, showKinds, topLevelOnly],
   );
   const visible = useMemo(() => filterByLiveState(boardTasks, terminalTails, liveFilter), [boardTasks, terminalTails, liveFilter]);
   const taskById = useMemo(() => byIdMap(projectTasks), [projectTasks]);
   const doneStatusKeys = useMemo(() => new Set(statuses.filter(s => s.isDone).map(s => s.key)), [statuses]);
   useEffect(() => {
     if (activeProject?.id) setShowKinds(loadShowKinds(activeProject.id));
+    if (activeProject?.id) setTopLevelOnly(loadTopLevelOnly(activeProject.id));
   }, [activeProject?.id]);
   const setShowKind = (key: CardKind, on: boolean) => {
     const next = { ...showKinds, [key]: on };
@@ -1208,6 +1211,14 @@ export default function App() {
                       {k.label}
                     </label>
                   ))}
+                  <label className="show-top-level" title="Only tickets without a parent: epics and tasks that stand alone. Hides tasks inside an epic and subtasks.">
+                    <input
+                      type="checkbox"
+                      checked={topLevelOnly}
+                      onChange={e => { setTopLevelOnly(e.target.checked); if (activeProject?.id) saveTopLevelOnly(activeProject.id, e.target.checked); }}
+                    />
+                    Top level only
+                  </label>
                 </div>
               )}
               <button className="ghost" onClick={() => { setPaletteOpen(true); setPaletteQ(""); }}>Ctrl+K</button>

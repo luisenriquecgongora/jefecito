@@ -183,6 +183,36 @@ pub struct Task {
     /// Newest "before" screenshot, for the card's before -> after fade (calculated).
     #[serde(default)]
     pub before_screen_id: Option<String>,
+    /// When the ticket entered its current column, and its latest event of any kind (calculated).
+    /// Cards use them for the "days in column" badge and to spot stuck tickets.
+    #[serde(default)]
+    pub status_since: Option<String>,
+    #[serde(default)]
+    pub last_activity_at: Option<String>,
+}
+
+/// One line of the board's Updates feed: an event plus its ticket's title.
+#[derive(Debug, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityItem {
+    #[serde(flatten)]
+    pub event: TaskEvent,
+    pub task_title: String,
+}
+
+/// Events worth telling the person about: what agents and scripts did, not their own clicks.
+const FEED_TYPES: &str = "'status_changed','note','created','screen','plan','gate_requested','limit_reached','handoff','merged'";
+
+/// The board's newest events (agents, CLI, API; not changes made in the app), newest first.
+pub fn board_activity(project_id: &str, limit: i64) -> SqlResult<Vec<ActivityItem>> {
+    let conn = open()?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT e.*, t.title AS task_title FROM task_events e JOIN tasks t ON t.id=e.task_id \
+         WHERE t.project_id=?1 AND e.event_type IN ({FEED_TYPES}) AND e.harness NOT LIKE 'ui%' \
+         ORDER BY e.id DESC LIMIT ?2"
+    ))?;
+    let rows = stmt.query_map(params![project_id, limit.clamp(1, 500)], |r| Ok(ActivityItem { event: row_to_event(r)?, task_title: r.get("task_title")? }))?;
+    rows.collect()
 }
 
 /// A commit that reached an environment (e.g. prod) in one repo.
@@ -715,6 +745,8 @@ fn row_to_task(row: &Row<'_>) -> SqlResult<Task> {
         update_event_id: row.get::<_, Option<i64>>("update_event_id").ok().flatten().unwrap_or(0),
         card_screen_id: row.get::<_, Option<String>>("card_screen_id").ok().flatten(),
         before_screen_id: row.get::<_, Option<String>>("before_screen_id").ok().flatten(),
+        status_since: row.get::<_, Option<String>>("status_since").ok().flatten(),
+        last_activity_at: row.get::<_, Option<String>>("last_activity_at").ok().flatten(),
     })
 }
 
@@ -729,7 +761,9 @@ const TASK_SELECT: &str = "t.*, \
     (SELECT MAX(e.id) FROM task_events e WHERE e.task_id=t.id AND e.event_type IN ('note','handoff') AND e.harness NOT LIKE 'ui%') AS update_event_id, \
     (SELECT s.id FROM task_screens s WHERE s.task_id=t.id \
      ORDER BY CASE s.kind WHEN 'after' THEN 0 WHEN 'other' THEN 1 ELSE 2 END, s.created_at DESC, s.id DESC LIMIT 1) AS card_screen_id, \
-    (SELECT s.id FROM task_screens s WHERE s.task_id=t.id AND s.kind='before' ORDER BY s.created_at DESC, s.id DESC LIMIT 1) AS before_screen_id";
+    (SELECT s.id FROM task_screens s WHERE s.task_id=t.id AND s.kind='before' ORDER BY s.created_at DESC, s.id DESC LIMIT 1) AS before_screen_id, \
+    (SELECT MAX(e.created_at) FROM task_events e WHERE e.task_id=t.id AND e.event_type IN ('status_changed','created')) AS status_since, \
+    (SELECT MAX(e.created_at) FROM task_events e WHERE e.task_id=t.id) AS last_activity_at";
 
 /// Epic › task › subtask.
 pub const MAX_TASK_DEPTH: usize = 3;
@@ -2908,6 +2942,28 @@ mod tests {
             assert!(merge_tasks(&keep.id, &[], "u", "ui").is_err(), "nothing to merge");
             assert!(merge_tasks("JEF-NOPE", &[dup.id.clone()], "u", "ui").unwrap().is_none());
             for id in [&keep.id, &dup.id, &child.id] { delete_task(id).unwrap(); }
+        });
+    }
+
+    #[test]
+    fn tasks_know_their_column_age_and_the_board_feed_skips_app_clicks() {
+        with_temp_db("activity", || {
+            let t = new_task("Feed", "task", "ready", None);
+            let got = get_task(&t.id).unwrap().unwrap();
+            assert!(got.status_since.is_some() && got.last_activity_at.is_some());
+            let since = got.status_since.clone().unwrap();
+            update_task(&t.id, TaskPatch { status: Some("in_progress".into()), ..Default::default() }, "agent", "cli").unwrap();
+            update_task(&t.id, TaskPatch { notes: Some("n".into()), ..Default::default() }, "user", "ui").unwrap();
+            let got = get_task(&t.id).unwrap().unwrap();
+            assert!(got.status_since.unwrap() >= since);
+            let conn = open().unwrap();
+            log_event(&conn, &t.id, "note", None, None, "agent", "claude-code", "did a thing").unwrap();
+            log_event(&conn, &t.id, "note", None, None, "user", "ui", "my own click").unwrap();
+            let feed = board_activity(&t.project_id, 50).unwrap();
+            assert!(feed.iter().any(|a| a.event.note == "did a thing" && a.task_title == "Feed"));
+            assert!(!feed.iter().any(|a| a.event.harness.starts_with("ui")), "the person's own changes are not news");
+            assert!(feed.windows(2).all(|w| w[0].event.id > w[1].event.id), "newest first");
+            delete_task(&t.id).unwrap();
         });
     }
 

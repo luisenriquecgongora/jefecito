@@ -1408,3 +1408,23 @@ button.board-preset-card { cursor: pointer; }
 .ai-usage-scope { display: inline-flex; border: 1px solid var(--border); border-radius: 4px; overflow: hidden; text-transform: none; letter-spacing: 0; }
 .ai-usage-scope button { border: 0; border-radius: 0; padding: 1px 6px; font-size: 10px; font-weight: 500; background: transparent; color: var(--muted); }
 .ai-usage-scope button.active { background: var(--accent); color: #fff; }
+
+/* Several cards selected (multiSelect.ts) and the right-click menu (CardMenu.tsx) */
+.card.multi { outline: 2px solid var(--accent); outline-offset: -1px; background: color-mix(in srgb, var(--accent) 7%, var(--panel)); }
+.multi-bar { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 40; display: flex; align-items: center; gap: 10px; padding: 8px 12px; background: var(--panel); border: 1px solid var(--border-strong, var(--border)); border-radius: 8px; box-shadow: 0 8px 30px rgba(0,0,0,.18); font-size: 12px; max-width: calc(100vw - 32px); }
+.card-menu { position: fixed; z-index: 55; width: 250px; max-height: calc(100vh - 8px); overflow: auto; padding: 6px; background: var(--panel); border: 1px solid var(--border-strong, var(--border)); border-radius: 8px; box-shadow: 0 10px 30px rgba(0,0,0,.2); font-size: 12px; display: flex; flex-direction: column; gap: 4px; }
+.card-menu-title { font-weight: 600; padding: 2px 4px 4px; border-bottom: 1px solid var(--border); }
+.card-menu-section { font-size: 10px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); padding: 4px 4px 0; }
+.card-menu-chips { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 2px; }
+.card-menu-chips button { display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px; font-size: 11px; border-radius: 10px; }
+.card-menu-chips button i { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+.card-menu-select { margin: 0 2px; font-size: 12px; }
+.card-menu-sep { height: 1px; background: var(--border); margin: 3px 0; }
+.card-menu-item { text-align: left; border: 0; background: transparent; padding: 5px 6px; border-radius: 5px; font-size: 12px; }
+.card-menu-item:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.merge-dialog { width: min(560px, calc(100vw - 24px)); padding: 16px; gap: 10px; }
+.merge-list { display: flex; flex-direction: column; gap: 4px; }
+.merge-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; cursor: pointer; font-size: 12px; }
+.merge-row.keep { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 7%, var(--panel)); }
+.merge-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.merge-explain { margin: 0; padding-left: 18px; font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }

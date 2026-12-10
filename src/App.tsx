@@ -12,6 +12,7 @@ import { TerminalPanel } from "./TerminalPanel";
 import { rememberTab, tabForTicket } from "./detailTabMemory";
 import { isEditingField, LIVE_REFRESH_MS, liveRefreshAction } from "./liveRefresh";
 import { BOARD_FEATURES, BOARD_PRESETS, BoardFeature, featureEnabled, findPreset, presetSummary, visibleDetailTabs } from "./boardPresets";
+import { visibleSubtasks } from "./cardClamp";
 import { APP_MODE_KEY, APP_MODES, AppMode, MODE_CHOICES, modeCopy, needsModeChoice, parseAppMode, showsDevChrome, suggestedMode, withAppMode } from "./appMode";
 import { attentionSummary, liveStatus, presetPrompt, PREVIEW_LINE_CHOICES, rememberHarness, sameTails, TerminalTail, withRunning } from "./terminalState";
 import { ScreensPanel } from "./ScreensPanel";
@@ -1239,7 +1240,7 @@ export default function App() {
                   }}
                   onClick={() => selectTask(t.id)}
                 >
-                  <div className="card-title">{t.kind === "epic" && <span className="badge" style={{marginRight:4,borderColor:"#7c3aed",color:"#7c3aed"}}>epic</span>}{t.title}</div>
+                  <div className="card-title" title={t.title}>{t.kind === "epic" && <span className="badge" style={{marginRight:4,borderColor:"#7c3aed",color:"#7c3aed"}}>epic</span>}{t.title}</div>
                   {(() => {
                     const pr = epicProgress(t);
                     if (!pr) return null;
@@ -1269,11 +1270,12 @@ export default function App() {
                         </button>
                         {open && (
                           <ul className="subtask-list">
-                            {sub.items.map(s => (
-                              <li key={s.id} className={doneStatusKeys.has(s.status) ? "done" : ""} onClick={e => { e.stopPropagation(); selectTask(s.id); }} title={`Open ${s.id}`}>
+                            {visibleSubtasks(sub.items).shown.map(s => (
+                              <li key={s.id} className={doneStatusKeys.has(s.status) ? "done" : ""} onClick={e => { e.stopPropagation(); selectTask(s.id); }} title={`Open ${s.id}: ${s.title}`}>
                                 <span className="mono muted">{s.id}</span> {s.title}
                               </li>
                             ))}
+                            {visibleSubtasks(sub.items).hidden > 0 && <li className="subtask-more muted" title="Open the ticket to see every subtask">+{visibleSubtasks(sub.items).hidden} more</li>}
                           </ul>
                         )}
                       </div>

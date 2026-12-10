@@ -101,6 +101,22 @@ export const BOARD_PRESETS: BoardPreset[] = [
     terminalPreviewLines: 2,
   },
   {
+    key: "content",
+    label: "Content calendar",
+    forWhat: "Posts, articles and videos: ideas to published, campaigns as epics, no repos or gates",
+    columns: withPositions([
+      col("backlog", "Ideas", "#9AA3AD", "Topics and hooks not planned yet."),
+      col("in_progress", "Drafting", "#C2410C", "Being written, recorded or designed.", { wipLimit: 3 }),
+      col("review", "Review", "#805AD5", "Proofread, check facts, links and visuals."),
+      col("scheduled", "Scheduled", "#2F5DA9", "Ready, with a date and channel set."),
+      col("done", "Published", "#2F7A4F", "Live; link noted on the ticket.", { isDone: true }),
+      col("cancelled", "Dropped", "#8B949E", "Not publishing it.", { isCancelled: true }),
+    ]),
+    workflow: null,
+    disabledFeatures: ["plan", "git", "gates"],
+    terminalPreviewLines: 2,
+  },
+  {
     key: "todos",
     label: "Personal todos",
     forWhat: "A simple to-do list: no repos, agents, branches or gates",

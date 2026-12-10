@@ -280,7 +280,7 @@ pub struct TaskInput {
     pub parent_id: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskPatch {
     pub project_id: Option<String>,
@@ -1364,6 +1364,102 @@ pub fn delete_task(id: &str) -> SqlResult<bool> {
         let _ = fs::remove_dir_all(crate::screens::task_dir(id));
     }
     Ok(n > 0)
+}
+
+/// What a merge did, for the confirmation shown afterwards.
+#[derive(Debug, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeResult {
+    pub kept: Task,
+    pub merged: Vec<String>,
+    pub moved_screens: usize,
+    pub moved_children: usize,
+    /// Children that could not move under the kept ticket (depth or loop rules); they stay where they were.
+    pub skipped_children: Vec<String>,
+}
+
+fn appended(base: &str, extra: &str) -> String {
+    if base.trim().is_empty() { extra.trim().to_string() } else { format!("{}\n\n{}", base.trim_end(), extra.trim()) }
+}
+
+/// Merges `others` into `keep`, the way trackers mark duplicates: the kept ticket gets their
+/// description, acceptance, notes and plan (each under a "Merged from" heading), their screenshots
+/// and their subtasks; the others move to the board's cancelled column with a note. Nothing is deleted,
+/// so a merged ticket can be reopened.
+pub fn merge_tasks(keep_id: &str, others: &[String], actor: &str, harness: &str) -> SqlResult<Option<MergeResult>> {
+    let Some(keep) = get_task(keep_id)? else { return Ok(None) };
+    let mut merged_tasks = vec![];
+    for id in others {
+        if id == &keep.id || merged_tasks.iter().any(|t: &Task| &t.id == id) { continue; }
+        let Some(t) = get_task(id)? else { continue };
+        if t.project_id != keep.project_id {
+            return Err(rule_err(format!("{} is on another board; only tickets of the same board can be merged", t.id)));
+        }
+        merged_tasks.push(t);
+    }
+    if merged_tasks.is_empty() {
+        return Err(rule_err("choose at least one other ticket to merge".into()));
+    }
+    let conn = open()?;
+    let cancelled: Option<String> = conn
+        .query_row("SELECT key FROM project_statuses WHERE project_id=?1 AND is_cancelled=1 ORDER BY position LIMIT 1", params![keep.project_id], |r| r.get(0))
+        .optional()?;
+    let Some(cancelled) = cancelled else {
+        return Err(rule_err("this board has no cancelled column to send merged tickets to".into()));
+    };
+
+    let (mut description, mut acceptance, mut notes) = (keep.description.clone(), keep.acceptance.clone(), keep.notes.clone());
+    let mut plan = get_task_plan(&keep.id)?.map(|p| p.content).unwrap_or_default();
+    let mut plan_changed = false;
+    let (mut moved_screens, mut moved_children, mut skipped_children) = (0usize, 0usize, vec![]);
+    for t in &merged_tasks {
+        let head = format!("**Merged from {}: {}**", t.id, t.title);
+        let body = if t.description.trim().is_empty() { head.clone() } else { format!("{head}\n\n{}", t.description.trim()) };
+        description = appended(&description, &format!("---\n{body}"));
+        if !t.acceptance.trim().is_empty() { acceptance = appended(&acceptance, &format!("From {}: {}", t.id, t.acceptance.trim())); }
+        if !t.notes.trim().is_empty() { notes = appended(&notes, &format!("From {}:\n{}", t.id, t.notes.trim())); }
+        if let Some(p) = get_task_plan(&t.id)?.filter(|p| !p.content.trim().is_empty()) {
+            plan = appended(&plan, &format!("---\n## Merged from {}: {}\n\n{}", t.id, t.title, p.content.trim()));
+            plan_changed = true;
+        }
+        // Screenshots: rows and files (with thumbnails) move to the kept ticket's folder.
+        let ids: Vec<String> = {
+            let mut st = conn.prepare("SELECT id FROM task_screens WHERE task_id=?1")?;
+            let rows = st.query_map(params![t.id], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+            rows
+        };
+        if !ids.is_empty() {
+            let (from, to) = (crate::screens::task_dir(&t.id), crate::screens::task_dir(&keep.id));
+            let _ = fs::create_dir_all(&to);
+            if let Ok(entries) = fs::read_dir(&from) {
+                for e in entries.flatten() {
+                    let name = e.file_name().to_string_lossy().to_string();
+                    if ids.iter().any(|id| name.starts_with(&format!("{id}."))) {
+                        let _ = fs::rename(e.path(), to.join(&name));
+                    }
+                }
+            }
+            moved_screens += conn.execute("UPDATE task_screens SET task_id=?1 WHERE task_id=?2", params![keep.id, t.id])?;
+        }
+        for child in list_children(&t.id)? {
+            if child.id == keep.id { continue; }
+            match set_task_parent(&child.id, Some(keep.id.clone()), actor, harness) {
+                Ok(Some(_)) => moved_children += 1,
+                _ => skipped_children.push(child.id.clone()),
+            }
+        }
+    }
+    let ids: Vec<&str> = merged_tasks.iter().map(|t| t.id.as_str()).collect();
+    update_task(&keep.id, TaskPatch { description: Some(description), acceptance: Some(acceptance), notes: Some(notes), ..Default::default() }, actor, harness)?;
+    if plan_changed { set_task_plan(&keep.id, &plan, actor, harness)?; }
+    log_event(&conn, &keep.id, "merged", Some(&keep.status), Some(&keep.status), actor, harness, &format!("merged {} into this ticket", ids.join(", ")))?;
+    for t in &merged_tasks {
+        let note = appended(&t.notes, &format!("Merged into {}.", keep.id));
+        update_task(&t.id, TaskPatch { status: Some(cancelled.clone()), notes: Some(note), ..Default::default() }, actor, harness)?;
+        log_event(&conn, &t.id, "merged", Some(&t.status), Some(&cancelled), actor, harness, &format!("merged into {}", keep.id))?;
+    }
+    let Some(kept) = get_task(&keep.id)? else { return Ok(None) };
+    Ok(Some(MergeResult { kept, merged: ids.iter().map(|s| s.to_string()).collect(), moved_screens, moved_children, skipped_children }))
 }
 
 pub fn claim_task(id: &str, actor: &str, harness: &str, session_id: &str, lease_minutes: i64) -> SqlResult<Option<Task>> {
@@ -2781,6 +2877,37 @@ mod tests {
             assert!(delete_screen(&after.id, "user", "ui").unwrap());
             assert!(!thumb.exists(), "thumbnail removed with its screenshot");
             assert!(delete_task(&t.id).unwrap());
+        });
+    }
+
+    #[test]
+    fn merging_keeps_one_ticket_and_cancels_the_others() {
+        use crate::screens::*;
+        with_temp_db("merge", || {
+            let keep = new_task("Login page", "task", "ready", None);
+            let dup = new_task("Login screen", "task", "in_progress", None);
+            let child = new_task("Copy", "subtask", "ready", Some(&dup.id));
+            update_task(&dup.id, TaskPatch { description: Some("Use the new logo".into()), acceptance: Some("Logo shows".into()), notes: Some("WIP".into()), ..Default::default() }, "u", "ui").unwrap();
+            set_task_plan(&dup.id, "1. swap logo", "u", "ui").unwrap();
+            let shot = add_screen(&dup.id, PNG_1PX, "after", "", "a", "cli").unwrap().unwrap();
+
+            let r = merge_tasks(&keep.id, &[dup.id.clone(), keep.id.clone()], "user", "ui").unwrap().unwrap();
+            assert_eq!(r.merged, vec![dup.id.clone()], "the kept ticket is never merged into itself");
+            assert_eq!((r.moved_screens, r.moved_children), (1, 1));
+            assert!(r.kept.description.contains(&format!("Merged from {}: Login screen", dup.id)) && r.kept.description.contains("Use the new logo"));
+            assert!(r.kept.acceptance.contains("Logo shows") && r.kept.notes.contains("WIP"));
+            assert!(get_task_plan(&keep.id).unwrap().unwrap().content.contains("1. swap logo"));
+            assert_eq!(list_screens(&keep.id).unwrap().len(), 1);
+            assert!(task_dir(&keep.id).join(&shot.file_name).is_file(), "screenshot file moved too");
+            assert_eq!(get_task(&child.id).unwrap().unwrap().parent_id.as_deref(), Some(keep.id.as_str()));
+            let gone = get_task(&dup.id).unwrap().unwrap();
+            assert_eq!(gone.status, "cancelled");
+            assert!(gone.notes.contains(&format!("Merged into {}", keep.id)));
+            assert!(list_events(&keep.id).unwrap().iter().any(|e| e.event_type == "merged"));
+
+            assert!(merge_tasks(&keep.id, &[], "u", "ui").is_err(), "nothing to merge");
+            assert!(merge_tasks("JEF-NOPE", &[dup.id.clone()], "u", "ui").unwrap().is_none());
+            for id in [&keep.id, &dup.id, &child.id] { delete_task(id).unwrap(); }
         });
     }
 

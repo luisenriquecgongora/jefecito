@@ -15,6 +15,9 @@ export const api = {
   deleteTask: (id: string) => invoke<boolean>("delete_task", { id }),
   /** Send finished tickets to Archive (true) or restore them to the board (false). Nothing is deleted. */
   setTasksArchived: (ids: string[], archived: boolean) => invoke<number>("set_tasks_archived", { ids, archived }),
+  /** Keeps one ticket and folds the others into it (they go to the cancelled column). */
+  mergeTasks: (keepId: string, ids: string[]) =>
+    invoke<{ kept: Task; merged: string[]; movedScreens: number; movedChildren: number; skippedChildren: string[] } | null>("merge_tasks", { keepId, ids }),
   claimTask: (id: string, actor?: string, harness?: string, sessionId?: string, leaseMinutes?: number) =>
     invoke<Task | null>("claim_task", { id, actor, harness, sessionId, leaseMinutes }),
   nextTask: (repo?: string, projectId?: string, epic?: string) => invoke<Task | null>("next_task", { repo, projectId, epic }),

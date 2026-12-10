@@ -1309,3 +1309,10 @@ button.board-preset-card { cursor: pointer; }
 /* One-click close / reopen in the ticket header (closing is always manual). */
 .detail-head .close-ticket { padding: 3px 10px; font-size: 12px; font-weight: 600; white-space: nowrap; background: #2F7A4F; border-color: #2F7A4F; color: #fff; }
 .detail-head .close-ticket:hover { filter: brightness(1.08); }
+
+/* A stopped terminal folds to one bar (foldStoppedTerminal); "Show last output" unfolds it. */
+.terminal-stopped { gap: 8px; }
+.terminal-panel.folded .terminal-prompt-row,
+.terminal-panel.folded .terminal-composer,
+.terminal-panel.folded .terminal-host,
+.terminal-panel.folded .terminal-hint { display: none; }

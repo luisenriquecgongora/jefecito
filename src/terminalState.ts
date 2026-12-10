@@ -343,3 +343,11 @@ export async function freeShell(
   }
   throw new Error(`${first} is still running in this terminal and did not exit, so nothing was sent. Stop it in the terminal (Ctrl+C or /quit), then try again.`);
 }
+
+/**
+ * A stopped shell (after Stop, or when it exits) folds down to one bar, so a dead terminal
+ * does not keep taking the ticket's space. The person can still unfold its last output.
+ */
+export function foldStoppedTerminal(status: string, showOutput: boolean): boolean {
+  return status === "exited" && !showOutput;
+}

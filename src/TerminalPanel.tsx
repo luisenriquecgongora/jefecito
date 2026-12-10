@@ -7,7 +7,7 @@ import { api } from "./api";
 import { Task } from "./types";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebglAddon } from "@xterm/addon-webgl";
-import { chunksAfterSnapshot, clipboardKey, freeShell, handoffPrompt, handoffTarget, pasteHasText, defaultPromptMode, HARNESS_LAUNCHERS, lastHarness, launchKeystrokes, PROMPT_MODES, PromptMode, promptLaunchCommand, RESUME_LAUNCHERS, resumeCommand, startCommand, defaultHarnessKey, TERMINAL_OPTIONS, TerminalChunk, terminalWindowTitle } from "./terminalState";
+import { chunksAfterSnapshot, clipboardKey, freeShell, handoffPrompt, handoffTarget, pasteHasText, defaultPromptMode, HARNESS_LAUNCHERS, lastHarness, launchKeystrokes, PROMPT_MODES, PromptMode, promptLaunchCommand, RESUME_LAUNCHERS, resumeCommand, startCommand, defaultHarnessKey, TERMINAL_OPTIONS, TerminalChunk, terminalWindowTitle, foldStoppedTerminal } from "./terminalState";
 
 type Status = "connecting" | "running" | "exited" | "error";
 
@@ -36,6 +36,9 @@ export function TerminalPanel({ task, onRunningChange, standalone = false, build
   const [harnessKey, setHarnessKey] = useState(() => defaultHarnessKey([], lastHarness(localStorage, task.id)));
   const harnessPicked = useRef(false);
   const [resumeNote, setResumeNote] = useState("");
+  // A stopped shell folds to one bar (foldStoppedTerminal); this unfolds its last output.
+  const [showStoppedOutput, setShowStoppedOutput] = useState(false);
+  const folded = foldStoppedTerminal(status, showStoppedOutput);
   // The ticket's recorded harness sessions decide which harness the dropdown starts on.
   useEffect(() => {
     let live = true;
@@ -118,6 +121,7 @@ export function TerminalPanel({ task, onRunningChange, standalone = false, build
       if (e.payload.taskId !== taskId) return;
       term.write(`\r\n\x1b[2m[shell exited${e.payload.code === null ? "" : ` with code ${e.payload.code}`}]\x1b[0m\r\n`);
       setStatus("exited");
+      setShowStoppedOutput(false);
       runningChange.current(taskId, false);
     }).then(u => (disposed ? u() : unlisten.push(u)));
 
@@ -232,7 +236,7 @@ export function TerminalPanel({ task, onRunningChange, standalone = false, build
   };
 
   return (
-    <div className={`terminal-panel ${expanded ? "expanded" : ""} ${standalone ? "standalone" : ""}`}>
+    <div className={`terminal-panel ${expanded ? "expanded" : ""} ${standalone ? "standalone" : ""} ${folded ? "folded" : ""}`}>
       <div className="terminal-toolbar">
         <span className={`terminal-dot ${status}`} title={status} />
         <span className="mono muted terminal-cwd" title={info?.cwd}>{info ? `${info.shell} · ${info.cwd}` : status === "error" ? "not started" : "starting..."}</span>
@@ -295,6 +299,14 @@ export function TerminalPanel({ task, onRunningChange, standalone = false, build
             onKeyDown={e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && ready && message.trim()) { e.preventDefault(); launchWithMessage(harness.key, message); } }}
             placeholder="Pick a preset or type what the harness should do first"
           />
+        </div>
+      )}
+      {status === "exited" && (
+        <div className="terminal-toolbar terminal-stopped">
+          <span className="muted">Terminal stopped. Restart it from the bar above.</span>
+          <button className="ghost" onClick={() => setShowStoppedOutput(v => !v)} aria-expanded={showStoppedOutput}>
+            {showStoppedOutput ? "Hide output" : "Show last output"}
+          </button>
         </div>
       )}
       {resumeNote && <div className="terminal-note muted">{resumeNote}</div>}

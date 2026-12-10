@@ -286,6 +286,32 @@ fn handle(mut req: tiny_http::Request, token: &str) {
                 Err(e) => json_resp(500, json!({"error":e.to_string()})),
             }
         }
+        (Method::Get, ["api","tasks", id, "screens"]) => match crate::screens::list_screens(id) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e.to_string()})) },
+        (Method::Post, ["api","tasks", id, "screens"]) => {
+            // Body: {"path": "<local image file>"} or {"data": "<base64 or data URL>"}, plus kind/caption/actor/harness.
+            let body = read_body(&mut req);
+            let kind = body.get("kind").and_then(|v|v.as_str()).unwrap_or("after");
+            let caption = body.get("caption").and_then(|v|v.as_str()).unwrap_or("");
+            let actor = body.get("actor").and_then(|v|v.as_str()).unwrap_or("agent");
+            let harness = body.get("harness").and_then(|v|v.as_str()).unwrap_or("api");
+            let res = if let Some(path) = body.get("path").and_then(|v|v.as_str()) {
+                crate::screens::add_screen_file(id, path, kind, caption, actor, harness)
+            } else if let Some(data) = body.get("data").and_then(|v|v.as_str()) {
+                crate::screens::add_screen_base64(id, data, kind, caption, actor, harness)
+            } else { let _=req.respond(bad("path (local image file) or data (base64) is required")); return; };
+            match res {
+                Ok(Some(v)) => json_resp(200, json!(v)),
+                Ok(None) => not_found(),
+                Err(e) => json_resp(400, json!({"error":e.to_string()})),
+            }
+        }
+        (Method::Delete, ["api","screens", sid]) => {
+            match crate::screens::delete_screen(sid, "agent", "api") {
+                Ok(true) => json_resp(200, json!({"deleted": true})),
+                Ok(false) => not_found(),
+                Err(e) => json_resp(500, json!({"error":e.to_string()})),
+            }
+        }
         (Method::Get, ["api","stats"]) => {
             let project_id = query.get("project_id").or(query.get("projectId")).cloned();
             match db::stats(project_id) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e.to_string()})) }

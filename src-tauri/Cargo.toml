@@ -19,6 +19,9 @@ chrono = { version = "0.4", features = ["clock", "serde"] }
 dirs = "6"
 tiny_http = "0.12"
 tauri-plugin-single-instance = "2.5.5"
+portable-pty = "0.9"
+base64 = "0.23"
+sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
 
 [profile.release]
 lto = false

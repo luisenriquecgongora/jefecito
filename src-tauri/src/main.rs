@@ -4,6 +4,12 @@ mod api;
 mod db;
 mod logger;
 mod deploy;
+mod terminal;
+mod ptyd;
+mod sessions;
+mod transcripts;
+mod usage;
+mod screens;
 mod workspace;
 
 use db::{BoardStats, GateCheckResult, Project, ProjectInput, Task, TaskApproval, TaskEvent, TaskInput, TaskPatch, TaskPlan};
@@ -317,7 +323,182 @@ fn open_logs_folder() -> Result<(), ApiError> {
     Ok(())
 }
 
+#[tauri::command]
+async fn terminal_open(task_id: String, cols: u16, rows: u16) -> Result<terminal::Snapshot, ApiError> {
+    run_blocking(move || {
+        let task = db::get_task(&task_id)?.ok_or_else(|| ApiError { message: format!("task {task_id} not found") })?;
+        let project_paths = db::list_projects()?
+            .into_iter()
+            .find(|p| p.id == task.project_id)
+            .map(|p| std::iter::once(p.primary_path).chain(p.paths).collect::<Vec<_>>())
+            .unwrap_or_default();
+        let cwd = terminal::resolve_cwd(&task.repo_path, &project_paths, dirs::home_dir());
+        let env = terminal::ticket_env(&task.id, &task.project_id, &task.branch, &cwd.to_string_lossy());
+        terminal::open(&task.id, cwd, env, cols, rows).map_err(Into::into)
+    }).await
+}
+
+#[tauri::command]
+fn terminal_write(task_id: String, data: String) -> Result<(), ApiError> {
+    terminal::write(&task_id, &data).map_err(Into::into)
+}
+
+#[tauri::command]
+fn terminal_resize(task_id: String, cols: u16, rows: u16) -> Result<(), ApiError> {
+    terminal::resize(&task_id, cols, rows).map_err(Into::into)
+}
+
+#[tauri::command]
+fn terminal_close(task_id: String) -> Result<bool, ApiError> {
+    terminal::close(&task_id).map_err(Into::into)
+}
+
+/// Shows a ticket's terminal in its own window (focusing it if already open). The window loads
+/// the same app; its label tells the page which ticket to attach to.
+#[tauri::command]
+async fn open_terminal_window(app: tauri::AppHandle, task_id: String, title: String) -> Result<(), ApiError> {
+    let label = terminal::window_label(&task_id);
+    if let Some(w) = app.get_webview_window(&label) {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+        return Ok(());
+    }
+    tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App("index.html".into()))
+        .title(title)
+        .inner_size(980.0, 640.0)
+        .min_inner_size(520.0, 320.0)
+        .disable_drag_drop_handler()
+        .build()
+        .map_err(|e| ApiError { message: e.to_string() })?;
+    Ok(())
+}
+
+/// Writes a ticket's launch prompt to a file and returns its path (for "Start with ticket prompt").
+#[tauri::command]
+fn write_ticket_prompt(task_id: String, content: String) -> Result<String, ApiError> {
+    terminal::write_prompt(&task_id, &content).map(|p| p.to_string_lossy().to_string()).map_err(Into::into)
+}
+
+/// Last `lines` readable lines and the state (working/waiting/plan/idle) of every running terminal.
+#[tauri::command]
+fn terminal_tails(lines: usize) -> std::collections::HashMap<String, terminal::TerminalTail> {
+    terminal::tails(lines.min(db::MAX_TERMINAL_PREVIEW_LINES as usize))
+}
+
+/// Switches board features off/on and records the preset the board was set up from.
+#[tauri::command]
+async fn set_project_board(id: String, preset: String, disabled_features: Vec<String>) -> Result<Option<Project>, ApiError> {
+    run_blocking(move || db::set_project_board(&id, &preset, &disabled_features).map_err(Into::into)).await
+}
+
+#[tauri::command]
+async fn set_project_terminal_preview(id: String, lines: i64) -> Result<Option<Project>, ApiError> {
+    run_blocking(move || db::set_project_terminal_preview(&id, lines).map_err(Into::into)).await
+}
+
+/// Records a harness start for a ticket; for Claude returns the session id to pass as --session-id.
+#[tauri::command]
+async fn harness_start(task_id: String, harness: String, cwd: String, session_id: Option<String>) -> Result<sessions::HarnessSession, ApiError> {
+    run_blocking(move || sessions::record_start(&task_id, &harness, &cwd, session_id).map_err(Into::into)).await
+}
+
+/// The conversation to resume for a ticket and harness (recorded, found after the start, or a guess).
+#[tauri::command]
+async fn harness_resume(task_id: String, harness: String, cwd: String) -> Result<Option<sessions::HarnessSession>, ApiError> {
+    run_blocking(move || sessions::resolve(&task_id, &harness, &cwd).map_err(Into::into)).await
+}
+
+/// Saves the ticket's latest conversation with a harness as a hand-off file for another harness.
+#[tauri::command]
+async fn harness_handoff(task_id: String, harness: String, cwd: String) -> Result<transcripts::Handoff, ApiError> {
+    run_blocking(move || transcripts::handoff(&task_id, &harness, &cwd).map_err(Into::into)).await
+}
+
+/// Context and usage-limit numbers of each ticket's latest agent conversation (AI usage panel).
+#[tauri::command]
+async fn ai_usage(hours: Option<i64>) -> Result<Vec<usage::SessionUsage>, ApiError> {
+    run_blocking(move || usage::recent_usage(hours.unwrap_or(24).clamp(1, 24 * 14)).map_err(Into::into)).await
+}
+
+#[tauri::command]
+async fn harness_sessions(task_id: String) -> Result<Vec<sessions::HarnessSession>, ApiError> {
+    run_blocking(move || sessions::list(&task_id).map_err(Into::into)).await
+}
+
+/// Fingerprint of the board's data; the UI reloads when it changes (see db::data_stamp).
+#[tauri::command]
+async fn data_stamp() -> Result<String, ApiError> {
+    run_blocking(|| db::data_stamp().map_err(Into::into)).await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RestoreCandidates {
+    /// False until Jefecito has checked the terminal daemon; ask again shortly.
+    ready: bool,
+    /// Tickets whose shells kept running while Jefecito was closed.
+    running: Vec<String>,
+    /// Recent harness conversations of tickets with no running shell.
+    ended: Vec<sessions::HarnessSession>,
+}
+
+/// What the startup dialog offers: shells that outlived the last Jefecito, and recent
+/// conversations whose shell is gone (for example after a computer restart).
+#[tauri::command]
+async fn restore_candidates(hours: i64) -> Result<RestoreCandidates, ApiError> {
+    run_blocking(move || {
+        let Some(running) = terminal::running_at_startup() else {
+            return Ok(RestoreCandidates { ready: false, running: vec![], ended: vec![] });
+        };
+        let live = terminal::running();
+        let ended = sessions::recent(hours.clamp(1, 24 * 14))?.into_iter().filter(|s| !live.contains(&s.task_id)).collect();
+        Ok(RestoreCandidates { ready: true, running, ended })
+    })
+    .await
+}
+
+#[tauri::command]
+fn terminal_list() -> Vec<String> {
+    terminal::running()
+}
+
+#[tauri::command]
+async fn list_task_screens(task_id: String) -> Result<Vec<screens::TaskScreen>, ApiError> {
+    run_blocking(move || screens::list_screens(&task_id).map_err(Into::into)).await
+}
+
+#[tauri::command]
+async fn add_task_screen_file(task_id: String, path: String, kind: String, caption: String, source: Option<String>) -> Result<Option<screens::TaskScreen>, ApiError> {
+    let harness = screens::ui_harness(source.as_deref());
+    run_blocking(move || screens::add_screen_file(&task_id, &path, &kind, &caption, "user", harness).map_err(Into::into)).await
+}
+
+#[tauri::command]
+async fn add_task_screen_data(task_id: String, data: String, kind: String, caption: String, source: Option<String>) -> Result<Option<screens::TaskScreen>, ApiError> {
+    let harness = screens::ui_harness(source.as_deref());
+    run_blocking(move || screens::add_screen_base64(&task_id, &data, &kind, &caption, "user", harness).map_err(Into::into)).await
+}
+
+#[tauri::command]
+async fn read_task_screen(id: String) -> Result<Option<String>, ApiError> {
+    run_blocking(move || screens::screen_data_url(&id).map_err(Into::into)).await
+}
+
+#[tauri::command]
+async fn update_task_screen(id: String, kind: String, caption: String) -> Result<Option<screens::TaskScreen>, ApiError> {
+    run_blocking(move || screens::update_screen(&id, &kind, &caption).map_err(Into::into)).await
+}
+
+#[tauri::command]
+async fn delete_task_screen(id: String) -> Result<bool, ApiError> {
+    run_blocking(move || screens::delete_screen(&id, "user", "ui").map_err(Into::into)).await
+}
+
 fn main() {
+    if std::env::args().any(|a| a == ptyd::FLAG) {
+        ptyd::run();
+    }
     logger::init();
     logger::info("lifecycle", "Initializing Tauri application...");
 
@@ -334,6 +515,7 @@ fn main() {
         .setup(|app| {
             logger::info("lifecycle", "Tauri setup hook started, launching API server...");
             api::start_server();
+            terminal::start(app.handle().clone());
             let file = SubmenuBuilder::new(app, "File")
                 .text("new_project", "New Project...")
                 .text("open_project_dialog", "Open/Switch Project...")
@@ -423,7 +605,30 @@ fn main() {
             set_active_project,
             reorder_projects,
             log_from_ui,
-            open_logs_folder
+            open_logs_folder,
+            terminal_open,
+            terminal_write,
+            terminal_resize,
+            terminal_close,
+            terminal_list,
+            restore_candidates,
+            open_terminal_window,
+            write_ticket_prompt,
+            terminal_tails,
+            data_stamp,
+            harness_start,
+            harness_resume,
+            harness_sessions,
+            ai_usage,
+            harness_handoff,
+            set_project_terminal_preview,
+            set_project_board,
+            list_task_screens,
+            add_task_screen_file,
+            add_task_screen_data,
+            read_task_screen,
+            update_task_screen,
+            delete_task_screen
         ])
         .build(tauri::generate_context!())
         .expect("error while building Jefecito app")
@@ -433,6 +638,7 @@ fn main() {
                     logger::info("lifecycle", &format!("RunEvent::ExitRequested (code: {code:?})"));
                 }
                 tauri::RunEvent::Exit => {
+                    // Shells live in the terminal daemon and keep running for the next start.
                     logger::info("lifecycle", "RunEvent::Exit - application shutting down");
                 }
                 tauri::RunEvent::Ready => {

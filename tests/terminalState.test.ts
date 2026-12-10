@@ -1,0 +1,196 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { attentionSummary, chunksAfterSnapshot, clipboardKey, freeShell, handoffPrompt, handoffTarget, HARNESS_LAUNCHERS, launchKeystrokes, liveStatus, pasteHasText, withRunning } from "../src/terminalState.ts";
+
+test("chunks already in the snapshot are dropped, later ones kept in order", () => {
+  const pending = [
+    { taskId: "T", offset: 10, data: "b" },
+    { taskId: "T", offset: 0, data: "a" },
+    { taskId: "T", offset: 12, data: "c" },
+    { taskId: "U", offset: 20, data: "other ticket" },
+  ];
+  assert.deepEqual(chunksAfterSnapshot("T", 10, pending).map(c => c.data), ["b", "c"]);
+  assert.deepEqual(chunksAfterSnapshot("T", 0, pending).map(c => c.data), ["a", "b", "c"]);
+  assert.deepEqual(chunksAfterSnapshot("T", 99, pending), []);
+});
+
+test("launching a harness types its command and Enter", () => {
+  assert.equal(launchKeystrokes(" claude "), "claude\r");
+  assert.ok(HARNESS_LAUNCHERS.some(h => h.key === "agy" && h.command.includes("--mode auto")));
+});
+
+test("running set adds once and removes", () => {
+  assert.deepEqual(withRunning([], "T", true), ["T"]);
+  assert.deepEqual(withRunning(["T"], "T", true), ["T"]);
+  assert.deepEqual(withRunning(["T", "U"], "T", false), ["U"]);
+});
+
+test("terminal windows carry their ticket in the label", async () => {
+  const { taskIdFromWindowLabel, terminalWindowTitle } = await import("../src/terminalState.ts");
+  assert.equal(taskIdFromWindowLabel("terminal-JEF-1A2B"), "JEF-1A2B");
+  assert.equal(taskIdFromWindowLabel("main"), null);
+  assert.equal(taskIdFromWindowLabel(undefined), null);
+  assert.equal(terminalWindowTitle("JEF-1", "Fix login"), "JEF-1 · Fix login · Terminal");
+  assert.ok(terminalWindowTitle("JEF-1", "x".repeat(80)).includes("..."));
+});
+
+test("start-with-prompt quotes the instruction for each shell and harness", async () => {
+  const { defaultPromptMode, promptLaunchCommand, quoteForShell } = await import("../src/terminalState.ts");
+  assert.equal(defaultPromptMode({ startedAt: null, notes: "" }), "prompt");
+  assert.equal(defaultPromptMode({ startedAt: "2026-12-09", notes: "" }), "continuation");
+  assert.equal(defaultPromptMode({ startedAt: null, notes: "[x] did y" }), "continuation");
+
+  assert.equal(quoteForShell("it's", "powershell.exe"), "'it''s'");
+  assert.equal(quoteForShell("it's", "/bin/bash"), "'it'\\''s'");
+  assert.equal(quoteForShell('say "hi"', "cmd.exe"), '"say ""hi"""');
+
+  const path = "C:\\Users\\me\\.jefecito\\prompts\\JEF-1.md";
+  const claude = promptLaunchCommand("claude", "powershell.exe", path)!;
+  assert.ok(claude.startsWith("claude '") && claude.includes(path) && !claude.includes('"'), claude);
+  assert.ok(promptLaunchCommand("agy", "pwsh.exe", path)!.startsWith("agy --mode auto -i '"));
+  assert.ok(promptLaunchCommand("codex", "/bin/zsh", "/home/me/p.md")!.startsWith("codex '"));
+  assert.equal(promptLaunchCommand("unknown", "bash", path), null);
+});
+
+test("tail snapshots compare by what the board shows", async () => {
+  const { sameTails } = await import("../src/terminalState.ts");
+  const t = (lines: string[], state = "working", harness: string | null = "Claude", quietSecs = 0) => ({ lines, state, harness, quietSecs }) as any;
+  assert.ok(sameTails({ A: t(["x", "y"]) }, { A: t(["x", "y"], "working", "Claude", 9) }), "quiet time alone is ignored");
+  assert.ok(!sameTails({ A: t(["x"]) }, { A: t(["x", "y"]) }));
+  assert.ok(!sameTails({ A: t(["x"]) }, { A: t(["x"], "waiting") }));
+  assert.ok(!sameTails({ A: t(["x"]) }, { A: t(["x"], "working", "Codex") }));
+  assert.ok(!sameTails({ A: t(["x"]) }, { B: t(["x"]) }));
+  assert.ok(!sameTails({}, { A: t([]) }));
+});
+
+test("live status badges and the board summary", async () => {
+  const { attentionSummary, liveStatus } = await import("../src/terminalState.ts");
+  const t = (state: string, harness: string | null) => ({ lines: [], state, harness, quietSecs: 5 }) as any;
+  assert.equal(liveStatus(t("waiting", "Claude")).label, "Claude · needs you");
+  assert.equal(liveStatus(t("plan", "Codex")).label, "Codex · plan ready");
+  assert.equal(liveStatus(t("working", null)).label, "Shell · working");
+  assert.equal(liveStatus(t("idle", null)).label, "Shell open");
+  assert.equal(liveStatus(t("idle", "Antigravity")).tone, "idle");
+  const tails = { A: t("waiting", "Claude"), B: t("plan", "Codex"), C: t("waiting", "agy"), OTHER: t("working", "Claude") };
+  assert.deepEqual(attentionSummary(tails, ["A", "B", "C", "D"]), { working: 0, waiting: 2, plan: 1, limit: 0, idle: 0 });
+});
+
+test("verify preset asks for evidence against acceptance criteria", async () => {
+  const { presetPrompt, verificationPrompt } = await import("../src/terminalState.ts");
+  const v = verificationPrompt("ID: JEF-1\nTitle: Fix login", "JEF-1");
+  assert.ok(v.startsWith("ID: JEF-1"));
+  assert.ok(v.includes("Acceptance Criteria") && v.includes("jefecito review JEF-1") && v.includes("jefecito block JEF-1"));
+  const asked: string[] = [];
+  const fmt = (m: string) => { asked.push(m); return `<${m}>`; };
+  assert.equal(presetPrompt("continuation", fmt, "JEF-1"), "<continuation>");
+  assert.ok(presetPrompt("verify", fmt, "JEF-1").startsWith("<ref>"));
+  assert.deepEqual(asked, ["continuation", "ref"]);
+});
+
+test("the last harness per ticket is remembered for resuming", async () => {
+  const { lastHarness, rememberHarness, RESUME_LAUNCHERS } = await import("../src/terminalState.ts");
+  const data: Record<string, string> = {};
+  const store = { getItem: (k: string) => data[k] ?? null, setItem: (k: string, v: string) => { data[k] = v; } };
+  rememberHarness(store, { A: { harness: "Claude" }, B: { harness: null } });
+  rememberHarness(store, { B: { harness: "Codex" } });
+  rememberHarness(store, { A: { harness: null } });
+  assert.equal(lastHarness(store, "A"), "Claude", "a quiet shell does not forget the harness");
+  assert.equal(lastHarness(store, "B"), "Codex");
+  assert.equal(lastHarness(store, "C"), null);
+  data["jefecito.lastHarness"] = "not json";
+  assert.equal(lastHarness(store, "A"), null);
+  assert.deepEqual(RESUME_LAUNCHERS.map(r => r.last), ["claude --continue", "codex resume --last", "agy --mode auto --continue"]);
+});
+
+test("terminal uses VS Code's dark palette and contrast", async () => {
+  const { TERMINAL_OPTIONS, TERMINAL_THEME } = await import("../src/terminalState.ts");
+  const keys = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"];
+  for (const k of [...keys, ...keys.map(k => "bright" + k[0].toUpperCase() + k.slice(1))]) {
+    assert.match((TERMINAL_THEME as any)[k], /^#[0-9A-F]{6}$/, k);
+  }
+  assert.equal(TERMINAL_THEME.red, "#CD3131");
+  assert.equal(TERMINAL_OPTIONS.minimumContrastRatio, 4.5);
+  assert.ok(TERMINAL_OPTIONS.allowProposedApi, "required by the Unicode 11 addon");
+});
+
+test("start, send and resume name the ticket's own conversation", async () => {
+  const { defaultHarnessKey, promptLaunchCommand, resumeCommand, startCommand } = await import("../src/terminalState.ts");
+  const id = "0ff4d9ba-ad1b-46fe-9312-669ffcab8b84";
+  assert.equal(startCommand("claude", id), `claude --session-id ${id}`);
+  assert.equal(startCommand("agy", ""), "agy --mode auto");
+  assert.equal(startCommand("codex"), "codex");
+  assert.ok(promptLaunchCommand("claude", "powershell.exe", "C:/p.md", id)!.startsWith(`claude --session-id ${id} '`));
+  assert.ok(promptLaunchCommand("agy", "powershell.exe", "C:/p.md", id)!.startsWith("agy --mode auto -i '"), "only Claude can take a chosen id");
+
+  assert.equal(resumeCommand("claude", id), `claude --resume ${id}`);
+  assert.equal(resumeCommand("codex", id), `codex resume ${id}`);
+  assert.equal(resumeCommand("agy", id), `agy --mode auto --conversation ${id}`);
+  assert.equal(resumeCommand("agy", null), "agy --mode auto --continue", "unknown id: the folder's most recent");
+  assert.equal(resumeCommand("claude", "x; rm -rf /"), "claude --continue", "ids that are not plain are never typed");
+
+  const s = (harness: string) => ({ harness, sessionId: "", taskId: "T", cwd: "", startedAt: "", updatedAt: "", source: "" });
+  assert.equal(defaultHarnessKey([s("agy"), s("claude")], "Claude"), "agy", "the ticket's latest recorded session wins");
+  assert.equal(defaultHarnessKey([], "Codex"), "codex");
+  assert.equal(defaultHarnessKey([], null), "claude");
+});
+
+test("clipboard shortcuts go to the browser, other keys to the shell", () => {
+  const k = (key: string, mods: { ctrl?: boolean; shift?: boolean; alt?: boolean; meta?: boolean } = {}, type = "keydown") =>
+    ({ type, key, ctrlKey: !!mods.ctrl, shiftKey: !!mods.shift, altKey: !!mods.alt, metaKey: !!mods.meta });
+  assert.equal(clipboardKey(k("v", { ctrl: true }), false), "paste", "Ctrl+V pastes instead of sending ^V");
+  assert.equal(clipboardKey(k("V", { ctrl: true, shift: true }), false), "paste");
+  assert.equal(clipboardKey(k("Insert", { shift: true }), false), "paste");
+  assert.equal(clipboardKey(k("c", { ctrl: true }), true), "copy", "Ctrl+C copies a selection");
+  assert.equal(clipboardKey(k("c", { ctrl: true }), false), null, "Ctrl+C without a selection still interrupts");
+  assert.equal(clipboardKey(k("C", { ctrl: true, shift: true }), false), "copy");
+  assert.equal(clipboardKey(k("v", { ctrl: true }, "keyup"), false), null);
+  assert.equal(clipboardKey(k("v", { ctrl: true, alt: true }), false), null, "Ctrl+Alt+V stays with the shell");
+  assert.equal(clipboardKey(k("v"), false), null);
+});
+
+test("a paste without text is an image for the harness", () => {
+  assert.equal(pasteHasText(["text/plain"]), true);
+  assert.equal(pasteHasText(["Files", "image/png"]), false);
+  assert.equal(pasteHasText([]), false);
+});
+
+test("a stuck harness hands over to Claude, or to Codex when Claude is stuck", () => {
+  assert.equal(handoffTarget("agy"), "claude");
+  assert.equal(handoffTarget("codex"), "claude");
+  assert.equal(handoffTarget("claude"), "codex");
+});
+
+test("the hand-off message keeps the ticket prompt and points at the saved conversation", () => {
+  const m = handoffPrompt("Continue PLA-1.\n", "C:/db/handoffs/PLA-1-agy.md", "Antigravity");
+  assert.ok(m.startsWith("Continue PLA-1.\n\n## Hand-off"));
+  assert.ok(m.includes("previous agent (Antigravity)"));
+  assert.ok(m.includes("\n\nC:/db/handoffs/PLA-1-agy.md\n\n"));
+  assert.ok(m.includes("Do not redo finished work"));
+});
+
+test("a limit shows on the card and counts on the board", () => {
+  const t = { lines: ["You've hit your usage limit"], state: "limit" as const, quietSecs: 30, harness: "Antigravity" };
+  assert.equal(liveStatus(t).label, "Antigravity · limit reached");
+  assert.match(liveStatus(t).title, /hand the ticket/);
+  assert.equal(attentionSummary({ A: t }, ["A"]).limit, 1);
+});
+
+test("a launch first stops a harness that would swallow the command", async () => {
+  const sent: string[] = [];
+  let running: string | null = "Antigravity";
+  const stopped = await freeShell(async () => running, async k => { sent.push(k); if (sent.length === 2) running = null; }, async () => {});
+  assert.equal(stopped, "Antigravity");
+  assert.deepEqual(sent, ["\x03", "\x03"]);
+});
+
+test("an idle shell gets no extra keys", async () => {
+  const sent: string[] = [];
+  assert.equal(await freeShell(async () => null, async k => { sent.push(k); }, async () => {}), null);
+  assert.deepEqual(sent, []);
+});
+
+test("a harness that will not exit blocks the launch", async () => {
+  const sent: string[] = [];
+  await assert.rejects(freeShell(async () => "Antigravity", async k => { sent.push(k); }, async () => {}), /still running .* nothing was sent/);
+  assert.deepEqual(sent, ["\x03", "\x03", "/quit\r"]);
+});

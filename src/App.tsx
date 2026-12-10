@@ -3,6 +3,18 @@ import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
 import { BoardStats, CopyMode, DetailTab, GitCommit, PRIORITIES, Priority, Project, ProjectStatus, Task, TaskApproval, TaskEvent, TaskPlan } from "./types";
 import { TicketTracePanel } from "./TicketTracePanel";
+import { TabStrip } from "./TabStrip";
+import { escLeavesFullView } from "./tabStripState";
+import { DEFAULT_PANEL_WIDTH, PANEL_WIDTH_KEY, clampPanelWidth, parseSavedWidth, widthFromPointer } from "./panelWidth";
+import { PriorityBadge } from "./PriorityBadge";
+import { PRIORITY_LABELS } from "./priority";
+import { TerminalPanel } from "./TerminalPanel";
+import { rememberTab, tabForTicket } from "./detailTabMemory";
+import { isEditingField, LIVE_REFRESH_MS, liveRefreshAction } from "./liveRefresh";
+import { BOARD_FEATURES, BOARD_PRESETS, BoardFeature, featureEnabled, findPreset, presetSummary, visibleDetailTabs } from "./boardPresets";
+import { APP_MODE_KEY, APP_MODES, AppMode, MODE_CHOICES, modeCopy, needsModeChoice, parseAppMode, showsDevChrome, suggestedMode, withAppMode } from "./appMode";
+import { attentionSummary, liveStatus, presetPrompt, PREVIEW_LINE_CHOICES, rememberHarness, sameTails, TerminalTail, withRunning } from "./terminalState";
+import { ScreensPanel } from "./ScreensPanel";
 import { GraphMode, GraphView } from "./GraphView";
 import { EpicPanel } from "./EpicPanel";
 import { InboxView } from "./InboxView";
@@ -23,10 +35,17 @@ import {
 } from "./viewState";
 import { renderMarkdown } from "./markdown";
 import { PlanMarkdown } from "./PlanMarkdown";
+import { RestoreTerminalsDialog } from "./RestoreTerminalsDialog";
+import { AiUsagePanel } from "./AiUsagePanel";
+import { SessionUsage, summarizeUsage } from "./aiUsage";
+import { byIdMap, CARD_KINDS, CardKind, filterByKind, loadShowKinds, parentLabel, saveShowKinds, SHOW_ALL, ShowKinds, subtasksOf } from "./cardFilter";
 import { buildLatestUpdates, COPY_MODE_INFO, copyModeTooltip, formatRelativeTime, formatTaskCopyText, isCommitLinkedToTask } from "./ticketUpdates";
 import { ColumnMigrationItem, computeColumnMigrations, moveWorkflowStatus, normalizeWorkflowStatuses } from "./workflowMigration";
-import { buildNewTaskInput, EMPTY_STORED_DRAFT, hasDraftText, NEW_TASK_CREATE_MORE_KEY, NEW_TASK_DRAFT_KEY, parseStoredDraft } from "./newTask";
+import { addPendingImage, buildNewTaskInput, EMPTY_STORED_DRAFT, hasDraftText, imageFiles, NEW_TASK_CREATE_MORE_KEY, NEW_TASK_DRAFT_KEY, parseStoredDraft, PendingImage } from "./newTask";
 
+function modeLabel(m: AppMode): string {
+  return APP_MODES.find(x => x.key === m)?.label || m;
+}
 function readLocal(key: string): string | null {
   try { return window.localStorage.getItem(key); } catch { return null; }
 }
@@ -105,6 +124,10 @@ export default function App() {
   const [layout, setLayout] = useState<TaskLayout>("board");
   const [groupBy, setGroupBy] = useState<BoardGroupBy>("none");
   const [epicFilter, setEpicFilter] = useState<EpicFilterValue>("all");
+  /** Which kinds of ticket the board shows (epics, tasks, subtasks), saved per board. */
+  const [showKinds, setShowKinds] = useState<ShowKinds>(SHOW_ALL);
+  /** Cards whose subtask list is open while subtasks are hidden from the board. */
+  const [openSubtasks, setOpenSubtasks] = useState<Set<string>>(new Set());
   const [graphInitialMode, setGraphInitialMode] = useState<GraphMode>("flight");
   const [graphModeVersion, setGraphModeVersion] = useState(0);
   const [collapsedLanes, setCollapsedLanes] = useState<Record<string, boolean>>({});
@@ -116,11 +139,15 @@ export default function App() {
   const [err, setErr] = useState("");
   const [storedDraft] = useState(() => parseStoredDraft(readLocal(NEW_TASK_DRAFT_KEY)));
   const [newTitle, setNewTitle] = useState(storedDraft.title);
-  const [newPriority, setNewPriority] = useState("P2");
+  const [newPriority, setNewPriority] = useState<Priority>("normal");
   const [newStatus, setNewStatus] = useState<string>("ready");
   const [newRepo, setNewRepo] = useState("");
   const [newDescription, setNewDescription] = useState(storedDraft.description);
   const [newAcceptance, setNewAcceptance] = useState(storedDraft.acceptance);
+  // Images for the new ticket: kept in memory only (not in the stored draft) and saved to its Screens tab on create.
+  const [newImages, setNewImages] = useState<PendingImage[]>([]);
+  const [newImageError, setNewImageError] = useState("");
+  const newImageInput = useRef<HTMLInputElement>(null);
   const [showNewAcceptance, setShowNewAcceptance] = useState(Boolean(storedDraft.acceptance.trim()));
   const [createMore, setCreateMore] = useState(() => readLocal(NEW_TASK_CREATE_MORE_KEY) === "1");
   const [showWorkflow, setShowWorkflow] = useState(false);
@@ -139,10 +166,56 @@ export default function App() {
   const [gitHistory, setGitHistory] = useState<GitCommit[]>([]);
   const [showHistoryDetail, setShowHistoryDetail] = useState(false);
   const [detailTab, setDetailTab] = useState<DetailTab>("details");
+  // Each ticket opens on the tab last chosen on it (Details if none), not on whatever the previous ticket showed.
+  const chooseTab = (tab: DetailTab, taskId: string | null = selectedId) => {
+    if (taskId) rememberTab(localStorage, taskId, tab);
+    setDetailTab(tab);
+  };
+  useEffect(() => { if (selectedId) setDetailTab(tabForTicket(localStorage, selectedId, visibleDetailTabs(boardView))); }, [selectedId]); // eslint-disable-line
+  const [detailFull, setDetailFull] = useState(false); // ticket panel fills the window
+  const [panelWidth, setPanelWidth] = useState(() => parseSavedWidth(localStorage.getItem(PANEL_WIDTH_KEY), window.innerWidth));
+  const [resizingPanel, setResizingPanel] = useState(false);
+  const layoutRef = useRef<HTMLDivElement>(null);
+  useEffect(() => { localStorage.setItem(PANEL_WIDTH_KEY, String(panelWidth)); }, [panelWidth]);
+  useEffect(() => {
+    const onResize = () => setPanelWidth(w => clampPanelWidth(w, window.innerWidth));
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  const startPanelResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    const right = layoutRef.current?.getBoundingClientRect().right ?? window.innerWidth;
+    e.preventDefault();
+    setResizingPanel(true);
+    const move = (ev: PointerEvent) => setPanelWidth(widthFromPointer(ev.clientX, right, window.innerWidth));
+    const up = () => { setResizingPanel(false); window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
+  const [runningTerminals, setRunningTerminals] = useState<string[]>([]);
+  const [terminalTails, setTerminalTails] = useState<Record<string, TerminalTail>>({});
+  /** The startup question about terminals that outlived the last Jefecito; asked once per launch. */
+  const [restoreOpen, setRestoreOpen] = useState(true);
+  const [screenCount, setScreenCount] = useState(0);
   const [plan, setPlan] = useState<TaskPlan | null>(null);
   const [planDraft, setPlanDraft] = useState<string | null>(null); // null = viewing, string = editing
   const [planSaving, setPlanSaving] = useState(false);
   const [planFull, setPlanFull] = useState(false); // full-window reading view of the plan
+  useEffect(() => { if (!selectedId) setDetailFull(false); }, [selectedId]);
+  useEffect(() => {
+    if (!detailFull) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.shiftKey) return;
+      const t = e.target as HTMLElement | null;
+      const ok = escLeavesFullView({
+        inTerminal: !!t?.closest?.(".terminal-host"),
+        inEditable: !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable),
+        overlayOpen: planFull || !!document.querySelector(".screens-viewer, .terminal-panel.expanded"),
+      });
+      if (ok) setDetailFull(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [detailFull, planFull]);
   const selectedIdRef = useRef<string | null>(null); // drops plan responses for a ticket no longer selected
   const planHtml = useMemo(() => (plan?.content.trim() ? renderMarkdown(plan.content) : ""), [plan]);
   const [updatesFilter, setUpdatesFilter] = useState<"all"|"note"|"status"|"commit"|"gate">("all");
@@ -154,9 +227,14 @@ export default function App() {
   const [projectName, setProjectName] = useState("");
   const [projectPrefix, setProjectPrefix] = useState("");
   const [projectPaths, setProjectPaths] = useState("");
+  const [newBoardPreset, setNewBoardPreset] = useState("ecosystem");
+  const [presetNotice, setPresetNotice] = useState("");
+  /** The preset picker opened from board settings, so the column list keeps the settings window to itself. */
+  const [showPresetPicker, setShowPresetPicker] = useState(false);
   const [newPathInput, setNewPathInput] = useState("");
   const [copiedId, setCopiedId] = useState("");
   const [copyMode, setCopyMode] = useState<CopyMode>("prompt");
+  const [showCopyPreview, setShowCopyPreview] = useState(false); // prompt text is long: shown on request
   const [noteDraft, setNoteDraft] = useState("");
   const activeDragRef = useRef<{ type: "task" | "tab" | "col" | null; id: string | null }>({ type: null, id: null });
   const [dragId, setDragId] = useState<string | null>(null);
@@ -197,7 +275,7 @@ export default function App() {
   const [bulkDrafts, setBulkDrafts] = useState<BulkDraftTicket[]>([]);
   const [bulkExistingTasks, setBulkExistingTasks] = useState<Task[]>([]);
   const [bulkDefaultStatus, setBulkDefaultStatus] = useState("ready");
-  const [bulkDefaultPriority, setBulkDefaultPriority] = useState<Priority>("P2");
+  const [bulkDefaultPriority, setBulkDefaultPriority] = useState<Priority>("normal");
   const [bulkDefaultRepo, setBulkDefaultRepo] = useState("");
   const [bulkSkipDuplicates, setBulkSkipDuplicates] = useState(true);
   const [bulkExpandedRowId, setBulkExpandedRowId] = useState<string | null>(null);
@@ -239,6 +317,20 @@ export default function App() {
 
   const selected = useMemo(() => tasks.find(t => t.id === selectedId) || allProjectTasks.find(t => t.id === selectedId) || null, [tasks, allProjectTasks, selectedId]);
   const activeProject = useMemo(() => projects.find(p => p.id === activeProjectId) || projects[0] || null, [projects, activeProjectId]);
+  // Simple boards switch features off (see boardPresets.ts); hidden views fall back to ones that exist.
+  // The app mode (appMode.ts) hides dev features on every board, on top of the board's own switches.
+  const [appMode, setAppModeState] = useState<AppMode>(() => parseAppMode(readLocal(APP_MODE_KEY)));
+  const setAppMode = (m: AppMode) => { writeLocal(APP_MODE_KEY, m); setAppModeState(m); setAskAppMode(false); };
+  const [askAppMode, setAskAppMode] = useState(() => needsModeChoice(readLocal(APP_MODE_KEY)));
+  const boardView = useMemo(() => withAppMode(activeProject, appMode), [activeProject, appMode]);
+  const devChrome = showsDevChrome(appMode);
+  const feat = (k: BoardFeature) => featureEnabled(boardView, k);
+  useEffect(() => {
+    if (!devChrome && repoFilter !== "all") setRepoFilter("all");
+    if (!visibleDetailTabs(boardView).includes(detailTab)) setDetailTab("details");
+    if ((scope === "epics" && !feat("epics")) || (scope === "delivery" && !feat("git"))) setScope("tasks");
+    if (groupBy === "epic" && !feat("epics")) setGroupBy("none");
+  }, [boardView, devChrome, detailTab, scope, groupBy]); // eslint-disable-line
   const statuses = useMemo(() => (activeProject?.statuses?.length ? [...activeProject.statuses].sort((a,b)=>a.position-b.position) : DEFAULT_STATUSES), [activeProject]);
   const smap = useMemo(() => statusMap(statuses), [statuses]);
   const boardStatuses = useMemo(() => statuses.map(s=>s.key), [statuses]);
@@ -255,6 +347,7 @@ export default function App() {
     setCopyColumnsNotice("");
     setWorkflowCopiedFromName("");
     setPendingMigration(null);
+    setPresetNotice("");
     setShowWorkflow(true);
   }
 
@@ -309,7 +402,7 @@ export default function App() {
     setBulkParseError("");
     setBulkDrafts([]);
     setBulkDefaultStatus(defStatus);
-    setBulkDefaultPriority("P2");
+    setBulkDefaultPriority("normal");
     setBulkDefaultRepo(defRepo);
     setBulkSkipDuplicates(true);
     setBulkExpandedRowId(null);
@@ -408,6 +501,54 @@ export default function App() {
   }
 
   useEffect(() => { refresh(); }, []); // eslint-disable-line
+  // Agents change tickets from their terminals (CLI / local API); reload the board when the data changes.
+  const selectedRef = useRef<string | null>(null);
+  selectedRef.current = selectedId;
+  useEffect(() => {
+    let live = true;
+    let last: string | null = null;
+    let deferred = false;
+    const tick = async () => {
+      try {
+        const stamp = await api.dataStamp();
+        if (!live) return;
+        const typing = isEditingField(document.activeElement as any);
+        const action = deferred && !typing ? "reload" : liveRefreshAction(last, stamp, typing);
+        last = stamp;
+        if (action === "defer") { deferred = true; return; }
+        if (action === "reload") { deferred = false; await refresh(selectedRef.current); }
+      } catch { /* the next tick retries */ }
+    };
+    tick();
+    const timer = setInterval(tick, LIVE_REFRESH_MS);
+    return () => { live = false; clearInterval(timer); };
+  }, []); // eslint-disable-line
+  useEffect(() => { api.terminalList().then(setRunningTerminals).catch(() => {}); }, [selectedId]);
+
+  // AI usage panel (Advanced mode, boards with Terminal & agents): poll the agents' own files every minute.
+  const showAiUsage = appMode === "advanced" && feat("terminal");
+  const [aiUsage, setAiUsage] = useState<SessionUsage[]>([]);
+  useEffect(() => {
+    if (!showAiUsage) return;
+    let live = true;
+    const load = () => api.aiUsage().then(r => { if (live) setAiUsage(r); }).catch(() => {});
+    load();
+    const id = window.setInterval(load, 60_000);
+    return () => { live = false; window.clearInterval(id); };
+  }, [showAiUsage]);
+  const aiUsageRows = useMemo(() => summarizeUsage(aiUsage, terminalTails), [aiUsage, terminalTails]);
+  // Board cards show each running terminal's live status and, if the board wants, its last lines.
+  const previewLines = activeProject?.terminalPreviewLines ?? 3;
+  useEffect(() => {
+    let live = true;
+    const tick = () => api.terminalTails(previewLines)
+      .then(t => { if (!live) return; rememberHarness(localStorage, t); setTerminalTails(prev => (sameTails(prev, t) ? prev : t)); })
+      .catch(() => {});
+    tick();
+    const timer = setInterval(tick, 2000);
+    return () => { live = false; clearInterval(timer); };
+  }, [previewLines]);
+  useEffect(() => { setScreenCount(0); if (selectedId) api.listTaskScreens(selectedId).then(s => setScreenCount(s.length)).catch(() => {}); }, [selectedId]);
   useEffect(() => { const t = setTimeout(() => refresh(), 150); return () => clearTimeout(t); }, [q, repoFilter, activeProjectId]); // eslint-disable-line
 
   useEffect(() => {
@@ -430,6 +571,26 @@ export default function App() {
     setNewDescription(EMPTY_STORED_DRAFT.description);
     setNewAcceptance(EMPTY_STORED_DRAFT.acceptance);
     setShowNewAcceptance(false);
+    setNewImages([]);
+    setNewImageError("");
+  }
+
+  async function addNewTaskImages(files: File[]) {
+    let list = newImages;
+    let error = "";
+    for (const f of files) {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const r = new FileReader();
+        r.onload = () => resolve(String(r.result));
+        r.onerror = () => reject(r.error);
+        r.readAsDataURL(f);
+      });
+      const res = addPendingImage(list, { name: f.name || "pasted image", dataUrl, bytes: f.size });
+      list = res.list;
+      error = res.error || error;
+    }
+    setNewImages(list);
+    setNewImageError(error);
   }
 
   async function selectTask(id: string) {
@@ -527,7 +688,13 @@ export default function App() {
     if (!input) return;
     try {
       const t = await api.createTask(input);
+      const images = feat("screens") ? newImages : [];
       discardNewTaskDraft();
+      const failed: string[] = [];
+      for (const img of images) {
+        try { await api.addTaskScreenData(t.id, img.dataUrl, "other", "", "new-task"); } catch { failed.push(img.name); }
+      }
+      if (failed.length) setErr(`${t.id} was created, but ${failed.length} image(s) could not be saved: ${failed.join(", ")}`);
       if (createMore) {
         // Keep priority/status/repo for the next one and put the cursor back in Title.
         showToast(`Created ${t.id}`);
@@ -539,12 +706,51 @@ export default function App() {
     } catch (e: any) { setErr(String(e?.message || e)); }
   }
 
+  /** Saves a preset's workflow rules, feature switches and card preview on a board (columns are separate). */
+  async function applyPresetSettings(projectId: string, presetKey: string) {
+    const bp = findPreset(presetKey);
+    if (!bp) return;
+    const wf = bp.workflow ? WORKFLOW_PRESETS[bp.workflow] : null;
+    await api.setProjectWorkflowPolicy(projectId, wf?.policy || "", bp.workflow || "custom", wf?.devBranch || "", wf?.protectedBranches || "");
+    await api.setProjectTerminalPreview(projectId, bp.terminalPreviewLines);
+    await api.setProjectBoard(projectId, bp.key, bp.disabledFeatures);
+  }
+
+  /** Board settings: apply a preset now; its columns go through the usual review / move-tickets step. */
+  async function applyBoardPreset(presetKey: string) {
+    const bp = findPreset(presetKey);
+    if (!bp || !activeProject) return;
+    try {
+      await applyPresetSettings(activeProject.id, bp.key);
+      setWorkflowDraft(bp.columns.map(c => ({ ...c })));
+      setWorkflowCopiedFromName(`${bp.label} preset`);
+      setPresetNotice(`Applied "${bp.label}": workflow rules and features are saved. Its ${bp.columns.length} columns are loaded below; review them, then move existing tickets.`);
+      setShowPresetPicker(false);
+      await refresh(selectedId);
+    } catch (e: any) { setErr(String(e?.message || e)); }
+  }
+
+  async function toggleBoardFeature(key: BoardFeature, on: boolean) {
+    if (!activeProject) return;
+    const current = activeProject.disabledFeatures || [];
+    const next = on ? current.filter(f => f !== key) : [...current, key];
+    try {
+      const p = await api.setProjectBoard(activeProject.id, activeProject.boardPreset || "", next);
+      if (p) setProjects(ps => ps.map(x => (x.id === p.id ? p : x)));
+    } catch (e: any) { setErr(String(e?.message || e)); }
+  }
+
   async function createProject() {
     const name = projectName.trim(); if (!name) return;
     try {
       const paths = projectPaths.split(/[\n,]/).map(s=>s.trim()).filter(Boolean);
       const ticketPrefix = sanitizePrefix(projectPrefix) || suggestPrefixFromName(name);
       const p = await api.createProject({ name, paths, ticketPrefix });
+      const bp = findPreset(newBoardPreset);
+      if (bp) {
+        await api.setProjectStatuses(p.id, bp.columns);
+        await applyPresetSettings(p.id, bp.key);
+      }
       setProjectName(""); setProjectPrefix(""); setProjectPaths(""); setShowProjectForm(false);
       await api.setActiveProject(p.id);
       await refresh(null, p.id);
@@ -650,9 +856,19 @@ export default function App() {
     [scope, layout, tasks, statuses, approvals],
   );
   const visible = useMemo(
-    () => filterTasksByEpic(scopedTasks, projectTasks, epicFilter),
-    [scopedTasks, projectTasks, epicFilter],
+    () => filterByKind(filterTasksByEpic(scopedTasks, projectTasks, epicFilter), projectTasks, showKinds),
+    [scopedTasks, projectTasks, epicFilter, showKinds],
   );
+  const taskById = useMemo(() => byIdMap(projectTasks), [projectTasks]);
+  const doneStatusKeys = useMemo(() => new Set(statuses.filter(s => s.isDone).map(s => s.key)), [statuses]);
+  useEffect(() => {
+    if (activeProject?.id) setShowKinds(loadShowKinds(activeProject.id));
+  }, [activeProject?.id]);
+  const setShowKind = (key: CardKind, on: boolean) => {
+    const next = { ...showKinds, [key]: on };
+    setShowKinds(next);
+    if (activeProject?.id) saveShowKinds(activeProject.id, next);
+  };
   const inboxItems = useMemo(() => {
     const items = buildInboxItems(tasks, statuses, approvals);
     if (epicFilter === "all") return items;
@@ -681,6 +897,7 @@ export default function App() {
     { name: "Rename project", hint: "workspace", run: () => { const p=projects.find(x=>x.id===activeProjectId); setRenameValue(p?.name||""); setShowRenameProject(true); } },
     { name: "Project paths / location", hint: "folder ref", run: () => setShowProjectPaths(true) },
     { name: "Board settings: Configure columns & workflow", hint: "settings/columns", run: openBoardSettings },
+    ...APP_MODES.map(m => ({ name: `App mode: ${m.label}`, hint: m.hint, run: () => setAppMode(m.key) })),
     { name: "Open logs folder", hint: "jefecito.log / diagnostics", run: () => api.openLogsFolder() },
     { name: "View: Inbox", hint: "gates/blocked/triage", run: () => setScope("inbox") },
     { name: "View: Now", hint: "in-motion", run: () => setScope("now") },
@@ -697,7 +914,7 @@ export default function App() {
   ].filter(c => c.name.toLowerCase().includes(paletteQ.toLowerCase()));
 
   return (
-    <div className="app" onClick={() => { if(paletteOpen) setPaletteOpen(false); if(tabContextMenu) setTabContextMenu(null); }}>
+    <div className={`app mode-${appMode}`} onClick={() => { if(paletteOpen) setPaletteOpen(false); if(tabContextMenu) setTabContextMenu(null); }}>
       <div
         className="project-tabs-strip"
         onDragOver={e => {
@@ -796,12 +1013,19 @@ export default function App() {
       </div>
 
       <div className="topbar" onClick={e => e.stopPropagation()}>
-        <div className="brand"><span className="brand-mark" /> Jefecito <small>command board</small></div>
-        <div className="search"><input placeholder="Search tasks, id, repo...  (Ctrl+K)" value={q} onChange={e => setQ(e.target.value)} /></div>
+        <div className="brand"><span className="brand-mark" /> Jefecito <small>{modeCopy(appMode).subtitle}</small></div>
+        <div className="seg-toggle app-mode-toggle" role="group" aria-label="App mode">
+          {APP_MODES.map(m => (
+            <button key={m.key} type="button" className={appMode === m.key ? "active" : ""} title={m.hint} onClick={() => setAppMode(m.key)}>{m.label}</button>
+          ))}
+        </div>
+        <div className="search"><input placeholder={modeCopy(appMode).searchPlaceholder} value={q} onChange={e => setQ(e.target.value)} /></div>
+        {devChrome && (
         <select value={repoFilter} onChange={e => setRepoFilter(e.target.value)}>
           <option value="all">All repos</option>
           {repos.map(r => <option key={r} value={r}>{relRepo(r)}</option>)}
         </select>
+        )}
         {(epicSummaries.length > 0 || epicFilter !== "all") && (
           <select value={epicFilter} onChange={e => setEpicFilter(e.target.value)} title="Filter by epic">
             <option value="all">All epics</option>
@@ -814,12 +1038,12 @@ export default function App() {
           </select>
         )}
         <button className="ghost" onClick={() => openBoardSettings()} title="Configure board columns & workflow">⚙ Settings</button>
-        <button className="ghost" onClick={() => setShowProjectPaths(true)}>Paths</button>
+        {devChrome && <button className="ghost" onClick={() => setShowProjectPaths(true)}>Paths</button>}
         <button className="ghost" onClick={() => openBulkAdd()} title="Mass add or import tickets from list, Markdown, CSV, or JSON">+ Bulk</button>
         <button className="primary" onClick={() => setShowNewTask(true)}>+ Task</button>
       </div>
 
-      <div className={`layout ${selected ? "" : "no-detail"}`}>
+      <div ref={layoutRef} className={`layout ${selected ? "" : "no-detail"} ${resizingPanel ? "resizing" : ""}`} style={{ ["--detail-w" as any]: `${panelWidth}px` }}>
         <aside className="rail">
           {([
             ["inbox", "Inbox", railCounts.inbox, railCounts.inboxGates > 0 ? `${railCounts.inboxGates} confirmation gate(s) waiting` : "Confirmation gates, blocked tickets, and untriaged backlog"],
@@ -827,7 +1051,7 @@ export default function App() {
             ["epics", "Epics", railCounts.epics, "Feature rollups and child task progress"],
             ["tasks", "Tasks", railCounts.tasks, "All open tickets (switch between Board and List in header)"],
             ["delivery", "Delivery", null, "In flight, promotion matrix, and commit graph across repos"],
-          ] as const).map(([k, label, count, hint]) => (
+          ] as const).filter(([k]) => (k !== "epics" || feat("epics")) && (k !== "delivery" || feat("git"))).map(([k, label, count, hint]) => (
             <button
               key={k}
               className={`nav-item ${scope === k ? "active" : ""}`}
@@ -852,6 +1076,12 @@ export default function App() {
             <span className="nav-count">{railCounts.archive}</span>
           </button>
           {err && <div style={{marginTop:8, padding:8, border:"1px solid #E8B4AE", background:"#FDF1EF", color:"#8A1C13", borderRadius:4, fontSize:11}}>{err}</div>}
+          {showAiUsage && (
+            <AiUsagePanel
+              rows={aiUsageRows}
+              onOpenTask={id => { rememberTab(localStorage, id, "terminal"); setSelectedId(id); setDetailTab("terminal"); }}
+            />
+          )}
         </aside>
 
         <main className="main">
@@ -862,6 +1092,19 @@ export default function App() {
               {scope === "epics" && <span className="pill">{railCounts.epics} active</span>}
               {(scope === "now" || scope === "tasks" || scope === "archive") && <span className="pill">{visible.length} tasks</span>}
               <span className="pill">{activeProject?.name || "Project"}</span>
+              {feat("terminal") && (() => {
+                const c = attentionSummary(terminalTails, tasks.map(t => t.id));
+                if (!c.working && !c.waiting && !c.plan && !c.limit && !c.idle) return null;
+                return (
+                  <span className="live-summary" title="Live status of this board's ticket terminals">
+                    {c.limit > 0 && <span className="live-badge limit" title="Stopped at a usage or rate limit: hand these tickets to another harness">{c.limit} at limit</span>}
+                    {c.waiting > 0 && <span className="live-badge waiting">{c.waiting} need you</span>}
+                    {c.plan > 0 && <span className="live-badge plan">{c.plan} plan ready</span>}
+                    {c.working > 0 && <span className="live-badge working">{c.working} working</span>}
+                    {c.idle > 0 && <span className="live-badge idle">{c.idle} idle</span>}
+                  </span>
+                );
+              })()}
               {epicFilter !== "all" && (
                 <span className="pill" style={{ borderColor: "#D6BCFA", color: "#6B46C1", display: "inline-flex", alignItems: "center", gap: 4 }}>
                   {epicFilter === "__standalone__" ? "Standalone" : `Epic: ${activeEpic?.id || epicFilter}`}
@@ -885,7 +1128,7 @@ export default function App() {
                     <button type="button" className={layout === "board" ? "active" : ""} onClick={() => setLayout("board")}>Board</button>
                     <button type="button" className={layout === "list" ? "active" : ""} onClick={() => setLayout("list")}>List</button>
                   </div>
-                  {layout === "board" && epicSummaries.length > 0 && (
+                  {layout === "board" && epicSummaries.length > 0 && feat("epics") && (
                     <button
                       type="button"
                       className={groupBy === "epic" ? "primary" : "ghost"}
@@ -897,6 +1140,17 @@ export default function App() {
                     </button>
                   )}
                 </>
+              )}
+              {(scope === "tasks" || scope === "now") && (
+                <div className="show-kinds" role="group" aria-label="Show on the board">
+                  <span className="muted">Show</span>
+                  {CARD_KINDS.filter(k => k.key !== "epic" || feat("epics")).map(k => (
+                    <label key={k.key}>
+                      <input type="checkbox" checked={showKinds[k.key]} onChange={e => setShowKind(k.key, e.target.checked)} />
+                      {k.label}
+                    </label>
+                  ))}
+                </div>
               )}
               <button className="ghost" onClick={() => { setPaletteOpen(true); setPaletteQ(""); }}>Ctrl+K</button>
             </div>
@@ -996,15 +1250,57 @@ export default function App() {
                       </div>
                     );
                   })()}
+                  {!showKinds.subtask && t.kind !== "epic" && (() => {
+                    const sub = subtasksOf(t.id, projectTasks, s => doneStatusKeys.has(s));
+                    if (!sub.items.length) return null;
+                    const open = openSubtasks.has(t.id);
+                    return (
+                      <div className="subtask-chip-wrap">
+                        <button
+                          type="button"
+                          className="subtask-chip"
+                          aria-expanded={open}
+                          onClick={e => {
+                            e.stopPropagation();
+                            setOpenSubtasks(prev => { const n = new Set(prev); if (open) n.delete(t.id); else n.add(t.id); return n; });
+                          }}
+                        >
+                          {open ? "▾" : "▸"} {sub.items.length} subtask{sub.items.length === 1 ? "" : "s"} · {sub.done} done
+                        </button>
+                        {open && (
+                          <ul className="subtask-list">
+                            {sub.items.map(s => (
+                              <li key={s.id} className={doneStatusKeys.has(s.status) ? "done" : ""} onClick={e => { e.stopPropagation(); selectTask(s.id); }} title={`Open ${s.id}`}>
+                                <span className="mono muted">{s.id}</span> {s.title}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    );
+                  })()}
                   <div className="card-meta">
-                    {t.parentId && groupBy !== "epic" && <span className="mono" title={`Part of ${t.parentId}${projectTasks.find(x=>x.id===t.parentId)?.title ? ": " + projectTasks.find(x=>x.id===t.parentId)?.title : ""}`} style={{color:"#7c3aed"}}>↳ {t.parentId}</span>}
-                    <span className={`badge ${t.priority.toLowerCase()}`}>{t.priority}</span>
+                    {t.parentId && groupBy !== "epic" && <span className="card-parent" title={`Part of ${t.parentId}${taskById.get(t.parentId)?.title ? ": " + taskById.get(t.parentId)?.title : ""}`}>{parentLabel(t, taskById)}</span>}
+                    <PriorityBadge priority={t.priority} quiet />
                     <span className="mono">{t.id}</span>
-                    {t.repoPath && <span title={t.repoPath}>{relRepo(t.repoPath)}</span>}
-                    {t.branch && <span className="mono" title={t.branch}>⎇ {t.branch}</span>}
+                    {feat("git") && t.repoPath && <span title={t.repoPath}>{relRepo(t.repoPath)}</span>}
+                    {feat("git") && t.branch && <span className="mono" title={t.branch}>⎇ {t.branch}</span>}
                     {isOrphan && <span className="badge" style={{borderColor:"#F2C6C2",background:"#FFF1F0",color:"#B42318"}}>{t.status}</span>}
                   </div>
                   {t.claimedBy && <div className="card-meta"><span className="badge" style={{borderColor:"#F0C9B5",background:"#FFF4ED",color:"#9A3412"}}>claimed: {t.claimedBy}</span></div>}
+                  {feat("terminal") && terminalTails[t.id] && (() => {
+                    const tail = terminalTails[t.id];
+                    const st = liveStatus(tail);
+                    const open = (e: { stopPropagation: () => void }) => { e.stopPropagation(); rememberTab(localStorage, t.id, "terminal"); setSelectedId(t.id); setDetailTab("terminal"); };
+                    return (
+                      <>
+                        <div className="card-meta"><button type="button" className={`live-badge ${st.tone}`} title={`${st.title} · click to open the terminal`} onClick={open}>{st.label}</button></div>
+                        {previewLines > 0 && tail.lines.length > 0 && (
+                          <pre className="card-term" title="Live terminal output · click to open the terminal" onClick={open}>{tail.lines.join("\n")}</pre>
+                        )}
+                      </>
+                    );
+                  })()}
                   {(() => {
                     const pending = approvals.find(a => a.taskId === t.id && a.status === "pending");
                     if (!pending) return null;
@@ -1036,7 +1332,7 @@ export default function App() {
                             {t.claimedBy && <span className="badge" style={{marginLeft:6}}>claimed</span>}
                           </td>
                           <td><span className="status-dot" style={{background:smap[t.status]?.color||"#999"}} />{smap[t.status]?.label||t.status}</td>
-                          <td><span className={`badge ${t.priority.toLowerCase()}`}>{t.priority}</span></td>
+                          <td><PriorityBadge priority={t.priority} quiet /></td>
                           <td className="mono" title={t.repoPath}>{relRepo(t.repoPath)}</td>
                           <td className="mono">{t.sourceHarness || "-"}</td>
                           <td className="mono muted">{fmtDate(t.updatedAt)}</td>
@@ -1350,13 +1646,35 @@ export default function App() {
         </main>
 
         {selected && (
-          <aside className="detail">
+          <>
+          {!detailFull && (
+            <div
+              className="detail-resizer"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize ticket panel"
+              aria-valuenow={panelWidth}
+              title="Drag to resize · double-click to reset"
+              onPointerDown={startPanelResize}
+              onDoubleClick={() => setPanelWidth(clampPanelWidth(DEFAULT_PANEL_WIDTH, window.innerWidth))}
+            />
+          )}
+          <aside className={`detail ${detailFull ? "detail-full" : ""}`}>
             <div className="detail-head" style={{alignItems:"flex-start"}}>
               <div style={{minWidth:0, flex:1}}>
                 <div className="mono muted" style={{fontSize:11, marginBottom:4}}>{selected.id}</div>
                 <h2 style={{margin:0, fontSize:16, lineHeight:1.3, wordBreak:"break-word"}}>{selected.title}</h2>
               </div>
-              <button className="ghost" title="Close" onClick={() => { setSelectedId(null); setEvents([]); }} style={{padding:"2px 8px", fontSize:18, lineHeight:1}}>×</button>
+              <div style={{display:"flex", gap:4, flexShrink:0}}>
+                <button
+                  className="ghost"
+                  title={detailFull ? "Back to the side panel (Esc)" : "Full view: show this ticket across the whole window"}
+                  aria-pressed={detailFull}
+                  onClick={() => setDetailFull(v => !v)}
+                  style={{padding:"2px 8px", fontSize:15, lineHeight:1}}
+                >{detailFull ? "⤡" : "⤢"}</button>
+                <button className="ghost" title="Close" onClick={() => { setSelectedId(null); setEvents([]); }} style={{padding:"2px 8px", fontSize:18, lineHeight:1}}>×</button>
+              </div>
             </div>
             {(() => {
               const taskApprovals = approvals.filter(a => a.taskId === selected.id);
@@ -1454,48 +1772,72 @@ export default function App() {
                 </>
               );
             })()}
-            <div className="detail-tabs" role="tablist" aria-label="Ticket detail sections">
+            <TabStrip activeKey={`${selected.id}:${detailTab}`} label="Ticket detail sections">
               <button
                 type="button"
                 role="tab"
                 aria-selected={detailTab === "details"}
                 className={`detail-tab ${detailTab === "details" ? "active" : ""}`}
-                onClick={() => setDetailTab("details")}
+                onClick={() => chooseTab("details")}
               >
                 <span>Details</span>
               </button>
-              <button
+              {feat("plan") && (<button
                 type="button"
                 role="tab"
                 aria-selected={detailTab === "plan"}
                 className={`detail-tab ${detailTab === "plan" ? "active" : ""}`}
-                onClick={() => setDetailTab("plan")}
+                onClick={() => chooseTab("plan")}
                 title="Plan or proposal for this ticket (Markdown)"
               >
                 <span>Plan</span>
                 {plan?.content.trim() ? <span className="detail-tab-badge">●</span> : null}
-              </button>
+              </button>)}
               <button
                 type="button"
                 role="tab"
                 aria-selected={detailTab === "updates"}
                 className={`detail-tab ${detailTab === "updates" ? "active" : ""}`}
-                onClick={() => setDetailTab("updates")}
+                onClick={() => chooseTab("updates")}
               >
-                <span>Latest Updates</span>
+                <span title="Latest Updates">Updates</span>
                 <span className="detail-tab-badge">{latestUpdates.length}</span>
               </button>
-              <button
+              {feat("git") && (<button
                 type="button"
                 role="tab"
                 aria-selected={detailTab === "git"}
                 className={`detail-tab ${detailTab === "git" ? "active" : ""}`}
-                onClick={() => setDetailTab("git")}
+                onClick={() => chooseTab("git")}
               >
-                <span>Git &amp; Log</span>
+                <span title="Git &amp; Log">Git</span>
                 <span className="detail-tab-badge">{linkedCommitCount || gitHistory.length}</span>
-              </button>
-            </div>
+              </button>)}
+              {feat("terminal") && (<button
+                type="button"
+                role="tab"
+                aria-selected={detailTab === "terminal"}
+                className={`detail-tab ${detailTab === "terminal" ? "active" : ""}`}
+                onClick={() => chooseTab("terminal")}
+                title="A shell in this ticket's repo, for running claude, agy or any harness"
+              >
+                <span>Terminal</span>
+                {terminalTails[selected.id]
+                  ? <span className={`live-badge small ${terminalTails[selected.id].state}`} title={liveStatus(terminalTails[selected.id]).title}>{liveStatus(terminalTails[selected.id]).label}</span>
+                  : runningTerminals.includes(selected.id) ? <span className="detail-tab-badge" title="Shell running">●</span> : null}
+              </button>)}
+              {feat("screens") && (<button
+                type="button"
+                role="tab"
+                aria-selected={detailTab === "screens"}
+                className={`detail-tab ${detailTab === "screens" ? "active" : ""}`}
+                onClick={() => chooseTab("screens")}
+                title="Before / after screenshots of this ticket's UI change"
+              >
+                <span>Screens</span>
+                {screenCount > 0 ? <span className="detail-tab-badge">{screenCount}</span> : null}
+              </button>)}
+            </TabStrip>
 
             {detailTab === "details" && (
               <>
@@ -1509,6 +1851,15 @@ export default function App() {
                   <button
                     type="button"
                     className="ghost"
+                    aria-expanded={showCopyPreview}
+                    title={showCopyPreview ? "Hide the text that Copy puts on the clipboard" : "Show the text that Copy puts on the clipboard"}
+                    onClick={() => setShowCopyPreview(v => !v)}
+                  >
+                    {showCopyPreview ? "Hide preview" : "Preview"}
+                  </button>
+                  {feat("gates") && (<button
+                    type="button"
+                    className="ghost"
                     title="Request a human confirmation gate for this ticket"
                     onClick={() => {
                       const sp = projects.find(p => p.id === selected.projectId);
@@ -1518,18 +1869,18 @@ export default function App() {
                     }}
                   >
                     ⏳ Gate
-                  </button>
+                  </button>)}
                 </div>
                 <div style={{fontSize:11, color:"var(--muted)", marginTop:-4}} title={COPY_MODE_INFO[copyMode].contains}>
                   <strong>Use when:</strong> {COPY_MODE_INFO[copyMode].useWhen}
                 </div>
-                <div className="field">
+                {showCopyPreview && <div className="field">
                   <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:2}}>
                     <label>{copyMode === "continuation" ? "Continuation prompt preview" : "Copy preview"}</label>
                     <span className="pill" style={{fontSize:9,color:"#137333",borderColor:"#CEEAD6",background:"#E6F4EA",fontWeight:600}}>● Live Synced</span>
                   </div>
                   <textarea rows={copyMode === "continuation" ? 9 : 6} readOnly className="mono" value={taskRef(selected, copyMode)} style={{fontSize:11, whiteSpace:"pre-wrap"}} />
-                </div>
+                </div>}
                 <div className="grid2">
                   <div className="field"><label>Status</label>
                     <select value={selected.status} onChange={e => patch(selected.id, { status: e.target.value as any })}>
@@ -1538,7 +1889,7 @@ export default function App() {
                   </div>
                   <div className="field"><label>Priority</label>
                     <select value={selected.priority} onChange={e => patch(selected.id, { priority: e.target.value as any })}>
-                      {PRIORITIES.map(p => <option key={p} value={p}>{p}</option>)}
+                      {PRIORITIES.map(p => <option key={p} value={p}>{PRIORITY_LABELS[p]}</option>)}
                     </select>
                   </div>
                 </div>
@@ -1618,7 +1969,7 @@ export default function App() {
                       <div style={{display:"flex", alignItems:"center", gap:6, fontSize:12, fontWeight:600}}>
                         <span className="status-dot" style={{background: smap[selected.status]?.color || "#999", marginRight:0}} />
                         <span>{smap[selected.status]?.label || selected.status}</span>
-                        <span className={`badge ${selected.priority.toLowerCase()}`}>{selected.priority}</span>
+                        <PriorityBadge priority={selected.priority} />
                       </div>
                       <span className="mono muted" style={{fontSize:10}} title={selected.updatedAt}>
                         {lastRel ? `Updated ${lastRel}` : fmtDate(selected.updatedAt)}
@@ -1757,6 +2108,14 @@ export default function App() {
               </div>
             )}
 
+            {detailTab === "terminal" && (
+              <TerminalPanel task={selected} onRunningChange={(id, alive) => setRunningTerminals(r => withRunning(r, id, alive))} buildPrompt={mode => presetPrompt(mode, m => taskRef(selected, m), selected.id)} />
+            )}
+
+            {detailTab === "screens" && (
+              <ScreensPanel taskId={selected.id} onCount={setScreenCount} />
+            )}
+
             {detailTab === "git" && (
               <>
                 <TicketTracePanel taskId={selected.id} />
@@ -1820,6 +2179,7 @@ export default function App() {
               </>
             )}
           </aside>
+          </>
         )}
       </div>
 
@@ -1870,7 +2230,14 @@ export default function App() {
         ])).filter(Boolean);
         return (
         <div className="palette-overlay" onClick={() => setShowNewTask(false)}>
-          <div className="palette" style={{width:"min(760px,calc(100vw - 24px))"}} onClick={e=>e.stopPropagation()}>
+          <div
+            className="palette"
+            style={{width:"min(760px,calc(100vw - 24px))"}}
+            onClick={e=>e.stopPropagation()}
+            onPaste={e => { if (!feat("screens")) return; const files = imageFiles(e.clipboardData.items); if (files.length) { e.preventDefault(); addNewTaskImages(files); } }}
+            onDragOver={e => { if (feat("screens")) e.preventDefault(); }}
+            onDrop={e => { if (!feat("screens")) return; const files = imageFiles(e.dataTransfer.items); if (files.length) { e.preventDefault(); addNewTaskImages(files); } }}
+          >
             <div style={{padding:"12px 16px", borderBottom:"1px solid var(--border)", fontWeight:600, display:"flex", justifyContent:"space-between", alignItems:"center"}}>
               <span>New task</span>
               <span className="pill">{activeProject?.name || "Project"}</span>
@@ -1887,6 +2254,22 @@ export default function App() {
                   placeholder="Context, goal, constraints... (Markdown ok)"
                 />
               </div>
+              {feat("screens") && (
+                <div className="field new-task-images">
+                  <label>Images <span style={{color:"var(--muted)", fontWeight:400}}>(optional · paste Ctrl+V, drop, or add files; saved to the Screens tab)</span></label>
+                  <div className="new-task-image-row">
+                    {newImages.map(img => (
+                      <figure key={img.dataUrl} className="new-task-image" title={img.name}>
+                        <img src={img.dataUrl} alt={img.name} />
+                        <button type="button" className="ghost" aria-label={`Remove ${img.name}`} onClick={() => setNewImages(list => list.filter(x => x.dataUrl !== img.dataUrl))}>×</button>
+                      </figure>
+                    ))}
+                    <button type="button" className="ghost new-task-image-add" onClick={() => newImageInput.current?.click()}>+ Add images</button>
+                    <input ref={newImageInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden onChange={e => { const files = Array.from(e.target.files || []); e.target.value = ""; if (files.length) addNewTaskImages(files); }} />
+                  </div>
+                  {newImageError && <span className="screens-error">{newImageError}</span>}
+                </div>
+              )}
               {showNewAcceptance ? (
                 <div className="field">
                   <label>Acceptance criteria <span style={{color:"var(--muted)", fontWeight:400}}>(how an agent or reviewer knows it's done)</span></label>
@@ -1904,7 +2287,7 @@ export default function App() {
                 </div>
               )}
               <div className="grid2">
-                <div className="field"><label>Priority</label><select value={newPriority} onChange={e=>setNewPriority(e.target.value)}>{PRIORITIES.map(p=><option key={p}>{p}</option>)}</select></div>
+                <div className="field"><label>Priority</label><select value={newPriority} onChange={e=>setNewPriority(e.target.value as Priority)}>{PRIORITIES.map(p=><option key={p} value={p}>{PRIORITY_LABELS[p]}</option>)}</select></div>
                 <div className="field"><label>Status</label><select value={effectiveNewStatus} onChange={e=>setNewStatus(e.target.value)}>{statuses.map(s=><option key={s.key} value={s.key}>{s.label}</option>)}</select></div>
               </div>
               <div className="field">
@@ -1994,6 +2377,23 @@ export default function App() {
           <div className="palette" style={{width:"min(760px,calc(100vw - 24px))"}} onClick={e=>e.stopPropagation()}>
             <div style={{padding:14, borderBottom:"1px solid var(--border)", fontWeight:600}}>New project</div>
             <div style={{padding:14, display:"grid", gap:10}}>
+              <div className="field">
+                <label>Board preset</label>
+                <div className="board-preset-cards">
+                  {BOARD_PRESETS.map(bp => (
+                    <button type="button" key={bp.key} className={`board-preset-card ${newBoardPreset === bp.key ? "active" : ""}`} onClick={() => setNewBoardPreset(bp.key)} aria-pressed={newBoardPreset === bp.key}>
+                      <strong>{bp.label}</strong>
+                      <span className="muted">{bp.forWhat}</span>
+                      <span className="mono muted board-preset-cols">{bp.columns.map(c => c.label).join(" · ")}</span>
+                      <span className="board-preset-mode">Suits {modeLabel(suggestedMode(bp))}</span>
+                    </button>
+                  ))}
+                  <button type="button" className={`board-preset-card ${newBoardPreset === "" ? "active" : ""}`} onClick={() => setNewBoardPreset("")} aria-pressed={newBoardPreset === ""}>
+                    <strong>Blank default</strong>
+                    <span className="muted">The standard columns, every feature on; configure later</span>
+                  </button>
+                </div>
+              </div>
               <div style={{display:"grid", gridTemplateColumns:"1fr 220px", gap:10}}>
                 <div className="field"><label>Name</label><input autoFocus value={projectName} onChange={e=>setProjectName(e.target.value)} placeholder="Project name..." /></div>
                 <div className="field">
@@ -2058,6 +2458,14 @@ export default function App() {
         </div>
       )}
 
+      {restoreOpen && projects.length > 0 && (
+        <RestoreTerminalsDialog
+          projects={projects}
+          tails={terminalTails}
+          onDone={msg => { setRestoreOpen(false); if (msg) showToast(msg); }}
+        />
+      )}
+
       {showWorkflow && (() => {
         const otherProjects = projects.filter(p => p.id !== activeProject?.id);
         const selectedCopySourceId = otherProjects.some(p => p.id === copyColumnsFromId)
@@ -2116,6 +2524,22 @@ export default function App() {
               <div style={{fontSize:12, color:"var(--muted)", marginBottom:10, flexShrink:0}}>
                 Configure columns, WIP limits, descriptions, and workflow rules. Reorder columns by dragging the <strong>⠿</strong> handle, with the <strong>▲ / ▼</strong> buttons, or by dragging column headers directly on the board. Done &amp; cancelled columns appear in Archive.
               </div>
+              <div className="board-preset-bar">
+                <span className="muted">Board preset</span>
+                <strong>{presetSummary(activeProject)}</strong>
+                <button type="button" className="ghost" onClick={() => setShowPresetPicker(true)}>Choose preset…</button>
+                {activeProject && suggestedMode(activeProject) !== appMode && (
+                  <button type="button" className="ghost" title={APP_MODES.find(m => m.key === suggestedMode(activeProject))?.hint} onClick={() => setAppMode(suggestedMode(activeProject))}>
+                    This board suits {modeLabel(suggestedMode(activeProject))}: switch app mode
+                  </button>
+                )}
+              </div>
+              {presetNotice && (
+                <div className="workflow-copy-notice" style={{display:"flex", alignItems:"center", justifyContent:"space-between", gap:8, flexWrap:"wrap", flexShrink:0, marginBottom:8}}>
+                  <span>{presetNotice}</span>
+                  <button type="button" className="primary" style={{fontSize:11, padding:"4px 10px", flexShrink:0}} onClick={() => { setPresetNotice(""); handleSaveWorkflow(true); }}>Next: Move Tickets →</button>
+                </div>
+              )}
               {otherProjects.length > 0 && (
                 <div className="workflow-copy-bar" style={{flexShrink:0}}>
                   <div style={{display:"flex", alignItems:"center", gap:8, flexWrap:"wrap", flex:1}}>
@@ -2227,6 +2651,22 @@ export default function App() {
                 ))}
               </div>
             </div>
+            <div className="board-setting-row">
+              <label htmlFor="term-preview-lines">Terminal preview on cards</label>
+              <select
+                id="term-preview-lines"
+                style={{width:"auto", fontSize:12, padding:"3px 8px"}}
+                value={activeProject?.terminalPreviewLines ?? 3}
+                onChange={async e => {
+                  if (!activeProject) return;
+                  const p = await api.setProjectTerminalPreview(activeProject.id, Number(e.target.value));
+                  if (p) setProjects(ps => ps.map(x => (x.id === p.id ? p : x)));
+                }}
+              >
+                {PREVIEW_LINE_CHOICES.map(n => <option key={n} value={n}>{n === 0 ? "Off" : `Last ${n} line${n > 1 ? "s" : ""}`}</option>)}
+              </select>
+              <span className="muted">Cards of tickets with a running terminal show its latest output. Saved right away.</span>
+            </div>
             <div style={{display:"flex", justifyContent:"space-between", alignItems:"center", padding:"12px 16px", borderTop:"1px solid var(--border)", flexShrink:0, background:"var(--panel)"}}>
               <button className="ghost" onClick={()=>{ const n=workflowDraft.length+1; setWorkflowDraft([...workflowDraft,{key:`status_${n}`,label:`Status ${n}`,color:"#7A7F87",description:"",position:workflowDraft.length,isDone:false,isCancelled:false,wipLimit:0}]); }}>+ Add column</button>
               <div style={{display:"flex", gap:8}}>
@@ -2240,6 +2680,65 @@ export default function App() {
         </div>
         );
       })()}
+
+      {askAppMode && (
+        <div className="palette-overlay" style={{zIndex:70}}>
+          <div className="modal mode-choice" role="dialog" aria-label="How will you use Jefecito?">
+            <div className="mode-choice-head">
+              <strong>How will you use Jefecito?</strong>
+              <span className="muted">Pick one to start. You can switch any time with the Light / Advanced toggle in the top bar.</span>
+            </div>
+            <div className="mode-choice-cards">
+              {MODE_CHOICES.map(c => (
+                <button key={c.key} type="button" className="mode-choice-card" onClick={() => setAppMode(c.key)}>
+                  <span className="mode-choice-tag">{APP_MODES.find(m => m.key === c.key)?.label}</span>
+                  <strong>{c.title}</strong>
+                  <span>{c.body}</span>
+                  <span className="muted">{c.examples}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showWorkflow && showPresetPicker && (
+        <div className="palette-overlay" style={{zIndex:60}} onClick={() => setShowPresetPicker(false)}>
+          <div className="modal" style={{width:"min(860px, calc(100vw - 24px))"}} onClick={e => e.stopPropagation()} role="dialog" aria-label="Choose a board preset">
+            <div style={{padding:"12px 16px", borderBottom:"1px solid var(--border)", display:"flex", justifyContent:"space-between", alignItems:"center", flexShrink:0}}>
+              <strong style={{fontSize:14}}>Choose a board preset</strong>
+              <button className="ghost" style={{fontSize:14, padding:"0 6px", lineHeight:1}} onClick={() => setShowPresetPicker(false)} aria-label="Close">×</button>
+            </div>
+            <div className="board-presets" style={{overflowY:"auto", borderTop:"none"}}>
+              <span className="muted" style={{fontSize:12}}>A preset sets columns, workflow rules and features in one step. Applying copies it onto this board only; you review the columns and move tickets before anything changes on the board.</span>
+              <div className="board-preset-cards">
+                {BOARD_PRESETS.map(bp => (
+                  <div key={bp.key} className={`board-preset-card ${activeProject?.boardPreset === bp.key ? "active" : ""}`}>
+                    <strong>{bp.label}{activeProject?.boardPreset === bp.key ? " · current" : ""}</strong>
+                    <span className="muted">{bp.forWhat}</span>
+                    <span className="mono muted board-preset-cols">{bp.columns.map(c => c.label).join(" · ")}</span>
+                    <span className="board-preset-mode">Suits {modeLabel(suggestedMode(bp))}</span>
+                    <button type="button" className="ghost" onClick={() => applyBoardPreset(bp.key)}>Apply</button>
+                  </div>
+                ))}
+              </div>
+              <div className="board-feature-toggles">
+                <span className="muted">Features on this board (saved right away):</span>
+                {BOARD_FEATURES.map(f => (
+                  <label key={f.key} title={f.hint}>
+                    <input type="checkbox" checked={featureEnabled(activeProject, f.key)} onChange={e => toggleBoardFeature(f.key, e.target.checked)} />
+                    {f.label}
+                  </label>
+                ))}
+                {appMode === "light" && <span className="muted">Light mode hides Git, Terminal and Gates on every board. Switch to Advanced in the top bar to see them.</span>}
+              </div>
+            </div>
+            <div style={{display:"flex", justifyContent:"flex-end", padding:"10px 16px", borderTop:"1px solid var(--border)", flexShrink:0}}>
+              <button className="ghost" onClick={() => setShowPresetPicker(false)}>Close</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {pendingMigration && (() => {
         const totalTicketsInView = pendingMigration.items.reduce((sum, item) => sum + item.ticketCount, 0);
@@ -2956,7 +3455,7 @@ ${path}`)) return; await api.removeProjectPath(p.id,path); await refresh(); }}>R
                 <div className="field" style={{minWidth:90}}>
                   <label>Default Priority</label>
                   <select value={bulkDefaultPriority} onChange={e => setBulkDefaultPriority(e.target.value as Priority)} style={{fontSize:12, padding:"4px 7px"}}>
-                    {PRIORITIES.map(p => <option key={p} value={p}>{p}</option>)}
+                    {PRIORITIES.map(p => <option key={p} value={p}>{PRIORITY_LABELS[p]}</option>)}
                   </select>
                 </div>
                 <div className="field" style={{flex:1, minWidth:180}}>
@@ -3167,7 +3666,7 @@ ${path}`)) return; await api.removeProjectPath(p.id,path); await refresh(); }}>R
                                 style={{fontSize:11, padding:"4px 6px"}}
                                 onChange={e => setBulkDrafts(prev => prev.map(d => d.rowId === row.rowId ? { ...d, priority: e.target.value as Priority } : d))}
                               >
-                                {PRIORITIES.map(p => <option key={p} value={p}>{p}</option>)}
+                                {PRIORITIES.map(p => <option key={p} value={p}>{PRIORITY_LABELS[p]}</option>)}
                               </select>
                             </td>
                             <td>

@@ -44,6 +44,12 @@ pub struct Project {
     pub workflow_policy: String,
     pub workflow_mode: String,
     pub dev_branch: String,
+    /// Lines of a running terminal shown on this board's cards (0 = off).
+    pub terminal_preview_lines: i64,
+    /// Board features switched off (see BOARD_FEATURES); empty = everything on.
+    pub disabled_features: Vec<String>,
+    /// The preset this board was last set up from ("" = none).
+    pub board_preset: String,
     pub protected_branches: String,
     pub created_at: String,
     pub updated_at: String,
@@ -81,6 +87,47 @@ pub struct GateCheckResult {
     pub target_branch: String,
     pub reason: String,
     pub approval_id: Option<String>,
+}
+
+/// Ticket priorities, most urgent first. Stored as these words; P0-P3 and common
+/// synonyms (critical, medium, minor...) are accepted as input and converted.
+pub const PRIORITIES: [&str; 4] = ["urgent", "high", "normal", "low"];
+pub const DEFAULT_PRIORITY: &str = "normal";
+
+/// The stored priority key for `raw`, or None when it is not a priority at all.
+pub fn normalize_priority(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "urgent" | "p0" | "0" | "critical" | "blocker" | "sev0" | "sev1" | "highest" => Some("urgent"),
+        "high" | "p1" | "1" | "important" | "major" => Some("high"),
+        "normal" | "p2" | "2" | "medium" | "med" | "default" | "moderate" | "" => Some("normal"),
+        "low" | "p3" | "3" | "minor" | "trivial" | "lowest" => Some("low"),
+        _ => None,
+    }
+}
+
+fn priority_or_err(raw: Option<String>) -> SqlResult<String> {
+    match raw {
+        None => Ok(DEFAULT_PRIORITY.into()),
+        Some(r) => normalize_priority(&r)
+            .map(String::from)
+            .ok_or_else(|| rule_err(format!("unknown priority \"{r}\": use urgent, high, normal or low (P0-P3 also work)"))),
+    }
+}
+
+/// SQL that sorts tickets by priority, most urgent first.
+const PRIORITY_ORDER_SQL: &str = "CASE priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END";
+
+/// Rewrites stored priorities to the word keys (P0 -> urgent ...); anything unknown becomes normal.
+fn migrate_priorities(conn: &Connection) -> SqlResult<()> {
+    let found: Vec<String> = conn
+        .prepare("SELECT DISTINCT priority FROM tasks")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for old in found.into_iter().filter(|p| !PRIORITIES.contains(&p.as_str())) {
+        let new = normalize_priority(&old).unwrap_or(DEFAULT_PRIORITY);
+        conn.execute("UPDATE tasks SET priority=?1 WHERE priority=?2", params![new, old])?;
+    }
+    Ok(())
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -383,7 +430,7 @@ fn init(conn: &Connection) -> SqlResult<()> {
             title TEXT NOT NULL,
             description TEXT NOT NULL DEFAULT '',
             status TEXT NOT NULL DEFAULT 'backlog',
-            priority TEXT NOT NULL DEFAULT 'P2',
+            priority TEXT NOT NULL DEFAULT 'normal',
             kind TEXT NOT NULL DEFAULT 'task',
             repo_path TEXT NOT NULL DEFAULT '',
             branch TEXT NOT NULL DEFAULT '',
@@ -441,7 +488,21 @@ fn init(conn: &Connection) -> SqlResult<()> {
             updated_harness TEXT NOT NULL DEFAULT '',
             updated_at TEXT NOT NULL,
             FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE
-        );",
+        );
+        CREATE TABLE IF NOT EXISTS task_screens (
+            id TEXT PRIMARY KEY,
+            task_id TEXT NOT NULL,
+            kind TEXT NOT NULL DEFAULT 'after',
+            caption TEXT NOT NULL DEFAULT '',
+            file_name TEXT NOT NULL,
+            mime TEXT NOT NULL,
+            bytes INTEGER NOT NULL DEFAULT 0,
+            created_by TEXT NOT NULL DEFAULT '',
+            harness TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_screens_task ON task_screens(task_id, created_at);",
     )?;
     // migration for existing DBs
     let has_project_id: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name='project_id'", [], |r| r.get(0)).unwrap_or(0);
@@ -471,6 +532,19 @@ fn init(conn: &Connection) -> SqlResult<()> {
     let has_dev_branch: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('projects') WHERE name='dev_branch'", [], |r| r.get(0)).unwrap_or(0);
     if has_dev_branch == 0 {
         let _ = conn.execute("ALTER TABLE projects ADD COLUMN dev_branch TEXT NOT NULL DEFAULT 'dev'", []);
+    }
+    let has_term_preview: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('projects') WHERE name='terminal_preview_lines'", [], |r| r.get(0)).unwrap_or(0);
+    if has_term_preview == 0 {
+        let _ = conn.execute("ALTER TABLE projects ADD COLUMN terminal_preview_lines INTEGER NOT NULL DEFAULT 3", []);
+    }
+    for (col, ddl) in [
+        ("disabled_features", "ALTER TABLE projects ADD COLUMN disabled_features TEXT NOT NULL DEFAULT ''"),
+        ("board_preset", "ALTER TABLE projects ADD COLUMN board_preset TEXT NOT NULL DEFAULT ''"),
+    ] {
+        let has: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('projects') WHERE name=?1", params![col], |r| r.get(0)).unwrap_or(0);
+        if has == 0 {
+            let _ = conn.execute(ddl, []);
+        }
     }
     let has_prot_branches: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('projects') WHERE name='protected_branches'", [], |r| r.get(0)).unwrap_or(0);
     if has_prot_branches == 0 {
@@ -506,6 +580,7 @@ fn init(conn: &Connection) -> SqlResult<()> {
     ensure_default_project(conn)?;
     conn.execute("UPDATE project_paths SET is_primary=1 WHERE rowid IN (SELECT MIN(rowid) FROM project_paths GROUP BY project_id HAVING SUM(is_primary)=0)", [])?;
     ensure_default_statuses_all(&conn)?;
+    migrate_priorities(conn)?;
     Ok(())
 }
 
@@ -596,7 +671,7 @@ fn row_to_task(row: &Row<'_>) -> SqlResult<Task> {
         title: row.get("title")?,
         description: row.get("description")?,
         status: row.get("status")?,
-        priority: row.get("priority")?,
+        priority: normalize_priority(&row.get::<_, String>("priority")?).unwrap_or(DEFAULT_PRIORITY).into(),
         kind: row.get("kind")?,
         repo_path: row.get("repo_path")?,
         branch: row.get("branch")?,
@@ -762,12 +837,38 @@ fn row_to_event(row: &Row<'_>) -> SqlResult<TaskEvent> {
     })
 }
 
-fn now() -> String {
+pub(crate) fn now() -> String {
     Utc::now().to_rfc3339()
 }
 
 
-fn log_event(conn: &Connection, task_id: &str, event_type: &str, from: Option<&str>, to: Option<&str>, actor: &str, harness: &str, note: &str) -> SqlResult<()> {
+/// Records that a ticket's harness stopped at a usage or rate limit, once per episode:
+/// nothing is added while the ticket's latest event is already a limit (for example after a restart).
+pub fn record_limit(task_id: &str, harness: &str) -> SqlResult<bool> {
+    let conn = open()?;
+    record_limit_in(&conn, task_id, harness)
+}
+
+fn record_limit_in(conn: &Connection, task_id: &str, harness: &str) -> SqlResult<bool> {
+    let exists: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?1)", params![task_id], |r| r.get(0))?;
+    let latest: Option<String> = conn
+        .query_row("SELECT event_type FROM task_events WHERE task_id=?1 ORDER BY id DESC LIMIT 1", params![task_id], |r| r.get(0))
+        .optional()?;
+    if !exists || latest.as_deref() == Some("limit_reached") {
+        return Ok(false);
+    }
+    let who = if harness.is_empty() { "The harness" } else { harness };
+    log_event(conn, task_id, "limit_reached", None, None, "jefecito", harness, &format!("{who} stopped at a usage or rate limit"))?;
+    Ok(true)
+}
+
+/// Records that a ticket's conversation was saved for another harness to continue.
+pub fn record_handoff(task_id: &str, from_harness: &str, file_name: &str, turns: usize) -> SqlResult<()> {
+    let conn = open()?;
+    log_event(&conn, task_id, "handoff", None, None, "jefecito", from_harness, &format!("Saved the {from_harness} conversation ({turns} messages) for a hand-off: {file_name}"))
+}
+
+pub(crate) fn log_event(conn: &Connection, task_id: &str, event_type: &str, from: Option<&str>, to: Option<&str>, actor: &str, harness: &str, note: &str) -> SqlResult<()> {
     conn.execute(
         "INSERT INTO task_events (task_id, event_type, from_status, to_status, actor, harness, note, created_at)
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
@@ -800,7 +901,9 @@ pub fn list_tasks(status: Option<String>, repo: Option<String>, q: Option<String
         p.push(Box::new(like.clone()));
         p.push(Box::new(like));
     }
-    sql.push_str(" ORDER BY CASE status WHEN 'in_progress' THEN 0 WHEN 'ready' THEN 1 WHEN 'review' THEN 2 WHEN 'blocked' THEN 3 WHEN 'backlog' THEN 4 WHEN 'done' THEN 5 ELSE 6 END, CASE priority WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 WHEN 'P2' THEN 2 ELSE 3 END, updated_at DESC");
+    sql.push_str(" ORDER BY CASE status WHEN 'in_progress' THEN 0 WHEN 'ready' THEN 1 WHEN 'review' THEN 2 WHEN 'blocked' THEN 3 WHEN 'backlog' THEN 4 WHEN 'done' THEN 5 ELSE 6 END, ");
+    sql.push_str(PRIORITY_ORDER_SQL);
+    sql.push_str(", updated_at DESC");
     let mut stmt = conn.prepare(&sql)?;
     let params_refs: Vec<&dyn rusqlite::ToSql> = p.iter().map(|b| b.as_ref()).collect();
     let rows = stmt.query_map(params_refs.as_slice(), row_to_task)?;
@@ -869,7 +972,7 @@ pub fn create_task(input: TaskInput, actor: &str, harness: &str) -> SqlResult<Ta
             input.title.trim(),
             input.description.unwrap_or_default(),
             status,
-            input.priority.unwrap_or_else(|| "P2".into()),
+            priority_or_err(input.priority)?,
             input.kind.unwrap_or_else(|| "task".into()),
             repo_path,
             input.branch.unwrap_or_default(),
@@ -935,7 +1038,7 @@ pub fn create_tasks_bulk(inputs: Vec<TaskInput>, actor: &str, harness: &str) -> 
                 input.title.trim(),
                 input.description.unwrap_or_default(),
                 status,
-                input.priority.unwrap_or_else(|| "P2".into()),
+                priority_or_err(input.priority)?,
                 input.kind.unwrap_or_else(|| "task".into()),
                 repo_path,
                 input.branch.unwrap_or_default(),
@@ -1061,7 +1164,7 @@ pub fn update_task(id: &str, patch: TaskPatch, actor: &str, harness: &str) -> Sq
     let from_status = existing.status.clone();
     let title = patch.title.unwrap_or_else(|| existing.title.clone());
     let description = patch.description.unwrap_or_else(|| existing.description.clone());
-    let priority = patch.priority.unwrap_or_else(|| existing.priority.clone());
+    let priority = match patch.priority { Some(p) => priority_or_err(Some(p))?, None => existing.priority.clone() };
     let kind = patch.kind.unwrap_or_else(|| existing.kind.clone());
     let branch = patch.branch.unwrap_or_else(|| existing.branch.clone());
     let owner = patch.owner.unwrap_or_else(|| existing.owner.clone());
@@ -1185,6 +1288,10 @@ pub fn delete_task(id: &str) -> SqlResult<bool> {
     // Never delete children silently: they become top-level tickets.
     conn.execute("UPDATE tasks SET parent_id=NULL WHERE parent_id=?1", params![id])?;
     let n = conn.execute("DELETE FROM tasks WHERE id = ?1", params![id])?;
+    if n > 0 {
+        // Screenshot rows go with the ticket (ON DELETE CASCADE); their files go here.
+        let _ = fs::remove_dir_all(crate::screens::task_dir(id));
+    }
     Ok(n > 0)
 }
 
@@ -1359,6 +1466,9 @@ pub fn list_projects() -> SqlResult<Vec<Project>> {
         let workflow_policy = r.get::<_, String>("workflow_policy").unwrap_or_default();
         let workflow_mode = r.get::<_, String>("workflow_mode").unwrap_or_else(|_| "custom".into());
         let dev_branch = r.get::<_, String>("dev_branch").unwrap_or_else(|_| "dev".into());
+        let terminal_preview_lines = r.get::<_, i64>("terminal_preview_lines").unwrap_or(3);
+        let disabled_features = parse_features(&r.get::<_, String>("disabled_features").unwrap_or_default());
+        let board_preset = r.get::<_, String>("board_preset").unwrap_or_default();
         let protected_branches = r.get::<_, String>("protected_branches").unwrap_or_else(|_| "main,master,prod".into());
         Ok((
             r.get::<_, String>("id")?,
@@ -1367,7 +1477,7 @@ pub fn list_projects() -> SqlResult<Vec<Project>> {
             prefix,
             workflow_policy,
             workflow_mode,
-            dev_branch,
+            (dev_branch, terminal_preview_lines, disabled_features, board_preset),
             protected_branches,
             r.get::<_, String>("created_at")?,
             r.get::<_, String>("updated_at")?,
@@ -1376,10 +1486,10 @@ pub fn list_projects() -> SqlResult<Vec<Project>> {
     })?;
     let mut out = vec![];
     for row in rows {
-        let (id,name,description,ticket_prefix,workflow_policy,workflow_mode,dev_branch,protected_branches,created_at,updated_at,last_opened_at) = row?;
+        let (id,name,description,ticket_prefix,workflow_policy,workflow_mode,(dev_branch,terminal_preview_lines,disabled_features,board_preset),protected_branches,created_at,updated_at,last_opened_at) = row?;
         let (primary_path, paths) = project_paths(&conn, &id)?;
         let statuses = project_statuses(&conn, &id)?;
-        out.push(Project { id, name, description, ticket_prefix, workflow_policy, workflow_mode, dev_branch, protected_branches, created_at, updated_at, last_opened_at, primary_path, paths, statuses });
+        out.push(Project { id, name, description, ticket_prefix, workflow_policy, workflow_mode, dev_branch, terminal_preview_lines, disabled_features, board_preset, protected_branches, created_at, updated_at, last_opened_at, primary_path, paths, statuses });
     }
     Ok(out)
 }
@@ -1637,6 +1747,77 @@ pub fn set_project_workflow_policy(
     Ok(list_projects()?.into_iter().find(|p| p.id == id))
 }
 
+/// Tables whose changes the board shows. Harness session links are left out: they change
+/// while agents run and do not affect what the board displays.
+const STAMP_TABLES: &[&str] = &["tasks", "task_events", "projects", "project_statuses", "project_paths", "task_approvals", "task_plans", "task_screens"];
+
+/// A cheap fingerprint of everything the board displays: row counts, highest row ids and latest
+/// `updated_at` per table. It changes whenever anyone writes (UI, local API, CLI, or a direct
+/// write to the database), so the UI can reload only when something actually changed.
+pub fn data_stamp() -> SqlResult<String> {
+    let conn = open()?;
+    stamp_of(&conn)
+}
+
+fn stamp_of(conn: &Connection) -> SqlResult<String> {
+    let mut parts = Vec::with_capacity(STAMP_TABLES.len());
+    for table in STAMP_TABLES {
+        let exists: i64 = conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1", params![table], |r| r.get(0))?;
+        if exists == 0 {
+            parts.push(format!("{table}:-"));
+            continue;
+        }
+        let has_updated: i64 = conn.query_row(
+            &format!("SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name='updated_at'"),
+            [],
+            |r| r.get(0),
+        )?;
+        let updated = if has_updated > 0 { "COALESCE(MAX(updated_at),'')" } else { "''" };
+        let (count, max_id, last): (i64, i64, String) = conn.query_row(
+            &format!("SELECT COUNT(*), COALESCE(MAX(rowid),0), {updated} FROM {table}"),
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        parts.push(format!("{table}:{count}:{max_id}:{last}"));
+    }
+    Ok(parts.join("|"))
+}
+
+/// Board features that a board can switch off (simple boards hide what they do not use).
+pub const BOARD_FEATURES: &[&str] = &["epics", "plan", "git", "terminal", "screens", "gates"];
+
+/// Known feature keys from a comma-separated list, deduplicated, in BOARD_FEATURES order.
+pub fn parse_features(raw: &str) -> Vec<String> {
+    let given: Vec<String> = raw.split(',').map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()).collect();
+    BOARD_FEATURES.iter().filter(|f| given.iter().any(|g| g == *f)).map(|f| f.to_string()).collect()
+}
+
+/// Sets which features a board switches off and the preset it was set up from.
+pub fn set_project_board(id: &str, preset: &str, disabled_features: &[String]) -> SqlResult<Option<Project>> {
+    let conn = open()?;
+    let disabled = parse_features(&disabled_features.join(","));
+    let changed = conn.execute(
+        "UPDATE projects SET disabled_features=?1, board_preset=?2, updated_at=?3 WHERE id=?4",
+        params![disabled.join(","), preset.trim(), now(), id],
+    )?;
+    if changed == 0 {
+        return Ok(None);
+    }
+    Ok(list_projects()?.into_iter().find(|p| p.id == id))
+}
+
+/// Largest terminal preview a board's cards can show.
+pub const MAX_TERMINAL_PREVIEW_LINES: i64 = 12;
+
+/// Sets how many lines of a running terminal this board's cards show (0 turns it off).
+pub fn set_project_terminal_preview(id: &str, lines: i64) -> SqlResult<Option<Project>> {
+    let conn = open()?;
+    let n = lines.clamp(0, MAX_TERMINAL_PREVIEW_LINES);
+    let changed = conn.execute("UPDATE projects SET terminal_preview_lines=?1, updated_at=?2 WHERE id=?3", params![n, now(), id])?;
+    if changed == 0 { return Ok(None); }
+    Ok(list_projects()?.into_iter().find(|p| p.id == id))
+}
+
 pub fn export_project_workflow_md(id: &str) -> Result<String, String> {
     let projects = list_projects().map_err(|e| e.to_string())?;
     let Some(p) = projects.into_iter().find(|x| x.id == id) else {
@@ -1668,7 +1849,7 @@ pub fn export_project_workflow_md(id: &str) -> Result<String, String> {
         p.workflow_policy.clone()
     };
     let content = format!(
-        "---\nproject: \"{}\"\nticket_prefix: \"{}\"\nworkflow_mode: \"{}\"\ndev_branch: \"{}\"\nprotected_branches: [{}]\n---\n\n# {} — Agent Workflow & Autonomy Policy\n\n{}\n\n## Jefecito Approval Gate Commands\n- Request human confirmation before protected merge:\n  `jefecito gate request <TICKET_ID> --gate merge_prod --branch <target_branch> --summary \"summary + verification\"`\n- Check gate status before merging/pushing:\n  `jefecito gate check <TICKET_ID> --branch <target_branch>`\n",
+        "---\nproject: \"{}\"\nticket_prefix: \"{}\"\nworkflow_mode: \"{}\"\ndev_branch: \"{}\"\nprotected_branches: [{}]\n---\n\n# {} — Agent Workflow & Autonomy Policy\n\n{}\n\n## Jefecito Approval Gate Commands\n- Request human confirmation before protected merge:\n  `jefecito gate request <TICKET_ID> --gate merge_prod --branch <target_branch> --summary \"summary + verification\"`\n- Check gate status before merging/pushing:\n  `jefecito gate check <TICKET_ID> --branch <target_branch>`\n\n## Plans\n- Save every plan, proposal or design to the ticket's Plan tab (not only chat or a repo file), and update it when it changes:\n  `jefecito plan <TICKET_ID> --file <plan.md>`\n\n## UI Changes: Before/After Screenshots\n- When anything visible changes, capture the screen before and after (same state and size), save PNGs outside the repo, and attach them:\n  `jefecito shot add <TICKET_ID> <before.png> --before --caption \"<screen + state>\"`\n  `jefecito shot add <TICKET_ID> <after.png> --after --caption \"<screen + state>\"`\n- If the UI cannot be run or captured, say why in the ticket note.\n",
         p.name, p.ticket_prefix, p.workflow_mode, p.dev_branch, prot_yaml, p.name, policy_body
     );
     fs::write(&target, content).map_err(|e| format!("Failed to write WORKFLOW.md: {e}"))?;
@@ -1890,6 +2071,31 @@ pub fn check_gate(project_id: Option<String>, task_id: Option<String>, target_br
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn board_features_keep_only_known_keys() {
+        assert_eq!(parse_features("git, Terminal,unknown,git"), vec!["git", "terminal"]);
+        assert_eq!(parse_features("gates,epics"), vec!["epics", "gates"], "stable order");
+        assert!(parse_features("").is_empty());
+    }
+
+    #[test]
+    fn data_stamp_changes_with_any_board_write() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE tasks (id TEXT, updated_at TEXT); CREATE TABLE task_events (id INTEGER PRIMARY KEY, note TEXT);").unwrap();
+        let a = stamp_of(&conn).unwrap();
+        assert!(a.contains("projects:-"), "missing tables are tolerated: {a}");
+        conn.execute("INSERT INTO tasks VALUES ('T1', '2026-12-09T10:00')", []).unwrap();
+        let b = stamp_of(&conn).unwrap();
+        assert_ne!(a, b, "new ticket");
+        conn.execute("UPDATE tasks SET updated_at='2026-12-09T10:01' WHERE id='T1'", []).unwrap();
+        let c = stamp_of(&conn).unwrap();
+        assert_ne!(b, c, "edited ticket");
+        conn.execute("INSERT INTO task_events (note) VALUES ('note')", []).unwrap();
+        let d = stamp_of(&conn).unwrap();
+        assert_ne!(c, d, "new event");
+        assert_eq!(d, stamp_of(&conn).unwrap(), "no write, same stamp");
+    }
+
     use super::*;
     use std::sync::Mutex;
 
@@ -2063,7 +2269,7 @@ mod tests {
             let events = list_events(&task.id).expect("events");
             assert_eq!(events.len(), before_count + 1);
             assert_eq!(events[0].event_type, "updated");
-            assert!(events[0].note.contains("priority: P2 -> P0"));
+            assert!(events[0].note.contains("priority: normal -> urgent"));
             assert!(events[0].note.contains("branch: feat/JEF-123-updates"));
         });
     }
@@ -2194,7 +2400,7 @@ mod tests {
 
             assert_eq!(created.len(), 2);
             assert!(created[0].id.starts_with("BLK-"));
-            assert_eq!(created[0].priority, "P1");
+            assert_eq!(created[0].priority, "high");
             assert_eq!(created[1].status, "done");
             assert!(created[1].completed_at.is_some());
 
@@ -2319,6 +2525,121 @@ mod tests {
             bad.project_id = "PRJ-NOPE".into();
             assert!(record_deployment(bad).is_err());
         });
+    }
+
+    #[test]
+    fn priority_aliases_map_to_word_keys() {
+        assert_eq!(normalize_priority("P0"), Some("urgent"));
+        assert_eq!(normalize_priority(" Critical "), Some("urgent"));
+        assert_eq!(normalize_priority("p1"), Some("high"));
+        assert_eq!(normalize_priority("medium"), Some("normal"));
+        assert_eq!(normalize_priority("P3"), Some("low"));
+        assert_eq!(normalize_priority("whenever"), None);
+    }
+
+    #[test]
+    fn tasks_store_words_reject_unknown_and_sort_urgent_first() {
+        with_temp_db("priority_words", || {
+            let a = new_task("A", "task", "ready", None); // created with "P1"
+            assert_eq!(a.priority, "high");
+            let mut bad = empty_patch();
+            bad.priority = Some("whenever".into());
+            assert!(update_task(&a.id, bad, "user", "ui").is_err(), "unknown priority must be rejected");
+            let b = new_task("B", "task", "ready", None);
+            let mut up = empty_patch();
+            up.priority = Some("urgent".into());
+            update_task(&b.id, up, "user", "ui").expect("update");
+            let ids: Vec<String> = list_tasks(Some("ready".into()), None, None, None).unwrap().into_iter().map(|t| t.id).collect();
+            assert_eq!(ids, vec![b.id.clone(), a.id.clone()]);
+        });
+    }
+
+    const PNG_1PX: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89,
+    ];
+
+    #[test]
+    fn screens_sniff_images_and_normalize_kinds() {
+        use crate::screens::{normalize_kind, sniff_image};
+        assert_eq!(sniff_image(PNG_1PX), Some(("png", "image/png")));
+        assert_eq!(sniff_image(&[0xFF, 0xD8, 0xFF, 0xE0]), Some(("jpg", "image/jpeg")));
+        assert_eq!(sniff_image(b"GIF89a..."), Some(("gif", "image/gif")));
+        assert_eq!(sniff_image(b"RIFF\0\0\0\0WEBPVP8 "), Some(("webp", "image/webp")));
+        assert_eq!(sniff_image(b"[core]\nsecret=1"), None);
+        assert_eq!(normalize_kind("Before"), "before");
+        assert_eq!(normalize_kind("misc"), "other");
+        assert_eq!(normalize_kind("anything"), "after");
+    }
+
+    #[test]
+    fn screens_store_files_beside_the_db_and_clean_up() {
+        use crate::screens::*;
+        with_temp_db("screens", || {
+            let t = new_task("UI change", "task", "ready", None);
+            let before = add_screen(&t.id, PNG_1PX, "before", " old header ", "agent", "cli").unwrap().unwrap();
+            assert_eq!((before.kind.as_str(), before.caption.as_str(), before.mime.as_str()), ("before", "old header", "image/png"));
+            let file = task_dir(&t.id).join(&before.file_name);
+            assert!(file.is_file(), "image saved under attachments/<ticket>/");
+            assert!(screen_data_url(&before.id).unwrap().unwrap().starts_with("data:image/png;base64,iVBOR"));
+
+            // Not an image, and an unknown ticket
+            assert!(add_screen(&t.id, b"hello", "after", "", "a", "h").is_err());
+            assert!(add_screen("JEF-NOPE", PNG_1PX, "after", "", "a", "h").unwrap().is_none());
+
+            // base64 with a data URL prefix, then a kind/caption change
+            let b64 = format!("data:image/png;base64,{}", base64::Engine::encode(&base64::engine::general_purpose::STANDARD, PNG_1PX));
+            let after = add_screen_base64(&t.id, &b64, "after", "", "user", "ui").unwrap().unwrap();
+            let moved = update_screen(&after.id, "other", "spare").unwrap().unwrap();
+            assert_eq!((moved.kind.as_str(), moved.caption.as_str()), ("other", "spare"));
+            assert_eq!(list_screens(&t.id).unwrap().len(), 2);
+            assert!(list_events(&t.id).unwrap().iter().any(|e| e.event_type == "screen" && e.note.contains("before screenshot added: old header")));
+
+            assert!(delete_screen(&before.id, "user", "ui").unwrap());
+            assert!(!file.exists(), "file removed with its row");
+            assert!(delete_task(&t.id).unwrap());
+            assert!(!task_dir(&t.id).exists(), "ticket folder removed with the ticket");
+            assert!(list_screens(&t.id).unwrap().is_empty());
+        });
+    }
+
+    #[test]
+    fn migration_rewrites_old_codes_and_unknown_values() {
+        with_temp_db("priority_migration", || {
+            let a = new_task("A", "task", "ready", None);
+            let b = new_task("B", "task", "ready", None);
+            let conn = open().unwrap();
+            conn.execute("UPDATE tasks SET priority='P0' WHERE id=?1", params![a.id]).unwrap();
+            conn.execute("UPDATE tasks SET priority='someday' WHERE id=?1", params![b.id]).unwrap();
+            migrate_priorities(&conn).unwrap();
+            let stored = |id: &str| conn.query_row("SELECT priority FROM tasks WHERE id=?1", params![id], |r| r.get::<_, String>(0)).unwrap();
+            assert_eq!(stored(&a.id), "urgent");
+            assert_eq!(stored(&b.id), "normal");
+        });
+    }
+
+    #[test]
+    fn screens_dir_ignores_path_tricks_in_ids() {
+        let d = crate::screens::task_dir("../../etc");
+        assert!(d.ends_with("attachments/etc"), "{}", d.display());
+    }
+
+    #[test]
+    fn a_limit_is_recorded_once_per_episode() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE tasks (id TEXT PRIMARY KEY);
+             CREATE TABLE task_events (id INTEGER PRIMARY KEY, task_id TEXT, event_type TEXT, from_status TEXT, to_status TEXT, actor TEXT, harness TEXT, note TEXT, created_at TEXT);
+             INSERT INTO tasks VALUES ('T-1');",
+        )
+        .unwrap();
+        assert!(record_limit_in(&conn, "T-1", "Antigravity").unwrap());
+        assert!(!record_limit_in(&conn, "T-1", "Antigravity").unwrap(), "same episode");
+        log_event(&conn, "T-1", "note", None, None, "user", "", "retry").unwrap();
+        assert!(record_limit_in(&conn, "T-1", "Claude").unwrap(), "a new episode after other activity");
+        assert!(!record_limit_in(&conn, "NOPE", "Claude").unwrap(), "unknown tickets are ignored");
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM task_events WHERE event_type='limit_reached'", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 2);
     }
 
 }

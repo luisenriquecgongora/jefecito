@@ -78,7 +78,7 @@ def init(conn):
     CREATE TABLE IF NOT EXISTS app_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS tasks (
         id TEXT PRIMARY KEY, project_id TEXT NOT NULL DEFAULT '', title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
-        status TEXT NOT NULL DEFAULT 'backlog', priority TEXT NOT NULL DEFAULT 'P2',
+        status TEXT NOT NULL DEFAULT 'backlog', priority TEXT NOT NULL DEFAULT 'normal',
         kind TEXT NOT NULL DEFAULT 'task', repo_path TEXT NOT NULL DEFAULT '',
         branch TEXT NOT NULL DEFAULT '', owner TEXT NOT NULL DEFAULT '',
         source_harness TEXT NOT NULL DEFAULT 'cli', session_id TEXT NOT NULL DEFAULT '',
@@ -130,6 +130,14 @@ def init(conn):
         updated_at TEXT NOT NULL,
         FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE
     );
+    CREATE TABLE IF NOT EXISTS task_screens (
+        id TEXT PRIMARY KEY, task_id TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'after',
+        caption TEXT NOT NULL DEFAULT '', file_name TEXT NOT NULL, mime TEXT NOT NULL,
+        bytes INTEGER NOT NULL DEFAULT 0, created_by TEXT NOT NULL DEFAULT '', harness TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_screens_task ON task_screens(task_id, created_at);
     """)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id)")
     tcols=[r[1] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()]
@@ -276,6 +284,27 @@ def project_prefix(conn, pid):
     r = conn.execute("SELECT ticket_prefix FROM projects WHERE id=?", (pid,)).fetchone()
     return normalize_prefix(r["ticket_prefix"] if r else "JEF")
 
+PRIORITIES = ("urgent", "high", "normal", "low")
+_PRIORITY_ALIASES = {
+    "urgent": ("urgent", "p0", "0", "critical", "blocker", "sev0", "sev1", "highest"),
+    "high": ("high", "p1", "1", "important", "major"),
+    "normal": ("normal", "p2", "2", "medium", "med", "default", "moderate", ""),
+    "low": ("low", "p3", "3", "minor", "trivial", "lowest"),
+}
+# Sorts most urgent first; also ranks P0-P3 for a database the app has not migrated yet.
+PRIORITY_ORDER_SQL = ("CASE WHEN priority IN ('urgent','P0') THEN 0 WHEN priority IN ('high','P1') THEN 1 "
+                      "WHEN priority IN ('normal','P2') THEN 2 ELSE 3 END")
+
+
+def normalize_priority(raw):
+    """Stored priority key for raw input (P0-P3 and synonyms accepted), or None if unknown."""
+    s = (raw or "").strip().lower()
+    for key, names in _PRIORITY_ALIASES.items():
+        if s in names:
+            return key
+    return None
+
+
 def cmd_add(args):
     conn = connect()
     ts = now()
@@ -290,12 +319,15 @@ def cmd_add(args):
     prefix = project_prefix(conn, pid)
     tid = f"{prefix}-" + uuid.uuid4().hex[:8].upper()
     status = norm_status(conn,pid,args.status)
+    priority = normalize_priority(args.priority)
+    if not priority:
+        print(json.dumps({"error": f"unknown priority {args.priority!r}: use urgent, high, normal or low (P0-P3 also work)"}), file=sys.stderr); sys.exit(2)
     repo = args.repo or ""
     if repo:
         conn.execute("INSERT OR IGNORE INTO project_paths(project_id,path,created_at) VALUES(?,?,?)", (pid, repo, ts))
     conn.execute("""INSERT INTO tasks(id,project_id,title,description,status,priority,kind,repo_path,branch,owner,source_harness,session_id,acceptance,notes,claimed_by,lease_expires_at,created_at,updated_at,started_at,completed_at)
                  VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'',NULL,?,?,?,?)""",
-                 (tid,pid,args.title,args.description or "",status,args.priority,args.kind,repo,args.branch or "",args.owner or "",args.harness,args.session or "",args.acceptance or "",args.notes or "",ts,ts, ts if status=="in_progress" else None, ts if any(x["key"]==status and x["is_done"] for x in project_statuses(conn,pid)) else None))
+                 (tid,pid,args.title,args.description or "",status,priority,args.kind,repo,args.branch or "",args.owner or "",args.harness,args.session or "",args.acceptance or "",args.notes or "",ts,ts, ts if status=="in_progress" else None, ts if any(x["key"]==status and x["is_done"] for x in project_statuses(conn,pid)) else None))
     if parent:
         conn.execute("UPDATE tasks SET parent_id=?, position=? WHERE id=?", (parent, next_child_position(conn, parent), tid))
     log_event(conn, tid, "created", None, status, args.actor, args.harness, f"parent: {parent}" if parent else "")
@@ -330,7 +362,7 @@ def cmd_list(args):
         pid=resolve_project(conn,getattr(args,"project",None)) or ensure_default_project(conn); sql += " AND status=?"; p.append(norm_status(conn,pid,args.status))
     if args.repo: sql += " AND repo_path=?"; p.append(args.repo)
     if args.q: sql += " AND (LOWER(title) LIKE ? OR LOWER(id) LIKE ? OR LOWER(repo_path) LIKE ?)"; like=f"%{args.q.lower()}%"; p += [like,like,like]
-    sql += " ORDER BY CASE status WHEN 'in_progress' THEN 0 WHEN 'ready' THEN 1 WHEN 'review' THEN 2 WHEN 'blocked' THEN 3 WHEN 'backlog' THEN 4 WHEN 'done' THEN 5 ELSE 6 END, CASE priority WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 WHEN 'P2' THEN 2 ELSE 3 END, updated_at DESC"
+    sql += " ORDER BY CASE status WHEN 'in_progress' THEN 0 WHEN 'ready' THEN 1 WHEN 'review' THEN 2 WHEN 'blocked' THEN 3 WHEN 'backlog' THEN 4 WHEN 'done' THEN 5 ELSE 6 END, " + PRIORITY_ORDER_SQL + ", updated_at DESC"
     rows = [row(r) for r in conn.execute(sql,p).fetchall()]
     if args.format == "json": print(json.dumps(rows, ensure_ascii=False))
     else:
@@ -351,7 +383,7 @@ def cmd_next(args):
             pid = resolve_project(conn, proj)
             if pid: sql += " AND project_id=?"; p.append(pid)
         if args.repo: sql += " AND repo_path=?"; p.append(args.repo)
-        sql += " ORDER BY CASE priority WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 WHEN 'P2' THEN 2 ELSE 3 END, updated_at ASC"
+        sql += " ORDER BY " + PRIORITY_ORDER_SQL + ", updated_at ASC"
         r = next((x for x in conn.execute(sql,p).fetchall() if not epic or epic in ancestors(conn, x["id"])), None)
         if r:
             if args.format == "json": print(json.dumps(row(r), ensure_ascii=False))
@@ -359,6 +391,23 @@ def cmd_next(args):
             return
     if args.format == "json": print("null")
     else: print("NO_TASK")
+
+def ticket_has_plan(args):
+    """True when the ticket's Plan tab holds text (API first, then the DB)."""
+    if not getattr(args,"direct_db",False):
+        api = api_request("GET", f"/api/tasks/{urllib.request.quote(args.id)}/plan")
+        if api is not None: return bool((api or {}).get("content","").strip())
+    r = connect().execute("SELECT content FROM task_plans WHERE task_id=?", (args.id,)).fetchone()
+    return bool(r and (r["content"] or "").strip())
+
+def plan_reminder(args, status):
+    """Agents often write a plan in chat or a repo doc and forget the ticket: nudge on review/done (stderr only)."""
+    if (status == "done" or status.startswith("review")) and not ticket_has_plan(args):
+        print(f"jefecito: {args.id} has no plan in its Plan tab. If you wrote a plan, proposal or design, store it: jefecito plan {args.id} --file <plan.md>", file=sys.stderr)
+
+def cmd_set_status(args, status, strict=False):
+    _set_status(args, status, strict)
+    plan_reminder(args, status)
 
 def intermediate_review_statuses(statuses):
     """Ordered review/release columns strictly between in_progress and done."""
@@ -383,7 +432,7 @@ def resolve_status_arg(statuses, raw):
         if s["label"].strip().lower() == raw_low: return s
     return None
 
-def cmd_set_status(args, status, strict=False):
+def _set_status(args, status, strict=False):
     conn = connect()
     existing = conn.execute("SELECT * FROM tasks WHERE id=?", (args.id,)).fetchone()
     target_status = status
@@ -548,6 +597,79 @@ def cmd_plan(args):
     conn.commit()
     r = conn.execute("SELECT * FROM task_plans WHERE task_id=?", (args.id,)).fetchone()
     print(json.dumps(plan_row(r), ensure_ascii=False))
+
+SCREEN_MAX_BYTES = 20 * 1024 * 1024
+
+def sniff_image(data):
+    """(extension, mime) of a PNG/JPEG/GIF/WebP image from its first bytes, else None."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"): return ("png", "image/png")
+    if data.startswith(b"\xff\xd8\xff"): return ("jpg", "image/jpeg")
+    if data.startswith(b"GIF87a") or data.startswith(b"GIF89a"): return ("gif", "image/gif")
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP": return ("webp", "image/webp")
+    return None
+
+def screen_kind(raw):
+    s = (raw or "").strip().lower()
+    if s in ("before", "old", "current"): return "before"
+    if s in ("other", "misc", "reference"): return "other"
+    return "after"
+
+def screens_dir(task_id):
+    safe = "".join(c for c in task_id if c.isalnum() or c in "-_")
+    return db_path().parent / "attachments" / safe
+
+def screen_row(r):
+    return {"id": r["id"], "taskId": r["task_id"], "kind": r["kind"], "caption": r["caption"], "fileName": r["file_name"],
+            "mime": r["mime"], "bytes": r["bytes"], "createdBy": r["created_by"], "harness": r["harness"], "createdAt": r["created_at"],
+            "path": str(screens_dir(r["task_id"]) / r["file_name"])}
+
+def cmd_shot(args):
+    """Screenshots on a ticket (Screens tab): add, list, rm."""
+    if args.action == "list":
+        api = api_request("GET", f"/api/tasks/{urllib.request.quote(args.id)}/screens")
+        if api is not None: print(json.dumps(api, ensure_ascii=False)); return
+        conn = connect()
+        rows = conn.execute("SELECT * FROM task_screens WHERE task_id=? ORDER BY created_at, id", (args.id,)).fetchall()
+        print(json.dumps([screen_row(r) for r in rows], ensure_ascii=False)); return
+    if args.action == "rm":
+        api = api_request("DELETE", f"/api/screens/{urllib.request.quote(args.id)}")
+        if api is not None: print(json.dumps(api)); return
+        conn = connect()
+        r = conn.execute("SELECT * FROM task_screens WHERE id=?", (args.id,)).fetchone()
+        if not r: print(json.dumps({"error": "not_found"})); sys.exit(1)
+        conn.execute("DELETE FROM task_screens WHERE id=?", (args.id,))
+        try: (screens_dir(r["task_id"]) / r["file_name"]).unlink()
+        except OSError: pass
+        t = conn.execute("SELECT status FROM tasks WHERE id=?", (r["task_id"],)).fetchone()
+        if t: log_event(conn, r["task_id"], "screen", t["status"], t["status"], args.actor, args.harness, f"{r['kind']} screenshot removed")
+        conn.commit(); print(json.dumps({"deleted": True})); return
+    # add
+    if not args.file:
+        print(json.dumps({"error": "shot add needs an image file"}), file=sys.stderr); sys.exit(2)
+    src = Path(args.file).expanduser().resolve()
+    kind = "before" if args.before else "other" if args.other else "after"
+    api = api_request("POST", f"/api/tasks/{urllib.request.quote(args.id)}/screens",
+                      {"path": str(src), "kind": kind, "caption": args.caption or "", "actor": args.actor, "harness": args.harness}, timeout=30)
+    if api is not None: print(json.dumps(api, ensure_ascii=False)); return
+    try: data = src.read_bytes()
+    except OSError as e: print(json.dumps({"error": f"cannot read {src}: {e}"}), file=sys.stderr); sys.exit(2)
+    if len(data) > SCREEN_MAX_BYTES: print(json.dumps({"error": "image larger than 20 MB"}), file=sys.stderr); sys.exit(2)
+    sniff = sniff_image(data)
+    if not sniff: print(json.dumps({"error": "not an image: PNG, JPEG, GIF or WebP expected"}), file=sys.stderr); sys.exit(2)
+    conn = connect()
+    t = conn.execute("SELECT * FROM tasks WHERE id=?", (args.id,)).fetchone()
+    if not t: print(json.dumps({"error": "not_found"})); sys.exit(1)
+    sid = "SCR-" + uuid.uuid4().hex[:10].upper()
+    fname = f"{sid}.{sniff[0]}"
+    d = screens_dir(args.id); d.mkdir(parents=True, exist_ok=True)
+    (d / fname).write_bytes(data)
+    ts = now(); caption = (args.caption or "").strip()
+    conn.execute("INSERT INTO task_screens(id,task_id,kind,caption,file_name,mime,bytes,created_by,harness,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                 (sid, args.id, kind, caption, fname, sniff[1], len(data), args.actor, args.harness, ts))
+    conn.execute("UPDATE tasks SET updated_at=? WHERE id=?", (ts, args.id))
+    log_event(conn, args.id, "screen", t["status"], t["status"], args.actor, args.harness, f"{kind} screenshot added" + (f": {caption}" if caption else ""))
+    conn.commit()
+    print(json.dumps(screen_row(conn.execute("SELECT * FROM task_screens WHERE id=?", (sid,)).fetchone()), ensure_ascii=False))
 
 def cmd_stats(args):
     conn = connect()
@@ -821,7 +943,7 @@ def main():
         sp.add_argument("--actor", default=os.environ.get("JEFECITO_ACTOR","agent"))
         sp.add_argument("--harness", default=os.environ.get("JEFECITO_HARNESS","cli"))
         sp.add_argument("--session", default=os.environ.get("JEFECITO_SESSION",""))
-    a=sub.add_parser("add"); a.add_argument("title"); a.add_argument("--description"); a.add_argument("--status", default="backlog"); a.add_argument("--priority", default="P2"); a.add_argument("--kind", default="task"); a.add_argument("--project"); a.add_argument("--repo"); a.add_argument("--branch"); a.add_argument("--owner"); a.add_argument("--acceptance"); a.add_argument("--notes"); a.add_argument("--parent", help="create as a child of this ticket (epic)"); common(a); a.set_defaults(fn=cmd_add)
+    a=sub.add_parser("add"); a.add_argument("title"); a.add_argument("--description"); a.add_argument("--status", default="backlog"); a.add_argument("--priority", default="normal", help="urgent, high, normal or low (P0-P3 also work)"); a.add_argument("--kind", default="task"); a.add_argument("--project"); a.add_argument("--repo"); a.add_argument("--branch"); a.add_argument("--owner"); a.add_argument("--acceptance"); a.add_argument("--notes"); a.add_argument("--parent", help="create as a child of this ticket (epic)"); common(a); a.set_defaults(fn=cmd_add)
     l=sub.add_parser("list"); l.add_argument("--status"); l.add_argument("--project"); l.add_argument("--repo"); l.add_argument("-q"); l.add_argument("--parent", help="only direct children of this ticket"); l.add_argument("--format", choices=["json","text"], default="text"); l.set_defaults(fn=cmd_list)
     n=sub.add_parser("next"); n.add_argument("--project"); n.add_argument("--repo"); n.add_argument("--epic", help="only tickets under this epic"); n.add_argument("--format", choices=["json","text"], default="text"); n.set_defaults(fn=cmd_next)
     mv=sub.add_parser("move", help="set or clear a ticket's parent epic"); mv.add_argument("id"); mv.add_argument("--parent", required=True, help="parent ticket ID, or 'none' to clear"); mv.add_argument("--direct-db", action="store_true"); common(mv); mv.set_defaults(fn=cmd_move)
@@ -831,6 +953,10 @@ def main():
     pl=sub.add_parser("plan", help="show or replace a ticket's Markdown plan (Plan tab)"); pl.add_argument("id")
     plg=pl.add_mutually_exclusive_group(); plg.add_argument("--file", help="Markdown file to store as the plan ('-' reads stdin)"); plg.add_argument("--set", help="plan text to store"); plg.add_argument("--clear", action="store_true", help="empty the plan")
     pl.add_argument("--raw", action="store_true", help="when reading, print only the Markdown"); common(pl); pl.set_defaults(fn=cmd_plan)
+    sh=sub.add_parser("shot", help="screenshots on a ticket (Screens tab): add ID FILE, list ID, rm SCREEN_ID")
+    sh.add_argument("action", choices=["add","list","rm"]); sh.add_argument("id", help="ticket id (screen id for rm)"); sh.add_argument("file", nargs="?", help="image file for add (PNG, JPEG, GIF, WebP)")
+    shk=sh.add_mutually_exclusive_group(); shk.add_argument("--before", action="store_true", help="shot of the UI before the change"); shk.add_argument("--after", action="store_true", help="shot after the change (default)"); shk.add_argument("--other", action="store_true")
+    sh.add_argument("--caption"); common(sh); sh.set_defaults(fn=cmd_shot)
     c=sub.add_parser("claim"); c.add_argument("id"); c.add_argument("--lease", type=int, default=60); common(c); c.set_defaults(fn=cmd_claim)
     for name,status in [("start","in_progress"),("block","blocked"),("review","review"),("done","done"),("cancel","cancelled"),("ready","ready")]:
         sp=sub.add_parser(name); sp.add_argument("id"); sp.add_argument("--note"); sp.add_argument("--direct-db", action="store_true")

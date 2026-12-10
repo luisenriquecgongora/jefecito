@@ -1,4 +1,5 @@
-export type Priority = "P0" | "P1" | "P2" | "P3";
+import type { Priority } from "./priority";
+export type { Priority };
 
 export interface ProjectStatus {
   key: string;
@@ -19,6 +20,12 @@ export interface Project {
   workflowPolicy: string;
   workflowMode: string;
   devBranch: string;
+  /** Lines of a running terminal shown on this board's cards (0 = off). */
+  terminalPreviewLines: number;
+  /** Board features switched off (see src/boardPresets.ts); empty = everything on. */
+  disabledFeatures: string[];
+  /** The preset this board was last set up from ("" = none). */
+  boardPreset: string;
   protectedBranches: string;
   createdAt: string;
   updatedAt: string;
@@ -220,7 +227,32 @@ export interface RepoGraph {
 
 export type CopyMode = "ref" | "prompt" | "continuation" | "handoff" | "coordinator";
 
-export type DetailTab = "details" | "plan" | "updates" | "git";
+export type DetailTab = "details" | "plan" | "updates" | "git" | "terminal" | "screens";
+
+/** What the backend returns when the Terminal tab attaches to (or starts) a ticket's shell. */
+export interface TerminalSnapshot {
+  taskId: string;
+  cwd: string;
+  shell: string;
+  data: string;
+  end: number;
+  started: boolean;
+}
+
+/** A screenshot attached to a ticket (Screens tab). */
+export interface TaskScreen {
+  id: string;
+  taskId: string;
+  /** "before", "after" or "other". */
+  kind: string;
+  caption: string;
+  fileName: string;
+  mime: string;
+  bytes: number;
+  createdBy: string;
+  harness: string;
+  createdAt: string;
+}
 
 /** A ticket's plan or proposal: one Markdown document, shown in the Plan tab. */
 export interface TaskPlan {
@@ -251,4 +283,4 @@ export interface BoardStats {
   byStatus: Record<string, number>;
 }
 
-export const PRIORITIES: Priority[] = ["P0","P1","P2","P3"];
+export const PRIORITIES: Priority[] = ["urgent", "high", "normal", "low"];

@@ -1,0 +1,855 @@
+//! One interactive shell per ticket, running in a pseudo-terminal (PTY).
+//!
+//! The shell starts in the ticket's repo, with the ticket's id, project and
+//! branch in its environment, so a harness started there (claude, agy, codex)
+//! knows which ticket it works on. Shells run in the terminal daemon
+//! (`ptyd`), a separate process, so they keep running while Jefecito restarts;
+//! this module asks it to start, write to, resize and stop them, and mirrors
+//! their output, which reaches the window as `terminal-output` events. The
+//! last part is kept so a reopened tab can redraw it. Only the window can
+//! start a shell: the local HTTP API cannot.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter};
+
+use crate::{logger, ptyd};
+
+/// Recent output plus the count of every byte sent since the shell started.
+/// `total` lets the window drop events it already has from a snapshot.
+#[derive(Default)]
+pub struct Scrollback {
+    pub(crate) data: String,
+    pub(crate) total: u64,
+    /// When output last arrived; a quiet terminal may be waiting for the user.
+    pub(crate) last_output: Option<std::time::Instant>,
+}
+
+impl Scrollback {
+    /// Recent output received from elsewhere, ending at stream offset `total`, last added `quiet` ago.
+    pub fn restored(data: String, total: u64, quiet: Option<std::time::Duration>) -> Self {
+        let last_output = quiet.and_then(|q| std::time::Instant::now().checked_sub(q));
+        Scrollback { data, total, last_output }
+    }
+
+    /// Appends a chunk and returns the stream offset where it starts.
+    pub fn push(&mut self, chunk: &str, limit: usize) -> u64 {
+        let offset = self.total;
+        self.total += chunk.len() as u64;
+        self.last_output = Some(std::time::Instant::now());
+        self.data.push_str(chunk);
+        if self.data.len() > limit {
+            let mut cut = self.data.len() - limit;
+            while !self.data.is_char_boundary(cut) {
+                cut += 1;
+            }
+            self.data.drain(..cut);
+        }
+        offset
+    }
+}
+
+/// Turns PTY bytes into text, holding back a character split across reads.
+#[derive(Default)]
+pub struct Utf8Carry {
+    pending: Vec<u8>,
+}
+
+impl Utf8Carry {
+    pub fn push(&mut self, bytes: &[u8]) -> String {
+        self.pending.extend_from_slice(bytes);
+        let mut out = String::new();
+        let mut rest: &[u8] = &self.pending;
+        loop {
+            match std::str::from_utf8(rest) {
+                Ok(s) => {
+                    out.push_str(s);
+                    rest = &[];
+                    break;
+                }
+                Err(e) => {
+                    let good = e.valid_up_to();
+                    out.push_str(std::str::from_utf8(&rest[..good]).unwrap_or_default());
+                    match e.error_len() {
+                        Some(bad) => {
+                            out.push('\u{FFFD}');
+                            rest = &rest[good + bad..];
+                        }
+                        None => {
+                            rest = &rest[good..];
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        self.pending = rest.to_vec();
+        out
+    }
+}
+
+/// Where a ticket's shell starts: its repo, else the first project folder that
+/// exists, else the home folder.
+pub fn resolve_cwd(repo_path: &str, project_paths: &[String], home: Option<PathBuf>) -> PathBuf {
+    let candidates = std::iter::once(repo_path.to_string()).chain(project_paths.iter().cloned());
+    for c in candidates {
+        let c = c.trim();
+        if !c.is_empty() && Path::new(c).is_dir() {
+            return PathBuf::from(c);
+        }
+    }
+    home.unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// The shell to run: JEFECITO_SHELL when set, else PowerShell 7 or Windows
+/// PowerShell on Windows, else $SHELL or bash.
+pub fn pick_shell(override_shell: Option<String>, windows: bool, has_pwsh: bool, unix_shell: Option<String>) -> Vec<String> {
+    if let Some(s) = override_shell.filter(|s| !s.trim().is_empty()) {
+        return vec![s];
+    }
+    if windows {
+        let exe = if has_pwsh { "pwsh.exe" } else { "powershell.exe" };
+        return vec![exe.into(), "-NoLogo".into()];
+    }
+    vec![unix_shell.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "/bin/bash".into())]
+}
+
+/// Environment that tells a harness which ticket this terminal belongs to.
+pub fn ticket_env(task_id: &str, project_id: &str, branch: &str, repo: &str) -> Vec<(String, String)> {
+    vec![
+        ("TERM".into(), "xterm-256color".into()),
+        ("COLORTERM".into(), "truecolor".into()),
+        ("JEFECITO_TASK_ID".into(), task_id.into()),
+        ("JEFECITO_PROJECT_ID".into(), project_id.into()),
+        ("JEFECITO_BRANCH".into(), branch.into()),
+        ("JEFECITO_REPO".into(), repo.into()),
+    ]
+}
+
+/// Label of the window that shows a ticket's terminal on its own: `terminal-<ticket id>`.
+/// Labels allow letters, digits, `-` and `_`; anything else in the id is dropped.
+pub fn window_label(task_id: &str) -> String {
+    let safe: String = task_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+    format!("terminal-{safe}")
+}
+
+/// Where a ticket's launch prompt is written: `prompts/<ticket id>.md` beside the database.
+pub fn prompt_path(task_id: &str) -> PathBuf {
+    let db = crate::db::db_path();
+    let base = db.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
+    let safe: String = task_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+    base.join("prompts").join(format!("{safe}.md"))
+}
+
+/// Saves the prompt a harness is started with, so the command line only has to carry its path.
+pub fn write_prompt(task_id: &str, content: &str) -> Result<PathBuf, String> {
+    let path = prompt_path(task_id);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
+    }
+    std::fs::write(&path, content).map_err(|e| format!("could not write {}: {e}", path.display()))?;
+    Ok(path)
+}
+
+fn on_path(exe: &str) -> bool {
+    std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).any(|d| d.join(exe).is_file()))
+        .unwrap_or(false)
+}
+
+fn default_shell() -> Vec<String> {
+    pick_shell(
+        std::env::var("JEFECITO_SHELL").ok(),
+        cfg!(windows),
+        cfg!(windows) && on_path("pwsh.exe"),
+        std::env::var("SHELL").ok(),
+    )
+}
+
+/// What this process knows about a shell the terminal daemon runs: its recent
+/// output (kept current by the daemon's event stream) and where it runs.
+struct Mirror {
+    scrollback: Scrollback,
+    cwd: String,
+    /// The shell's process id: harnesses are found among its descendants.
+    pid: Option<u32>,
+    /// The harness last seen running, to record a new one once.
+    seen: Option<&'static str>,
+    /// True while the terminal shows a usage limit, so the limit is recorded once.
+    limited: bool,
+}
+
+impl Mirror {
+    fn new(cwd: String, pid: Option<u32>) -> Self {
+        Mirror { scrollback: Scrollback::default(), cwd, pid, seen: None, limited: false }
+    }
+}
+
+fn mirrors() -> &'static Mutex<HashMap<String, Mirror>> {
+    static MIRRORS: OnceLock<Mutex<HashMap<String, Mirror>>> = OnceLock::new();
+    MIRRORS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// The connection requests go over; reopened (and the daemon restarted) when it breaks.
+fn requests() -> &'static Mutex<Option<ptyd::Conn>> {
+    static CONN: OnceLock<Mutex<Option<ptyd::Conn>>> = OnceLock::new();
+    CONN.get_or_init(|| Mutex::new(None))
+}
+
+fn call(req: Value) -> Result<Value, String> {
+    let mut guard = requests().lock().map_err(|e| e.to_string())?;
+    for attempt in 0..2 {
+        if guard.is_none() {
+            *guard = Some(ptyd::connect_or_spawn()?);
+        }
+        let conn = guard.as_mut().ok_or("no terminal daemon")?;
+        match conn.call(req.clone()) {
+            Ok(v) => return Ok(v),
+            Err(ptyd::CallError::Remote(e)) => return Err(e),
+            Err(ptyd::CallError::Io(e)) => {
+                *guard = None;
+                if attempt == 1 {
+                    return Err(e);
+                }
+            }
+        }
+    }
+    Err("terminal daemon unreachable".into())
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    pub task_id: String,
+    pub cwd: String,
+    pub shell: String,
+    /// Recent output to draw before live events.
+    pub data: String,
+    /// Stream offset just past `data`; events starting before it are already in `data`.
+    pub end: u64,
+    /// False when this attached to a shell that was already running.
+    pub started: bool,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct OutputEvent {
+    task_id: String,
+    offset: u64,
+    data: String,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct ExitEvent {
+    task_id: String,
+    code: Option<u32>,
+}
+
+/// Ticket ids whose shells were already running when this launch first looked for the
+/// daemon (empty when there was none). Unset until that first look is done.
+fn at_startup() -> &'static OnceLock<Vec<String>> {
+    static AT_STARTUP: OnceLock<Vec<String>> = OnceLock::new();
+    &AT_STARTUP
+}
+
+/// Shells that outlived the previous Jefecito, or None while still finding out.
+pub fn running_at_startup() -> Option<Vec<String>> {
+    at_startup().get().cloned()
+}
+
+/// Follows the terminal daemon's events for as long as the app runs: keeps the
+/// mirrors current and forwards output and exits to the windows.
+pub fn start(app: AppHandle) {
+    std::thread::spawn(move || {
+        let mut logged_wait = false;
+        loop {
+            let Some(conn) = ptyd::connect_existing() else {
+                let _ = at_startup().set(vec![]);
+                // No daemon yet: the first terminal opened starts one.
+                if !logged_wait {
+                    logger::info("terminal", "no terminal daemon running yet");
+                    logged_wait = true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                continue;
+            };
+            logged_wait = false;
+            let Ok(mut events) = conn.subscribe() else { continue };
+            logger::info("terminal", "following the terminal daemon");
+            loop {
+                match events.next() {
+                    Ok(ev) => apply_event(&app, &ev),
+                    Err(e) => {
+                        logger::warn("terminal", &format!("lost the terminal daemon: {e}"));
+                        break;
+                    }
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(400));
+        }
+    });
+}
+
+fn as_pid(v: &Value) -> Option<u32> {
+    v.as_u64().map(|p| p as u32)
+}
+
+fn apply_event(app: &AppHandle, ev: &Value) {
+    let id = ev["taskId"].as_str().unwrap_or("").to_string();
+    match ev["ev"].as_str().unwrap_or("") {
+        "sync" => {
+            let empty = vec![];
+            let list = ev["sessions"].as_array().unwrap_or(&empty);
+            let mut outputs = vec![];
+            let mut gone = vec![];
+            if let Ok(mut map) = mirrors().lock() {
+                let mut next = HashMap::new();
+                for s in list {
+                    let sid = s["taskId"].as_str().unwrap_or("").to_string();
+                    let data = s["data"].as_str().unwrap_or("").to_string();
+                    let end = s["end"].as_u64().unwrap_or(0);
+                    let known = map.get(&sid).map(|m| m.scrollback.total).unwrap_or(0);
+                    if let Some((offset, missed)) = catch_up(&data, end, known) {
+                        outputs.push(OutputEvent { task_id: sid.clone(), offset, data: missed });
+                    }
+                    let seen = map.get(&sid).and_then(|m| m.seen);
+                    let quiet = s["quietMs"].as_u64().map(std::time::Duration::from_millis);
+                    let mut m = Mirror::new(s["cwd"].as_str().unwrap_or("").into(), as_pid(&s["pid"]));
+                    m.seen = seen;
+                    m.scrollback = Scrollback::restored(data, end, quiet);
+                    next.insert(sid, m);
+                }
+                gone = map.keys().filter(|k| !next.contains_key(*k)).cloned().collect();
+                let mut ids: Vec<String> = next.keys().cloned().collect();
+                ids.sort();
+                let _ = at_startup().set(ids);
+                *map = next;
+            }
+            for o in outputs {
+                let _ = app.emit("terminal-output", o);
+            }
+            for task_id in gone {
+                let _ = app.emit("terminal-exit", ExitEvent { task_id, code: None });
+            }
+        }
+        "started" => {
+            if let Ok(mut map) = mirrors().lock() {
+                map.insert(id, Mirror::new(ev["cwd"].as_str().unwrap_or("").into(), as_pid(&ev["pid"])));
+            }
+        }
+        "output" => {
+            let offset = ev["offset"].as_u64().unwrap_or(0);
+            let data = ev["data"].as_str().unwrap_or("").to_string();
+            let fresh = match mirrors().lock() {
+                Ok(mut map) => {
+                    let m = map.entry(id.clone()).or_insert_with(|| Mirror::new(String::new(), None));
+                    // A chunk the sync already carried arrives again: skip it.
+                    if offset < m.scrollback.total {
+                        false
+                    } else {
+                        m.scrollback.push(&data, ptyd::SCROLLBACK_LIMIT);
+                        true
+                    }
+                }
+                Err(_) => false,
+            };
+            if fresh {
+                let _ = app.emit("terminal-output", OutputEvent { task_id: id, offset, data });
+            }
+        }
+        "exit" => {
+            if let Ok(mut map) = mirrors().lock() {
+                map.remove(&id);
+            }
+            let code = ev["code"].as_u64().map(|c| c as u32);
+            let _ = app.emit("terminal-exit", ExitEvent { task_id: id, code });
+        }
+        _ => {}
+    }
+}
+
+/// Output a window missed while this process was not following the daemon: what
+/// `data` (the daemon's last bytes, ending at stream offset `end`) holds past `known`.
+pub fn catch_up(data: &str, end: u64, known: u64) -> Option<(u64, String)> {
+    if end <= known || data.is_empty() {
+        return None;
+    }
+    let start = end.saturating_sub(data.len() as u64);
+    if known <= start {
+        return Some((start, data.to_string()));
+    }
+    let skip = (known - start) as usize;
+    data.get(skip..).filter(|s| !s.is_empty()).map(|s| (known, s.to_string()))
+}
+
+/// Attaches to the ticket's running shell, or has the terminal daemon start one in `cwd`.
+pub fn open(task_id: &str, cwd: PathBuf, env: Vec<(String, String)>, cols: u16, rows: u16) -> Result<Snapshot, String> {
+    let argv = default_shell();
+    let reply = call(json!({"op": "open", "taskId": task_id, "cwd": cwd.to_string_lossy(), "argv": argv, "env": env, "cols": cols, "rows": rows}))?;
+    let snap: Snapshot = serde_json::from_value(reply).map_err(|e| format!("bad reply from the terminal daemon: {e}"))?;
+    if let Ok(mut map) = mirrors().lock() {
+        map.entry(task_id.to_string()).or_insert_with(|| Mirror::new(snap.cwd.clone(), None));
+    }
+    Ok(snap)
+}
+
+pub fn write(task_id: &str, data: &str) -> Result<(), String> {
+    call(json!({"op": "write", "taskId": task_id, "data": data})).map(|_| ())
+}
+
+pub fn resize(task_id: &str, cols: u16, rows: u16) -> Result<(), String> {
+    call(json!({"op": "resize", "taskId": task_id, "cols": cols, "rows": rows})).map(|_| ())
+}
+
+/// Stops the ticket's shell; the exit event follows when it is gone.
+pub fn close(task_id: &str) -> Result<bool, String> {
+    call(json!({"op": "close", "taskId": task_id})).map(|v| v["closed"].as_bool().unwrap_or(false))
+}
+
+/// Readable last lines of terminal output for a small preview: colour and cursor codes
+/// removed, carriage-return redraws (progress bars, spinners) collapsed to their final text,
+/// trailing blank lines dropped.
+pub fn tail_lines(raw: &str, n: usize) -> Vec<String> {
+    if n == 0 {
+        return vec![];
+    }
+    // Only the end matters; 32 KB holds far more than a dozen lines.
+    let mut start = raw.len().saturating_sub(32 * 1024);
+    while !raw.is_char_boundary(start) {
+        start += 1;
+    }
+    let mut clean = String::with_capacity(raw.len() - start);
+    let mut chars = raw[start..].chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            match chars.peek() {
+                // CSI: ESC [ params, then a final byte in @..~
+                Some('[') => {
+                    chars.next();
+                    while let Some(&d) = chars.peek() {
+                        chars.next();
+                        if ('@'..='~').contains(&d) { break; }
+                    }
+                }
+                // OSC (e.g. window title): ESC ] ... ended by BEL or ESC \\
+                Some(']') => {
+                    chars.next();
+                    while let Some(d) = chars.next() {
+                        if d == '\u{7}' { break; }
+                        if d == '\u{1b}' { chars.next(); break; }
+                    }
+                }
+                _ => { chars.next(); }
+            }
+        } else if c == '\r' || c == '\n' || c == '\t' || !c.is_control() {
+            clean.push(c);
+        }
+    }
+    let mut lines: Vec<String> = clean
+        .split('\n')
+        .map(|line| {
+            // A carriage return redraws the line: keep what was written last.
+            let line = line.trim_end_matches('\r');
+            line.rsplit('\r').next().unwrap_or("").trim_end().to_string()
+        })
+        .collect();
+    while lines.last().is_some_and(|l| l.is_empty()) {
+        lines.pop();
+    }
+    let skip = lines.len().saturating_sub(n);
+    lines.split_off(skip)
+}
+
+/// Seconds of silence before a terminal counts as no longer working.
+const QUIET_SECS: u64 = 3;
+
+/// Phrases harnesses show when they stop for the user's answer (lower case).
+const WAITING_HINTS: &[&str] = &[
+    "do you want to", "would you like", "(y/n)", "[y/n]", "y/n?", "(yes/no)", "allow ", "approve",
+    "permission", "press enter", "proceed?", "continue?", "confirm", "1. yes", "esc to cancel",
+    "waiting for your", "select an option", "choose an option",
+];
+
+/// Phrases harnesses show when they stop at a usage or rate limit (lower case).
+const LIMIT_HINTS: &[&str] = &[
+    "usage limit", "rate limit", "limit reached", "reached your limit", "hit your limit", "reached the limit",
+    "quota exceeded", "exceeded your current quota", "resource_exhausted", "resource exhausted",
+    "out of credits", "limit resets", "resets at", "try again in", "too many requests",
+    // Antigravity: "Individual quota reached. Please upgrade your subscription to increase your limits."
+    "quota reached", "increase your limits",
+];
+
+/// Phrases that mean a plan was proposed and awaits approval (lower case).
+const PLAN_HINTS: &[&str] = &[
+    "plan mode", "ready to code", "here is the plan", "here's the plan", "proposed plan",
+    "implementation plan", "## plan", "exit plan",
+];
+
+/// What a terminal is doing, from how long it has been quiet and its last lines:
+/// `working` (output in the last few seconds), `limit` (stopped at a usage or rate limit:
+/// hand the ticket to another harness), `plan` (a plan awaits approval), `waiting`
+/// (a question or confirmation is showing) or `idle`.
+pub fn attention(lines: &[String], quiet_secs: u64) -> &'static str {
+    if quiet_secs < QUIET_SECS {
+        return "working";
+    }
+    let text = lines.join("\n").to_lowercase();
+    let has = |hints: &[&str]| hints.iter().any(|h| text.contains(h));
+    if has(LIMIT_HINTS) {
+        "limit"
+    } else if has(PLAN_HINTS) {
+        "plan"
+    } else if has(WAITING_HINTS) {
+        "waiting"
+    } else {
+        "idle"
+    }
+}
+
+/// Lines examined to decide a terminal's state (more than a card shows).
+const ATTENTION_LINES: usize = 15;
+
+/// A process as seen when looking for harnesses: id, parent, executable name, command line.
+pub struct ProcInfo {
+    pub pid: u32,
+    pub parent: Option<u32>,
+    pub name: String,
+    pub cmd: String,
+}
+
+/// Coding harnesses recognised by executable name, or by package path when they run under node.
+const HARNESSES: &[(&str, &[&str], &[&str])] = &[
+    ("Claude", &["claude"], &["claude-code"]),
+    ("Codex", &["codex"], &["@openai/codex", "openai-codex"]),
+    ("Antigravity", &["agy", "antigravity"], &["antigravity"]),
+    ("Gemini", &["gemini"], &["gemini-cli"]),
+    ("OpenCode", &["opencode"], &["opencode-ai"]),
+    ("Aider", &["aider"], &[]),
+];
+
+fn harness_of(p: &ProcInfo) -> Option<&'static str> {
+    let stem = p.name.to_lowercase();
+    let stem = stem.strip_suffix(".exe").unwrap_or(&stem);
+    let cmd = p.cmd.to_lowercase().replace('\\', "/");
+    HARNESSES.iter().find_map(|(label, exes, packages)| {
+        let by_name = exes.contains(&stem);
+        let by_package = !packages.is_empty() && packages.iter().any(|pkg| cmd.contains(pkg));
+        (by_name || by_package).then_some(*label)
+    })
+}
+
+/// The harness running under the shell `root`: the shallowest recognised descendant.
+pub fn detect_harness(procs: &[ProcInfo], root: u32) -> Option<&'static str> {
+    let mut frontier = vec![root];
+    for _depth in 0..8 {
+        let children: Vec<&ProcInfo> = procs.iter().filter(|p| p.parent.is_some_and(|pp| frontier.contains(&pp)) && p.pid != root).collect();
+        if children.is_empty() {
+            return None;
+        }
+        if let Some(h) = children.iter().find_map(|p| harness_of(p)) {
+            return Some(h);
+        }
+        frontier = children.iter().map(|p| p.pid).collect();
+    }
+    None
+}
+
+/// Every process on the machine, read with only what harness detection needs.
+fn process_table() -> Vec<ProcInfo> {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    let Ok(mut sys) = System::new() else { return vec![] };
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always));
+    sys.processes()
+        .iter()
+        .map(|(pid, p)| ProcInfo {
+            pid: pid.as_u32(),
+            parent: p.parent().map(|x| x.as_u32()),
+            name: p.name().to_string_lossy().to_string(),
+            cmd: p.cmd().iter().map(|a| a.to_string_lossy()).collect::<Vec<_>>().join(" "),
+        })
+        .collect()
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalTail {
+    /// The last readable lines for the card preview (may be empty).
+    pub lines: Vec<String>,
+    /// working / waiting / plan / idle (see `attention`).
+    pub state: &'static str,
+    /// Seconds since the terminal last printed anything.
+    pub quiet_secs: u64,
+    /// The coding harness running in this terminal (Claude, Codex, ...), if any.
+    pub harness: Option<&'static str>,
+}
+
+/// Preview lines and state of every running terminal, by ticket id.
+pub fn tails(n: usize) -> HashMap<String, TerminalTail> {
+    let mut newly_seen: Vec<(String, &'static str, String)> = vec![];
+    let mut newly_limited: Vec<(String, &'static str)> = vec![];
+    let out = tails_locked(n, &mut newly_seen, &mut newly_limited);
+    // Outside the lock too: the ticket's history shows where it got stuck (see db::record_limit).
+    for (task_id, harness) in newly_limited {
+        if let Err(e) = crate::db::record_limit(&task_id, harness) {
+            logger::warn("terminal", &format!("could not record the usage limit of {task_id}: {e}"));
+        }
+    }
+    // Outside the sessions lock: remember harnesses typed by hand, so Resume can find their conversation.
+    for (task_id, key, cwd) in newly_seen {
+        crate::sessions::record_seen(&task_id, key, &cwd);
+    }
+    out
+}
+
+/// UI harness key for a detected harness label (only the ones that can be resumed).
+pub fn harness_key(label: &str) -> Option<&'static str> {
+    match label {
+        "Claude" => Some("claude"),
+        "Codex" => Some("codex"),
+        "Antigravity" => Some("agy"),
+        _ => None,
+    }
+}
+
+fn tails_locked(n: usize, newly_seen: &mut Vec<(String, &'static str, String)>, newly_limited: &mut Vec<(String, &'static str)>) -> HashMap<String, TerminalTail> {
+    let Ok(mut map) = mirrors().lock() else { return HashMap::new() };
+    let procs = if map.is_empty() { vec![] } else { process_table() };
+    map.iter_mut()
+        .map(|(id, s)| {
+            let sb = &s.scrollback;
+            let quiet_secs = sb.last_output.map(|t| t.elapsed().as_secs()).unwrap_or(u64::MAX / 2);
+            let recent = tail_lines(&sb.data, ATTENTION_LINES.max(n));
+            let state = attention(&recent, quiet_secs);
+            let skip = recent.len().saturating_sub(n);
+            let harness = s.pid.and_then(|pid| detect_harness(&procs, pid));
+            let last_harness = harness.or(s.seen);
+            if s.seen != harness {
+                if let Some(key) = harness.and_then(harness_key) {
+                    newly_seen.push((id.clone(), key, s.cwd.clone()));
+                }
+                s.seen = harness;
+            }
+            // No harness and quiet: the user is at the shell prompt, not being asked anything.
+            // A limit message stays meaningful after the harness exits: the ticket is still stuck.
+            let state = if harness.is_none() && state != "working" && state != "limit" { "idle" } else { state };
+            if state == "limit" && !s.limited {
+                newly_limited.push((id.clone(), last_harness.unwrap_or("")));
+            }
+            if state != "working" {
+                s.limited = state == "limit";
+            }
+            (id.clone(), TerminalTail { lines: recent[skip..].to_vec(), state, quiet_secs, harness })
+        })
+        .collect()
+}
+
+/// Ids of tickets that have a running shell.
+pub fn running() -> Vec<String> {
+    mirrors().lock().map(|m| m.keys().cloned().collect()).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ptyd::size;
+    use portable_pty::{native_pty_system, CommandBuilder};
+    use std::io::{Read, Write};
+
+    #[test]
+    fn scrollback_counts_every_byte_and_keeps_the_tail() {
+        let mut sb = Scrollback::default();
+        assert_eq!(sb.push("hello", 8), 0);
+        assert_eq!(sb.push(" world", 8), 5);
+        assert_eq!(sb.total, 11);
+        assert_eq!(sb.data, "lo world");
+    }
+
+    #[test]
+    fn catch_up_returns_only_what_was_missed() {
+        // The daemon holds "cdef" ending at offset 6, so it covers offsets 2..6.
+        assert_eq!(catch_up("cdef", 6, 6), None, "nothing new");
+        assert_eq!(catch_up("cdef", 6, 4), Some((4, "ef".into())));
+        assert_eq!(catch_up("cdef", 6, 0), Some((2, "cdef".into())), "older than the window: send all of it");
+        assert_eq!(catch_up("", 6, 0), None);
+        assert_eq!(catch_up("añ", 3, 1), Some((1, "ñ".into())));
+        assert_eq!(catch_up("añ", 3, 2), None, "never split a character");
+    }
+
+    #[test]
+    fn restored_scrollback_keeps_offsets_and_quiet_time() {
+        let sb = Scrollback::restored("abc".into(), 10, Some(std::time::Duration::from_secs(5)));
+        assert_eq!(sb.total, 10);
+        assert!(sb.last_output.unwrap().elapsed().as_secs() >= 5);
+        assert!(Scrollback::restored(String::new(), 0, None).last_output.is_none());
+    }
+
+    #[test]
+    fn scrollback_trims_on_a_char_boundary() {
+        let mut sb = Scrollback::default();
+        sb.push("aé", 2); // 'é' is two bytes: cutting one byte would split it
+        assert_eq!(sb.data, "é");
+    }
+
+    #[test]
+    fn utf8_carry_joins_a_character_split_across_reads() {
+        let mut c = Utf8Carry::default();
+        let bytes = "ñ!".as_bytes();
+        assert_eq!(c.push(&bytes[..1]), "");
+        assert_eq!(c.push(&bytes[1..]), "ñ!");
+        assert_eq!(c.push(&[0xFF, b'a']), "\u{FFFD}a");
+    }
+
+    #[test]
+    fn cwd_prefers_repo_then_project_then_home() {
+        let dir = std::env::temp_dir();
+        let d = dir.to_string_lossy().to_string();
+        let home = Some(PathBuf::from("HOME"));
+        assert_eq!(resolve_cwd(&d, &[], home.clone()), dir);
+        assert_eq!(resolve_cwd("/no/such/dir", &["".into(), d.clone()], home.clone()), dir);
+        assert_eq!(resolve_cwd("", &["/no/such/dir".into()], home), PathBuf::from("HOME"));
+    }
+
+    #[test]
+    fn shell_choice() {
+        assert_eq!(pick_shell(Some("nu".into()), true, true, None), vec!["nu"]);
+        assert_eq!(pick_shell(None, true, true, None)[0], "pwsh.exe");
+        assert_eq!(pick_shell(None, true, false, None)[0], "powershell.exe");
+        assert_eq!(pick_shell(Some(" ".into()), false, false, Some("/bin/zsh".into())), vec!["/bin/zsh"]);
+        assert_eq!(pick_shell(None, false, false, None), vec!["/bin/bash"]);
+    }
+
+    #[test]
+    fn prompt_files_are_named_after_the_ticket_only() {
+        assert_eq!(prompt_path("JEF-1A2B").file_name().unwrap(), "JEF-1A2B.md");
+        let tricky = prompt_path("../../evil");
+        assert_eq!(tricky.file_name().unwrap(), "evil.md");
+        assert_eq!(tricky.parent().unwrap().file_name().unwrap(), "prompts");
+    }
+
+    #[test]
+    fn tail_lines_cleans_codes_redraws_and_blank_ends() {
+        assert_eq!(tail_lines("a\nb\nc\n", 2), vec!["b", "c"]);
+        assert_eq!(tail_lines("\u{1b}[1;31mred\u{1b}[0m text\n", 3), vec!["red text"]);
+        assert_eq!(tail_lines("\u{1b}]0;window title\u{7}prompt> ", 3), vec!["prompt>"]);
+        assert_eq!(tail_lines("10%\r50%\r100%\ndone\n\n\n", 5), vec!["100%", "done"]);
+        assert_eq!(tail_lines("line\r\n", 1), vec!["line"], "CRLF endings");
+        assert!(tail_lines("anything", 0).is_empty());
+        assert!(tail_lines("", 3).is_empty());
+    }
+
+    #[test]
+    fn attention_reads_quiet_terminals() {
+        let l = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(attention(&l(&["Do you want to proceed?"]), 0), "working", "still printing");
+        assert_eq!(attention(&l(&["Edit src/a.ts?", "❯ 1. Yes", "  2. No, esc to cancel"]), 10), "waiting");
+        assert_eq!(attention(&l(&["Overwrite file? [y/N]"]), 5), "waiting");
+        assert_eq!(attention(&l(&["Here is the plan:", "1. add x", "Would you like to proceed?"]), 5), "plan");
+        assert_eq!(attention(&l(&["PS C:\\repo>"]), 60), "idle");
+        assert_eq!(attention(&l(&["You've hit your usage limit. Your limit resets at 5pm."]), 30), "limit");
+        assert_eq!(attention(&l(&["Error: RESOURCE_EXHAUSTED (429)", "Do you want to retry?"]), 30), "limit", "a limit wins over a question");
+        assert_eq!(attention(&l(&["rate limit reached"]), 0), "working", "still printing");
+        assert_eq!(
+            attention(&l(&["⚠ Individual quota reached. Please upgrade", "your subscription to increase your limits.", "Resets in 114h16m46s.", ">", "? for shortcuts    auto · Gemini 4 Neon · high"]), 30),
+            "limit",
+            "Antigravity's own wording"
+        );
+        assert_eq!(attention(&[], 60), "idle");
+    }
+
+    #[test]
+    fn process_table_sees_this_test_process() {
+        let me = std::process::id();
+        let procs = process_table();
+        assert!(procs.iter().any(|p| p.pid == me && !p.name.is_empty()), "own pid {me} missing from {} processes", procs.len());
+    }
+
+    #[test]
+    fn detects_the_harness_under_the_shell() {
+        let p = |pid, parent, name: &str, cmd: &str| ProcInfo { pid, parent: Some(parent), name: name.into(), cmd: cmd.into() };
+        let procs = vec![
+            p(10, 1, "powershell.exe", "powershell"),
+            p(11, 10, "node.exe", "node C:/npm/node_modules/@anthropic-ai/claude-code/cli.js"),
+            p(12, 11, "git.exe", "git status"),
+            p(20, 1, "powershell.exe", "powershell"),
+            p(21, 20, "codex.exe", "codex"),
+            p(30, 1, "powershell.exe", "powershell"),
+            p(31, 30, "cmd.exe", "cmd /c agy.cmd"),
+            p(32, 31, "agy.exe", "agy --mode auto"),
+            p(40, 1, "powershell.exe", "powershell"),
+            p(41, 40, "node.exe", "node server.js"),
+        ];
+        assert_eq!(detect_harness(&procs, 10), Some("Claude"));
+        assert_eq!(detect_harness(&procs, 20), Some("Codex"));
+        assert_eq!(detect_harness(&procs, 30), Some("Antigravity"));
+        assert_eq!(detect_harness(&procs, 40), None, "plain node is not a harness");
+        assert_eq!(detect_harness(&procs, 99), None);
+    }
+
+    #[test]
+    fn window_label_keeps_only_safe_characters() {
+        assert_eq!(window_label("JEF-1A2B3C4D"), "terminal-JEF-1A2B3C4D");
+        assert_eq!(window_label("../x y"), "terminal-xy");
+    }
+
+    #[test]
+    fn env_names_the_ticket() {
+        let env = ticket_env("JEF-1", "P", "feat/x", "/repo");
+        assert!(env.contains(&("JEFECITO_TASK_ID".into(), "JEF-1".into())));
+        assert!(env.contains(&("JEFECITO_BRANCH".into(), "feat/x".into())));
+    }
+    #[test]
+    fn a_real_shell_sees_the_ticket_env_and_cwd() {
+        let dir = std::env::temp_dir();
+        let pair = native_pty_system().openpty(size(120, 30)).unwrap();
+        let argv = default_shell();
+        let mut cmd = CommandBuilder::new(&argv[0]);
+        cmd.args(&argv[1..]);
+        cmd.cwd(&dir);
+        for (k, v) in ticket_env("JEF-PTY", "P", "b", "r") {
+            cmd.env(k, v);
+        }
+        let mut child = pair.slave.spawn_command(cmd).unwrap();
+        drop(pair.slave);
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        let mut writer = pair.master.take_writer().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            let mut utf8 = Utf8Carry::default();
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 || tx.send(utf8.push(&buf[..n])).is_err() { break; }
+            }
+        });
+        let line = if cfg!(windows) { "echo \"id=$env:JEFECITO_TASK_ID\"" } else { "echo \"id=$JEFECITO_TASK_ID\"" };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let mut seen = String::new();
+        let send_at = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut sent = false;
+        while std::time::Instant::now() < deadline && !seen.contains("id=JEF-PTY") {
+            if !sent && std::time::Instant::now() >= send_at {
+                writer.write_all(line.as_bytes()).unwrap();
+                writer.write_all(&[13u8]).unwrap(); // Enter
+                writer.flush().unwrap();
+                sent = true;
+            }
+            if let Ok(chunk) = rx.recv_timeout(std::time::Duration::from_millis(200)) {
+                // ConPTY asks for the cursor position and waits; xterm.js answers it in the app.
+                if chunk.contains("[6n") {
+                    let mut reply = vec![27u8]; // ESC, sent in one write with the rest
+                    reply.extend_from_slice(b"[1;1R");
+                    writer.write_all(&reply).unwrap();
+                    writer.flush().unwrap();
+                }
+                seen.push_str(&chunk);
+            }
+        }
+        let _ = child.kill();
+        assert!(seen.contains("id=JEF-PTY"), "shell output was: {seen:?}");
+    }
+}
+

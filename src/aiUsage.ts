@@ -1,0 +1,70 @@
+import type { TerminalTail } from "./terminalState";
+
+/** One ticket's latest agent conversation, as `ai_usage` reports it. Unknown numbers are null. */
+export interface SessionUsage {
+  taskId: string;
+  harness: string;
+  sessionId: string;
+  updatedAt: string;
+  model: string | null;
+  contextTokens: number | null;
+  contextWindow: number | null;
+  limits: { usedPercent: number; windowMinutes: number | null; resetsAt: number | null }[];
+}
+
+/** One row of the AI usage panel: everything known about one harness. */
+export interface HarnessUsageRow {
+  key: string;
+  label: string;
+  /** Ticket terminals where this harness runs now. */
+  running: number;
+  /** Of those, stopped at a usage or rate limit (from the terminal text). */
+  atLimit: number;
+  /** The fullest context among its recent sessions. */
+  context: { taskId: string; tokens: number; percent: number | null } | null;
+  /** The most-used reported limit (Codex only today). */
+  limit: { usedPercent: number; windowMinutes: number | null; resetsAt: number | null } | null;
+}
+
+const ROWS: { key: string; label: string; tailNames: string[] }[] = [
+  { key: "claude", label: "Claude", tailNames: ["Claude"] },
+  { key: "codex", label: "Codex", tailNames: ["Codex"] },
+  { key: "agy", label: "Antigravity", tailNames: ["Antigravity", "Gemini"] },
+];
+
+/** Rows for harnesses with something to show: running now, or a session in the usage list. */
+export function summarizeUsage(rows: SessionUsage[], tails: Record<string, TerminalTail>): HarnessUsageRow[] {
+  const out: HarnessUsageRow[] = [];
+  for (const h of ROWS) {
+    const live = Object.values(tails).filter(t => t.harness && h.tailNames.includes(t.harness));
+    const mine = rows.filter(r => r.harness === h.key);
+    if (!live.length && !mine.length) continue;
+    let context: HarnessUsageRow["context"] = null;
+    for (const r of mine) {
+      if (r.contextTokens == null) continue;
+      const percent = r.contextWindow ? Math.min(100, Math.round((r.contextTokens / r.contextWindow) * 100)) : null;
+      const better = !context || (percent ?? -1) > (context.percent ?? -1) || (percent === context.percent && r.contextTokens > context.tokens);
+      if (better) context = { taskId: r.taskId, tokens: r.contextTokens, percent };
+    }
+    const newest = [...mine].filter(r => r.limits.length).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
+    const limit = newest ? newest.limits.reduce((a, b) => (b.usedPercent > a.usedPercent ? b : a)) : null;
+    out.push({ key: h.key, label: h.label, running: live.length, atLimit: live.filter(t => t.state === "limit").length, context, limit });
+  }
+  return out;
+}
+
+/** 208000 -> "208k", 1500000 -> "1.5M". */
+export function shortTokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1).replace(/\.0$/, "")}M`;
+  if (n >= 1000) return `${Math.round(n / 1000)}k`;
+  return String(n);
+}
+
+/** 300 -> "5-h", 10080 -> "weekly", 43200 -> "30-day". */
+export function windowLabel(minutes: number | null): string {
+  if (!minutes) return "limit";
+  if (minutes === 10080) return "weekly";
+  if (minutes % 1440 === 0) return `${minutes / 1440}-day`;
+  if (minutes % 60 === 0) return `${minutes / 60}-h`;
+  return `${minutes}-min`;
+}

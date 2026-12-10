@@ -261,3 +261,20 @@ test("formatTaskCopyText uses project review pipeline columns and warns against 
   });
   assert.match(coordText, /jefecito status JEF-99AA11BB review_in_local_dev --harness <agent> --actor <agent>/);
 });
+
+test("usage limits and hand-offs show in the ticket's updates", () => {
+  const ev = (id: number, eventType: string, note: string, harness: string): TaskEvent => ({
+    id, taskId: SAMPLE_TASK.id, eventType, fromStatus: null, toStatus: null, actor: "jefecito", harness, note, createdAt: `2026-12-01T1${id}:00:00Z`,
+  });
+  const items = buildLatestUpdates(SAMPLE_TASK, [
+    ev(2, "handoff", "Saved the Antigravity conversation (19 messages) for a hand-off: T-agy.md", "Antigravity"),
+    ev(1, "limit_reached", "Antigravity stopped at a usage or rate limit", "Antigravity"),
+  ], [], [], STATUS_MAP);
+  const limit = items.find(i => i.id === "ev-1");
+  const hand = items.find(i => i.id === "ev-2");
+  assert.equal(limit?.title, "Usage limit reached");
+  assert.equal(limit?.badge, "LIMIT");
+  assert.equal(limit?.badgeTone, "danger");
+  assert.equal(hand?.title, "Handed off");
+  assert.match(hand?.body || "", /19 messages/);
+});

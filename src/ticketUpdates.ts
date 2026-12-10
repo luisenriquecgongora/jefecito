@@ -161,6 +161,19 @@ export function buildLatestUpdates(
         badge: "NOTE",
         badgeTone: "info",
       });
+    } else if (type === "limit_reached" || type === "handoff") {
+      const limit = type === "limit_reached";
+      items.push({
+        id: `ev-${ev.id}`,
+        category: "note",
+        title: limit ? "Usage limit reached" : "Handed off",
+        body: noteText,
+        actor: ev.actor || "jefecito",
+        harness: ev.harness || "",
+        timestamp: ev.createdAt,
+        badge: limit ? "LIMIT" : "HAND-OFF",
+        badgeTone: limit ? "danger" : "accent",
+      });
     } else if (type === "claimed") {
       items.push({
         id: `ev-${ev.id}`,
@@ -293,6 +306,31 @@ export function buildLatestUpdates(
   });
 
   return items;
+}
+
+/** UI changes must leave before/after screenshots on the ticket, so reviewers can see them. */
+export function appendUiScreenshotRule(lines: string[], t: Task) {
+  lines.push(
+    "",
+    "UI Changes: Before/After Screenshots (required when anything visible changes):",
+    "- Before editing UI (pages, components, styles, layout, copy), capture the current screen; after the change, capture the same screen in the same state and size.",
+    "- Run the app locally and capture with whatever you have: a browser automation tool (Playwright/Chrome), the app's own screenshot script, or the OS screenshot tool. Save PNGs outside the repo; never commit them.",
+    `- Attach them to the ticket:  jefecito shot add ${t.id} <before.png> --before --caption "<screen + state>"`,
+    `                              jefecito shot add ${t.id} <after.png> --after --caption "<screen + state>"`,
+    `- Check what is attached:     jefecito shot list ${t.id}`,
+    "- If the UI cannot be run or captured, say so and why in the ticket note instead of skipping silently.",
+  );
+}
+
+/** Plans live on the ticket (Plan tab), so people and the next agent find them without the chat. */
+export function appendPlanRule(lines: string[], t: Task) {
+  lines.push(
+    "",
+    "Plans: Save to the Ticket (required whenever you write a plan, proposal or design):",
+    `- Store it in the ticket's Plan tab, not only in chat or a repo file:  jefecito plan ${t.id} --file <plan.md>   (or --file - to read stdin)`,
+    "- Update it there whenever the plan changes; a plan kept in a repo doc is copied to the Plan tab too.",
+    `- Check what is stored:        jefecito plan ${t.id} --raw`,
+  );
 }
 
 function appendWorkflowGuardrails(lines: string[], t: Task, p?: Project | null) {
@@ -498,6 +536,8 @@ function formatContinuationPrompt(t: Task, ctx: CopyPromptContext): string {
   }
 
   appendWorkflowGuardrails(lines, t, p);
+  appendPlanRule(lines, t);
+  appendUiScreenshotRule(lines, t);
 
   lines.push(
     "",
@@ -588,6 +628,8 @@ export function formatTaskCopyText(t: Task, mode: CopyMode, ctx: CopyPromptConte
   );
 
   appendWorkflowGuardrails(lines, t, p);
+  appendPlanRule(lines, t);
+  appendUiScreenshotRule(lines, t);
 
   lines.push(
     "",

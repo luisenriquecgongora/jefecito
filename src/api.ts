@@ -56,4 +56,34 @@ export const api = {
   ticketTrace: (taskId: string) => invoke<import("./types").TicketTrace>("ticket_trace", { taskId }),
   logFromUi: (level: string, message: string, context?: string) => invoke<void>("log_from_ui", { level, message, context }),
   openLogsFolder: () => invoke<void>("open_logs_folder"),
+  terminalOpen: (taskId: string, cols: number, rows: number) => invoke<import("./types").TerminalSnapshot>("terminal_open", { taskId, cols, rows }),
+  terminalWrite: (taskId: string, data: string) => invoke<void>("terminal_write", { taskId, data }),
+  terminalResize: (taskId: string, cols: number, rows: number) => invoke<void>("terminal_resize", { taskId, cols, rows }),
+  terminalClose: (taskId: string) => invoke<boolean>("terminal_close", { taskId }),
+  terminalList: () => invoke<string[]>("terminal_list"),
+  dataStamp: () => invoke<string>("data_stamp"),
+  terminalTails: (lines: number) => invoke<Record<string, import("./terminalState").TerminalTail>>("terminal_tails", { lines }),
+  setProjectBoard: (id: string, preset: string, disabledFeatures: string[]) => invoke<import("./types").Project | null>("set_project_board", { id, preset, disabledFeatures }),
+  setProjectTerminalPreview: (id: string, lines: number) => invoke<import("./types").Project | null>("set_project_terminal_preview", { id, lines }),
+  openTerminalWindow: (taskId: string, title: string) => invoke<void>("open_terminal_window", { taskId, title }),
+  writeTicketPrompt: (taskId: string, content: string) => invoke<string>("write_ticket_prompt", { taskId, content }),
+  harnessStart: (taskId: string, harness: string, cwd: string, sessionId?: string) =>
+    invoke<import("./terminalState").HarnessSession>("harness_start", { taskId, harness, cwd, sessionId: sessionId || null }),
+  harnessResume: (taskId: string, harness: string, cwd: string) =>
+    invoke<import("./terminalState").HarnessSession | null>("harness_resume", { taskId, harness, cwd }),
+  restoreCandidates: (hours: number) =>
+    invoke<{ ready: boolean; running: string[]; ended: import("./terminalState").HarnessSession[] }>("restore_candidates", { hours }),
+  harnessHandoff: (taskId: string, harness: string, cwd: string) =>
+    invoke<{ path: string; harness: string; sessionId: string; turns: number; notes: number }>("harness_handoff", { taskId, harness, cwd }),
+  aiUsage: (hours?: number) => invoke<import("./aiUsage").SessionUsage[]>("ai_usage", { hours }),
+  harnessSessions: (taskId: string) => invoke<import("./terminalState").HarnessSession[]>("harness_sessions", { taskId }),
+  listTaskScreens: (taskId: string) => invoke<import("./types").TaskScreen[]>("list_task_screens", { taskId }),
+  /** `source` says how the image came in (paste, drop, file, new-task); it is shown on the shot. */
+  addTaskScreenFile: (taskId: string, path: string, kind: string, caption = "", source?: string) =>
+    invoke<import("./types").TaskScreen | null>("add_task_screen_file", { taskId, path, kind, caption, source }),
+  addTaskScreenData: (taskId: string, data: string, kind: string, caption = "", source?: string) =>
+    invoke<import("./types").TaskScreen | null>("add_task_screen_data", { taskId, data, kind, caption, source }),
+  readTaskScreen: (id: string) => invoke<string | null>("read_task_screen", { id }),
+  updateTaskScreen: (id: string, kind: string, caption: string) => invoke<import("./types").TaskScreen | null>("update_task_screen", { id, kind, caption }),
+  deleteTaskScreen: (id: string) => invoke<boolean>("delete_task_screen", { id }),
 };

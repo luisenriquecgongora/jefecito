@@ -56,6 +56,7 @@ All commits must follow:
 - Dev UI: `npm run dev`
 - Dev desktop: `npm run tauri dev`
 - Build/package: `npm run tauri build -- -b nsis`
+- Release: every push to `main` updates the "chore: release vX.Y.Z" PR (versions in `tauri.conf.json`, `package.json`, `Cargo.toml` + `CHANGELOG.md`). Merging it tags the release and runs `release.yml`, which builds the Windows (.exe) and macOS (.dmg) installers and publishes them to the GitHub Release and Cloudflare R2 (`jefecito/latest/`, when the R2 secrets are set). Do not bump versions or tag by hand.
 - Verify: `python scripts/verify.py`
 - Hooks (once per clone): `bash scripts/setup-hooks.sh`
 

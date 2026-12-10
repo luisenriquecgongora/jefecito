@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import type { ProjectStatus, Task, TaskApproval } from "./types";
+import { PriorityBadge } from "./PriorityBadge";
 import {
   InboxItem,
   partitionInbox,
@@ -111,7 +112,7 @@ export function InboxView({
                 >
                   <div className="inbox-row-main">
                     <div className="inbox-row-top">
-                      <span className={`badge ${task.priority.toLowerCase()}`}>{task.priority}</span>
+                      <PriorityBadge priority={task.priority} quiet />
                       <span className="mono muted" style={{ fontSize: 11 }}>{task.id}</span>
                       {renderParentChip(task)}
                       <strong className="inbox-row-title">{task.title}</strong>
@@ -182,7 +183,7 @@ export function InboxView({
                 >
                   <div className="inbox-row-main">
                     <div className="inbox-row-top">
-                      <span className={`badge ${task.priority.toLowerCase()}`}>{task.priority}</span>
+                      <PriorityBadge priority={task.priority} quiet />
                       <span className="mono muted" style={{ fontSize: 11 }}>{task.id}</span>
                       {renderParentChip(task)}
                       <strong className="inbox-row-title">{task.title}</strong>
@@ -245,7 +246,7 @@ export function InboxView({
                 >
                   <div className="inbox-row-main">
                     <div className="inbox-row-top">
-                      <span className={`badge ${task.priority.toLowerCase()}`}>{task.priority}</span>
+                      <PriorityBadge priority={task.priority} quiet />
                       <span className="mono muted" style={{ fontSize: 11 }}>{task.id}</span>
                       {task.kind === "epic" && (
                         <span className="badge" style={{ borderColor: "#7c3aed", color: "#7c3aed" }}>epic</span>

@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.8.0](https://github.com/luisenriquecgongora/jefecito/compare/v0.7.0...v0.8.0) (2026-12-10)
+
+
+### Features
+
+* **ui:** [JEF-5B2F4750] drag to resize the left bar ([6bff034](https://github.com/luisenriquecgongora/jefecito/commit/6bff034a2aed99eec7747176a20d163bf7d8e6b4))
+* **ui:** [JEF-B45F576D] stop terminals on close or archive ([f3be262](https://github.com/luisenriquecgongora/jefecito/commit/f3be2626ee3b11d0a7ed3a624d1ba4063083afc2))
+
 ## [0.7.0](https://github.com/luisenriquecgongora/jefecito/compare/v0.6.0...v0.7.0) (2026-12-10)
 
 

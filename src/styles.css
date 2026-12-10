@@ -1367,3 +1367,25 @@ button.board-preset-card { cursor: pointer; }
 .rail-resizer::before { content: ""; position: absolute; inset: 0 2px; border-radius: 2px; background: transparent; transition: background .15s; }
 .rail-resizer:hover::before, .layout.resizing .rail-resizer:hover::before { background: var(--accent); opacity: .45; }
 @media (max-width: 800px) { .rail-resizer { display: none; } }
+
+/* Screenshot thumbnail on cards (CardThumb.tsx, screenThumbs.ts): right of the title, so it costs width, not height. */
+.card-title-row { display: flex; gap: 8px; align-items: flex-start; min-width: 0; }
+.card-title-row .card-title { flex: 1; min-width: 0; }
+.card-thumb { position: relative; flex: 0 0 auto; width: 64px; height: 40px; padding: 0; border: 1px solid var(--border); border-radius: 5px; overflow: hidden; background: var(--bg); cursor: zoom-in; }
+.card-thumb.loading { background: linear-gradient(90deg, var(--border), var(--panel), var(--border)); background-size: 200% 100%; animation: card-thumb-shimmer 1.2s linear infinite; cursor: default; }
+.card-thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: top center; }
+.card-thumb:hover { border-color: var(--accent); }
+.card-thumb-badge { position: absolute; left: 2px; bottom: 2px; padding: 0 3px; border-radius: 3px; font-size: 8px; font-weight: 700; line-height: 12px; color: #fff; background: rgba(0,0,0,.55); }
+/* Before -> after: the after picture fades out to show the before one, then back, while the card is hovered. */
+.card:hover .card-thumb.pair .card-thumb-after { animation: card-thumb-fade 2.6s ease-in-out infinite; }
+@keyframes card-thumb-fade { 0%, 30% { opacity: 1; } 45%, 75% { opacity: 0; } 90%, 100% { opacity: 1; } }
+@keyframes card-thumb-shimmer { to { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) { .card:hover .card-thumb.pair .card-thumb-after { animation: none; } .card-thumb.loading { animation: none; } }
+
+/* Before / after compare slider in the Screens tab */
+.screens-slider { display: flex; flex-direction: column; gap: 6px; }
+.screens-slider-stage { position: relative; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; background: var(--bg); cursor: ew-resize; touch-action: none; user-select: none; }
+.screens-slider-stage img { display: block; width: 100%; height: auto; pointer-events: none; }
+.screens-slider-stage .slider-after { position: absolute; inset: 0; height: 100%; object-fit: cover; object-position: top left; }
+.screens-slider-line { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--accent); transform: translateX(-1px); pointer-events: none; }
+.screens-slider-labels { display: flex; justify-content: space-between; font-size: 11px; }

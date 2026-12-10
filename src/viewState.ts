@@ -54,6 +54,11 @@ export function isTerminalStatus(st?: StatusLike | null): boolean {
   return Boolean(st?.isDone || st?.isCancelled);
 }
 
+/** Sent to Archive by a person: finished and off the board, never deleted. */
+export function isArchivedTask(t: Pick<Task, "archivedAt">, st?: StatusLike | null): boolean {
+  return Boolean(t.archivedAt) && isTerminalStatus(st);
+}
+
 export function isBlockedStatus(statusKey: string, st?: StatusLike | null): boolean {
   return /block/i.test(statusKey) || /block/i.test(st?.label || "");
 }
@@ -264,7 +269,7 @@ export function filterTasksForScope(
     if (layout === "list") {
       return tasks.filter(t => !isTerminalStatus(smap[t.status]));
     }
-    return tasks;
+    return tasks.filter(t => !isArchivedTask(t, smap[t.status]));
   }
   return tasks;
 }

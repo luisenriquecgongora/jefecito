@@ -165,6 +165,10 @@ pub struct Task {
     /// Children in a done status.
     #[serde(default)]
     pub child_done: i64,
+    /// Set when a person sent this finished ticket to Archive (off the board).
+    /// Never set automatically; cleared on restore or when the ticket reopens.
+    #[serde(default)]
+    pub archived_at: Option<String>,
 }
 
 /// A commit that reached an environment (e.g. prod) in one repo.
@@ -554,6 +558,7 @@ fn init(conn: &Connection) -> SqlResult<()> {
     let tcols: Vec<String> = conn.prepare("PRAGMA table_info(tasks)")?.query_map([], |r| r.get(1))?.collect::<Result<Vec<_>,_>>()?;
     if !tcols.iter().any(|c| c=="parent_id") { conn.execute("ALTER TABLE tasks ADD COLUMN parent_id TEXT", [])?; }
     if !tcols.iter().any(|c| c=="position") { conn.execute("ALTER TABLE tasks ADD COLUMN position INTEGER NOT NULL DEFAULT 0", [])?; }
+    if !tcols.iter().any(|c| c=="archived_at") { conn.execute("ALTER TABLE tasks ADD COLUMN archived_at TEXT", [])?; }
     conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_id)", [])?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS deployments (
@@ -690,6 +695,7 @@ fn row_to_task(row: &Row<'_>) -> SqlResult<Task> {
         position: row.get("position")?,
         child_count: row.get("child_count").unwrap_or(0),
         child_done: row.get("child_done").unwrap_or(0),
+        archived_at: row.get("archived_at").unwrap_or(None),
     })
 }
 
@@ -1227,6 +1233,13 @@ pub fn update_task(id: &str, patch: TaskPatch, actor: &str, harness: &str) -> Sq
     let started_at = if status == "in_progress" && existing.started_at.is_none() { Some(ts.clone()) } else { existing.started_at.clone() };
     let is_done = project_statuses(&conn,&project_id)?.iter().any(|x|x.key==status && x.is_done);
     let completed_at = if is_done { Some(ts.clone()) } else { None };
+    if existing.archived_at.is_some() && from_status != status {
+        // Reopened (or moved between finished columns): back on the board.
+        let still_terminal = project_statuses(&conn, &project_id)?.iter().any(|x| x.key == status && (x.is_done || x.is_cancelled));
+        if !still_terminal {
+            conn.execute("UPDATE tasks SET archived_at=NULL WHERE id=?1", params![id])?;
+        }
+    }
     if !repo_path.trim().is_empty() {
         conn.execute("INSERT OR IGNORE INTO project_paths(project_id,path,created_at) VALUES(?1,?2,?3)", params![project_id, repo_path, ts])?;
     }
@@ -1281,6 +1294,39 @@ pub fn update_task(id: &str, patch: TaskPatch, actor: &str, harness: &str) -> Sq
         log_event(&conn, id, "updated", Some(&from_status), Some(&status), actor, harness, &summary)?;
     }
     Ok(get_task(id)?)
+}
+
+/// Send finished tickets to Archive (`archived = true`) or bring them back to the
+/// board (`false`). Only tickets in a done or cancelled status are archived;
+/// nothing is deleted and every change is logged. Returns how many changed.
+pub fn set_tasks_archived(ids: &[String], archived: bool, actor: &str, harness: &str) -> SqlResult<usize> {
+    let mut conn = open()?;
+    let tx = conn.transaction()?;
+    let ts = now();
+    let mut changed = 0;
+    for id in ids {
+        let row: Option<(String, Option<String>, i64)> = tx
+            .query_row(
+                "SELECT t.status, t.archived_at, COALESCE(s.is_done,0) + COALESCE(s.is_cancelled,0) \
+                 FROM tasks t LEFT JOIN project_statuses s ON s.project_id=t.project_id AND s.key=t.status WHERE t.id=?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((status, archived_at, terminal)) = row else { continue };
+        if archived {
+            if archived_at.is_some() || terminal == 0 { continue; }
+            tx.execute("UPDATE tasks SET archived_at=?1 WHERE id=?2", params![ts, id])?;
+            log_event(&tx, id, "archived", Some(&status), Some(&status), actor, harness, "sent to Archive")?;
+        } else {
+            if archived_at.is_none() { continue; }
+            tx.execute("UPDATE tasks SET archived_at=NULL WHERE id=?1", params![id])?;
+            log_event(&tx, id, "unarchived", Some(&status), Some(&status), actor, harness, "restored to the board")?;
+        }
+        changed += 1;
+    }
+    tx.commit()?;
+    Ok(changed)
 }
 
 pub fn delete_task(id: &str) -> SqlResult<bool> {
@@ -2271,6 +2317,61 @@ mod tests {
             assert_eq!(events[0].event_type, "updated");
             assert!(events[0].note.contains("priority: normal -> urgent"));
             assert!(events[0].note.contains("branch: feat/JEF-123-updates"));
+        });
+    }
+
+    #[test]
+    fn archive_is_manual_keeps_tickets_and_restores() {
+        with_temp_db("archive_manual", || {
+            let mk = |title: &str, status: &str| create_task(
+                TaskInput {
+                    project_id: None,
+                    title: title.into(),
+                    description: None,
+                    status: Some(status.into()),
+                    priority: None,
+                    kind: None,
+                    repo_path: None,
+                    branch: None,
+                    owner: None,
+                    source_harness: None,
+                    session_id: None,
+                    acceptance: None,
+                    notes: None,
+                    parent_id: None,
+                },
+                "user",
+                "ui",
+            ).expect("create task");
+            let done = mk("Finished", "done");
+            let open_task = mk("Still open", "ready");
+            assert!(done.archived_at.is_none(), "finishing a ticket never archives it");
+
+            // Only finished tickets are archived; open ones are skipped.
+            let n = set_tasks_archived(&[done.id.clone(), open_task.id.clone()], true, "user", "ui").expect("archive");
+            assert_eq!(n, 1);
+            let archived = get_task(&done.id).expect("get").expect("still exists");
+            assert!(archived.archived_at.is_some());
+            assert_eq!(archived.status, "done");
+            assert!(get_task(&open_task.id).expect("get").expect("exists").archived_at.is_none());
+            assert_eq!(list_events(&done.id).expect("events")[0].event_type, "archived");
+            // Archiving again is a no-op.
+            assert_eq!(set_tasks_archived(&[done.id.clone()], true, "user", "ui").expect("again"), 0);
+
+            // Restore puts it back on the board, still done.
+            assert_eq!(set_tasks_archived(&[done.id.clone()], false, "user", "ui").expect("restore"), 1);
+            let restored = get_task(&done.id).expect("get").expect("exists");
+            assert!(restored.archived_at.is_none());
+            assert_eq!(restored.status, "done");
+            assert_eq!(list_events(&done.id).expect("events")[0].event_type, "unarchived");
+
+            // Reopening an archived ticket brings it back to the board.
+            set_tasks_archived(&[done.id.clone()], true, "user", "ui").expect("archive");
+            let mut patch = empty_patch();
+            patch.status = Some("ready".into());
+            update_task(&done.id, patch, "user", "ui").expect("reopen");
+            let reopened = get_task(&done.id).expect("get").expect("exists");
+            assert!(reopened.archived_at.is_none());
         });
     }
 

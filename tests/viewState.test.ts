@@ -210,3 +210,17 @@ test("filterTasksByEpic and buildEpicSwimlanes separate epic children from stand
   assert.deepEqual(lanes[1].tasks.map(t => t.id), ["E-EMPTY"]);
   assert.deepEqual(lanes[2].tasks.map(t => t.id), ["SOLO"]);
 });
+
+test("archived finished tickets leave the board but stay in Archive", () => {
+  const tasks = [
+    mkTask({ id: "OPEN", status: "ready" }),
+    mkTask({ id: "DONE", status: "done" }),
+    mkTask({ id: "ARCH", status: "done", archivedAt: "2026-12-10T00:00:00Z" }),
+    // A stale mark on a reopened ticket never hides it.
+    mkTask({ id: "STALE", status: "ready", archivedAt: "2026-12-10T00:00:00Z" }),
+  ];
+  const board = filterTasksForScope("tasks", "board", tasks, DEFAULT_STATUSES, []).map(t => t.id);
+  assert.deepEqual(board, ["OPEN", "DONE", "STALE"]);
+  const archive = filterTasksForScope("archive", "board", tasks, DEFAULT_STATUSES, []).map(t => t.id);
+  assert.deepEqual(archive, ["DONE", "ARCH"]);
+});

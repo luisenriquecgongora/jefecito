@@ -13,6 +13,8 @@ export const api = {
   setTaskPlan: (taskId: string, content: string) => invoke<TaskPlan | null>("set_task_plan", { taskId, content }),
   openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
   deleteTask: (id: string) => invoke<boolean>("delete_task", { id }),
+  /** Send finished tickets to Archive (true) or restore them to the board (false). Nothing is deleted. */
+  setTasksArchived: (ids: string[], archived: boolean) => invoke<number>("set_tasks_archived", { ids, archived }),
   claimTask: (id: string, actor?: string, harness?: string, sessionId?: string, leaseMinutes?: number) =>
     invoke<Task | null>("claim_task", { id, actor, harness, sessionId, leaseMinutes }),
   nextTask: (repo?: string, projectId?: string, epic?: string) => invoke<Task | null>("next_task", { repo, projectId, epic }),

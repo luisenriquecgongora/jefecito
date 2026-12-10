@@ -106,6 +106,11 @@ async fn add_task_note(id: String, note: String, append: Option<bool>, actor: Op
 }
 
 #[tauri::command]
+async fn set_tasks_archived(ids: Vec<String>, archived: bool) -> Result<usize, ApiError> {
+    run_blocking(move || db::set_tasks_archived(&ids, archived, "user", "ui").map_err(Into::into)).await
+}
+
+#[tauri::command]
 async fn delete_task(id: String) -> Result<bool, ApiError> {
     run_blocking(move || db::delete_task(&id).map_err(Into::into)).await
 }
@@ -569,6 +574,7 @@ fn main() {
             set_task_plan,
             open_external_url,
             delete_task,
+            set_tasks_archived,
             claim_task,
             next_task,
             board_stats,

@@ -1428,3 +1428,38 @@ button.board-preset-card { cursor: pointer; }
 .merge-row.keep { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 7%, var(--panel)); }
 .merge-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .merge-explain { margin: 0; padding-left: 18px; font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
+
+/* Branch / PR / CI chip, column age and stuck tickets on cards (cardSignals.ts) */
+.pr-chip { display: inline-flex; align-items: center; gap: 3px; font-family: var(--mono, ui-monospace, monospace); font-size: 10px; padding: 0 6px; border-radius: 999px; border: 1px solid var(--border); background: transparent; color: var(--muted); line-height: 1.7; max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+button.pr-chip { cursor: pointer; }
+button.pr-chip:hover { filter: brightness(.95); text-decoration: underline; }
+.pr-chip.fail { color: #B42318; border-color: #F2C6C2; background: #FFF1F0; font-weight: 600; }
+.pr-chip.pending { color: #A16207; border-color: #FDE68A; background: #FFFBEB; }
+.pr-chip.ok { color: #15803D; border-color: #BBF7D0; background: #F0FDF4; }
+.pr-chip.open { color: #1D4ED8; border-color: #BFDBFE; background: #EFF6FF; }
+.pr-chip.merged { color: #7C3AED; border-color: #DDD6FE; background: #F5F3FF; }
+.pr-chip.closed, .pr-chip.draft { color: var(--muted); }
+.age-badge { font-size: 10px; color: var(--muted); white-space: nowrap; }
+.age-badge.stuck { color: #B45309; font-weight: 600; }
+.live-badge.stuck { color: #B45309; border-color: #FCD34D; background: #FFFBEB; }
+.live-badge.stuck.active { background: #B45309; color: #fff; }
+
+/* Updates feed (UpdatesFeed.tsx) */
+.main-head { position: relative; }
+.updates-button { font-size: 11px; padding: 2px 8px; border-radius: 999px; }
+.updates-button.has-unread { border-color: var(--accent); color: var(--accent); }
+.updates-button b { background: var(--accent); color: #fff; border-radius: 999px; padding: 0 5px; margin-left: 2px; font-size: 10px; }
+.updates-feed { position: absolute; top: calc(100% + 4px); left: 12px; z-index: 50; width: min(460px, calc(100vw - 32px)); max-height: min(560px, 70vh); display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--border-strong, var(--border)); border-radius: 8px; box-shadow: 0 12px 34px rgba(0,0,0,.2); font-size: 12px; }
+.updates-feed-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+.updates-empty { padding: 16px 12px; }
+.updates-list { overflow: auto; display: flex; flex-direction: column; }
+.updates-item { display: flex; align-items: flex-start; gap: 8px; text-align: left; padding: 7px 10px; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: transparent; font-size: 12px; }
+.updates-item:hover { background: color-mix(in srgb, var(--accent) 7%, transparent); }
+.updates-dot { flex: 0 0 auto; width: 7px; height: 7px; margin-top: 5px; border-radius: 50%; background: transparent; }
+.updates-item.unread .updates-dot { background: var(--accent); }
+.updates-item.unread .updates-title { font-weight: 600; }
+.updates-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.updates-title, .updates-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.updates-text { color: var(--muted); }
+.updates-text.kind-gate_requested, .updates-text.kind-limit_reached { color: #B45309; }
+.updates-when { flex: 0 0 auto; font-size: 11px; }

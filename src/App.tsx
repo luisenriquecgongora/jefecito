@@ -7,6 +7,8 @@ import { TabStrip } from "./TabStrip";
 import { escLeavesFullView } from "./tabStripState";
 import { CardThumb } from "./CardThumb";
 import { CardMenu, MergeDialog } from "./CardMenu";
+import { ActivityItem, ageLabel, daysSince, feedTab, isStuck, isUnread, loadFeedSeen, prChip, PullRequest, saveFeedSeen } from "./cardSignals";
+import { UpdatesFeed } from "./UpdatesFeed";
 import { canArchiveAll, defaultKeep, menuTargets, rangeSelected, toggleSelected } from "./multiSelect";
 import { ScreenPreview } from "./ScreenPreviewModal";
 import { CARD_SCREENS_CHOICES, CardScreensMode, cardThumbIds, loadCardScreens, saveCardScreens } from "./screenThumbs";
@@ -276,6 +278,11 @@ export default function App() {
   const [terminalTails, setTerminalTails] = useState<Record<string, TerminalTail>>({});
   /** Board header live chip the person clicked: show only tickets whose terminal is in this state. */
   const [liveFilter, setLiveFilter] = useState<TerminalState | null>(null);
+  /** Header "N stuck" chip clicked: show only stuck tickets (cardSignals.isStuck). */
+  const [stuckFilter, setStuckFilter] = useState(false);
+  // A clock for ages on cards, ticking once a minute.
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  useEffect(() => { const t = setInterval(() => setNowTick(Date.now()), 60_000); return () => clearInterval(t); }, []);
   /** The startup question about terminals that outlived the last Jefecito; asked once per launch. */
   const [restoreOpen, setRestoreOpen] = useState(true);
   const [screenCount, setScreenCount] = useState(0);
@@ -860,6 +867,7 @@ export default function App() {
       if (t?.projectId && t.projectId !== activeProjectId) await switchProject(t.projectId);
     }
     setLiveFilter(null);
+    setStuckFilter(false);
     rememberTab(localStorage, id, "terminal");
     setSelectedId(id);
     setDetailTab("terminal");
@@ -873,6 +881,7 @@ export default function App() {
     setRepoFilter("all");
     setEpicFilter("all");
     setLiveFilter(null);
+    setStuckFilter(false);
     await api.setActiveProject(id);
     setActiveProjectId(id);
     await refresh(null, id);
@@ -974,7 +983,45 @@ export default function App() {
     () => filterTopLevel(filterByKind(filterTasksByEpic(scopedTasks, projectTasks, epicFilter), projectTasks, showKinds), projectTasks, topLevelOnly),
     [scopedTasks, projectTasks, epicFilter, showKinds, topLevelOnly],
   );
-  const visible = useMemo(() => filterByLiveState(boardTasks, terminalTails, liveFilter), [boardTasks, terminalTails, liveFilter]);
+  const stuckOf = useCallback(
+    (t: Task) => isStuck(t, statuses, nowTick, !!terminalTails[t.id]),
+    [statuses, nowTick, terminalTails],
+  );
+  const stuckCount = useMemo(() => boardTasks.filter(stuckOf).length, [boardTasks, stuckOf]);
+  const visible = useMemo(() => {
+    const live = filterByLiveState(boardTasks, terminalTails, liveFilter);
+    return stuckFilter ? live.filter(stuckOf) : live;
+  }, [boardTasks, terminalTails, liveFilter, stuckFilter, stuckOf]);
+  // Each ticket's pull request and CI state (prs.rs), refreshed every two minutes.
+  const [ticketPrs, setTicketPrs] = useState<Record<string, PullRequest>>({});
+  useEffect(() => {
+    const pid = activeProject?.id;
+    setTicketPrs({});
+    if (!pid || !feat("git")) return;
+    let live = true;
+    const load = () => api.ticketPrs(pid).then(r => { if (live) setTicketPrs(r.byTask); }).catch(() => {});
+    load();
+    const t = setInterval(load, 120_000);
+    return () => { live = false; clearInterval(t); };
+  }, [activeProject?.id, boardView]); // eslint-disable-line
+  // The board's Updates feed (db::board_activity) with unread marks kept on this device.
+  const [feed, setFeed] = useState<ActivityItem[]>([]);
+  const [feedOpen, setFeedOpen] = useState(false);
+  const [feedSeen, setFeedSeen] = useState(0);
+  const [feedOpened, setFeedOpened] = useState<Set<number>>(new Set());
+  useEffect(() => {
+    const pid = activeProject?.id;
+    setFeed([]);
+    setFeedOpened(new Set());
+    if (!pid) return;
+    setFeedSeen(loadFeedSeen(localStorage, pid));
+    let live = true;
+    const load = () => api.boardActivity(pid, 100).then(r => { if (live) setFeed(r); }).catch(() => {});
+    load();
+    const t = setInterval(load, 30_000);
+    return () => { live = false; clearInterval(t); };
+  }, [activeProject?.id]);
+  const feedUnread = useMemo(() => feed.filter(i => isUnread(i, feedSeen, feedOpened)).length, [feed, feedSeen, feedOpened]);
   const taskById = useMemo(() => byIdMap(projectTasks), [projectTasks]);
   const aiUsageRows = useMemo(
     () => summarizeUsage(aiUsage, terminalTails, usageScope === "board" ? new Set(projectTasks.map(t => t.id)) : undefined),
@@ -1293,6 +1340,44 @@ export default function App() {
               {scope === "epics" && <span className="pill">{railCounts.epics} active</span>}
               {(scope === "now" || scope === "tasks" || scope === "archive") && <span className="pill">{visible.length} tasks</span>}
               <span className="pill">{activeProject?.name || "Project"}</span>
+              <button
+                type="button"
+                className={`updates-button ${feedUnread ? "has-unread" : ""}`}
+                aria-expanded={feedOpen}
+                onClick={() => setFeedOpen(o => !o)}
+                title="What agents and scripts did on this board: plans, notes, screenshots, column moves, approval requests"
+              >🔔 Updates{feedUnread ? <b> {feedUnread}</b> : null}</button>
+              {(stuckCount > 0 || stuckFilter) && (
+                <button
+                  type="button"
+                  className={`live-badge stuck ${stuckFilter ? "active" : ""}`}
+                  aria-pressed={stuckFilter}
+                  onClick={() => setStuckFilter(f => !f)}
+                  title={`In an active column with no activity for 3+ days and no terminal running. ${stuckFilter ? "Click to show every ticket again." : "Click to show only these tickets."}`}
+                >{stuckCount} stuck{stuckFilter ? " ×" : ""}</button>
+              )}
+              {feedOpen && activeProject && (
+                <UpdatesFeed
+                  items={feed}
+                  seen={feedSeen}
+                  opened={feedOpened}
+                  statusLabel={key => statuses.find(s => s.key === key)?.label || key}
+                  onClose={() => setFeedOpen(false)}
+                  onMarkAll={() => {
+                    const top = feed.reduce((m, i) => Math.max(m, i.id), feedSeen);
+                    setFeedSeen(top);
+                    setFeedOpened(new Set());
+                    saveFeedSeen(localStorage, activeProject.id, top);
+                  }}
+                  onOpen={item => {
+                    setFeedOpened(s => new Set(s).add(item.id));
+                    const tab = feedTab(item.eventType);
+                    rememberTab(localStorage, item.taskId, tab);
+                    if (selectedId === item.taskId) setDetailTab(tab); else selectTask(item.taskId);
+                    setFeedOpen(false);
+                  }}
+                />
+              )}
               {feat("terminal") && (() => {
                 const shownIds = boardTasks.map(t => t.id);
                 const c = attentionSummary(terminalTails, shownIds);
@@ -1539,7 +1624,27 @@ export default function App() {
                     <PriorityBadge priority={t.priority} quiet />
                     <span className="mono">{t.id}</span>
                     {feat("git") && t.repoPath && <span title={t.repoPath}>{relRepo(t.repoPath)}</span>}
-                    {feat("git") && t.branch && <span className="mono" title={t.branch}>⎇ {t.branch}</span>}
+                    {feat("git") && (() => {
+                      const pr = ticketPrs[t.id];
+                      const chip = prChip(pr, t.branch);
+                      if (!chip) return null;
+                      return pr
+                        ? <button type="button" className={`pr-chip ${chip.tone}`} title={`${chip.title} · click to open on GitHub`} onClick={e => { e.stopPropagation(); api.openExternalUrl(pr.url).catch(() => {}); }}>{chip.text}</button>
+                        : <span className={`pr-chip ${chip.tone}`} title={chip.title}>{chip.text}</span>;
+                    })()}
+                    {(() => {
+                      const st = statuses.find(s => s.key === t.status);
+                      if (!st || st.isDone || st.isCancelled) return null;
+                      const days = daysSince(t.statusSince || t.createdAt, nowTick);
+                      const stuck = stuckOf(t);
+                      if (days < 1 && !stuck) return null;
+                      const quiet = daysSince(t.lastActivityAt || t.updatedAt, nowTick);
+                      return (
+                        <span className={`age-badge ${stuck ? "stuck" : ""}`} title={`In ${st.label} for ${days} day${days === 1 ? "" : "s"}; last activity ${quiet === 0 ? "today" : `${quiet} day${quiet === 1 ? "" : "s"} ago`}${stuck ? ". Stuck: no activity and no terminal running" : ""}`}>
+                          {stuck ? "⚠ stuck " : "⏱ "}{ageLabel(days)}
+                        </span>
+                      );
+                    })()}
                     {isOrphan && <span className="badge" style={{borderColor:"#F2C6C2",background:"#FFF1F0",color:"#B42318"}}>{t.status}</span>}
                   </div>
                   {(() => {

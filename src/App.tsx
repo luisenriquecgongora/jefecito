@@ -37,7 +37,7 @@ import {
   isTerminalStatus,
   nowBoardStatuses,
 } from "./viewState";
-import { archivableIds, archivePrompt, collapseFinishedColumn, DONE_COLUMN_LIMIT, newestFinishedFirst } from "./doneColumn";
+import { archiveAction, archivableIds, archivePrompt, collapseFinishedColumn, DONE_COLUMN_LIMIT, newestFinishedFirst } from "./doneColumn";
 import { renderMarkdown } from "./markdown";
 import { PlanMarkdown } from "./PlanMarkdown";
 import { RestoreTerminalsDialog } from "./RestoreTerminalsDialog";
@@ -1726,6 +1726,21 @@ export default function App() {
                       title={close.hint}
                       onClick={async () => { await patch(selected.id, { status: close.status }); showToast(`${selected.id} ${close.reopen ? "reopened" : "closed"}`); }}
                     >{close.label}</button>
+                  ) : null;
+                })()}
+                {(() => {
+                  const st = (projects.find(p => p.id === selected.projectId)?.statuses || statuses).find(s => s.key === selected.status);
+                  const arch = archiveAction(selected, isTerminalStatus(st));
+                  return arch ? (
+                    <button
+                      className="ghost"
+                      title={arch.hint}
+                      onClick={async () => {
+                        await api.setTasksArchived([selected.id], arch.archive);
+                        await refresh(selected.id);
+                        showToast(`${selected.id} ${arch.archive ? "sent to Archive" : "back on the board"}`);
+                      }}
+                    >{arch.label}</button>
                   ) : null;
                 })()}
                 <button

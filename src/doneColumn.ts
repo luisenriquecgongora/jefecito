@@ -41,3 +41,24 @@ export function archivePrompt(count: number, columnLabel: string): string {
   const what = count === 1 ? "1 ticket" : `${count} tickets`;
   return `Send ${what} in "${columnLabel}" to Archive? They stay in Archive, keep their history, and can be restored to the board in one click.`;
 }
+
+export interface ArchiveAction {
+  /** Button text. */
+  label: string;
+  /** true sends the ticket to Archive, false restores it to the board. */
+  archive: boolean;
+  /** Tooltip. */
+  hint: string;
+}
+
+/**
+ * The one-ticket Archive / Restore button in the ticket header. Only finished (done or
+ * cancelled) tickets can be archived, and only by a click: open tickets get no button.
+ */
+export function archiveAction(t: Pick<Task, "archivedAt">, finished: boolean): ArchiveAction | null {
+  if (!finished) return null;
+  if (t.archivedAt) {
+    return { label: "↩ Restore", archive: false, hint: "Put this ticket back on the board. It keeps its status." };
+  }
+  return { label: "🗄 Archive", archive: true, hint: "Send only this ticket to Archive. Nothing is deleted; restore it from Archive or here." };
+}

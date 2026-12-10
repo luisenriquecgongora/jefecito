@@ -7,7 +7,7 @@ const now = new Date("2026-12-10T12:00:00Z");
 test("says how an image was added in the app, and that it was you", () => {
   const text = describeAttach({ createdBy: "user", harness: "ui-paste", createdAt: "2026-12-10T09:00:00Z" }, now);
   assert.match(text, /^Pasted in the app by you · .+ · 3 h ago$/);
-  assert.match(describeAttach({ createdBy: "user", harness: "ui-new-task", createdAt: "2026-12-10T11:59:40Z" }, now), /Attached when the ticket was created by you .* just now$/);
+  assert.match(describeAttach({ createdBy: "user", harness: "ui-new-task", createdAt: "2026-12-10T11:59:40Z" }, now), /^Added with the new ticket by you · .+ · just now$/);
 });
 
 test("agents are named with their harness", () => {

@@ -51,7 +51,7 @@ const HOW: Record<string, string> = {
   "ui-paste": "Pasted in the app",
   "ui-drop": "Dropped in the app",
   "ui-file": "Added from a file in the app",
-  "ui-new-task": "Attached when the ticket was created",
+  "ui-new-task": "Added with the new ticket",
   ui: "Added in the app",
 };
 

@@ -1,0 +1,111 @@
+# Workflow diagram: how work moves from a branch to production
+
+Ticket: JEF-B9D4DD80. Status: proposal, nothing built yet.
+
+## The problem
+
+On boards that involve programming, the way work moves is spread across five places:
+
+| Today | Where it lives | What it says |
+| :--- | :--- | :--- |
+| Integration branch | Project config `devBranch` | "agents merge here on their own" |
+| Protected branches | Project config `protectedBranches` (a comma list) | "ask a human before merging here" |
+| Agent rules | Project config `workflowPolicy` (free text) | the same rules again, as prose |
+| Stages per repo | Workspace manifest `defaultStages` / `stages`, `deployEnvironments` | promotion order and which deploy is "prod" |
+| Board columns | Project statuses, e.g. *Review in Branch*, *Review in Local Dev*, *Ready to Prod* | where a card sits |
+
+Nobody can see the whole process in one place, the five can disagree, and GitHub's own
+branch protection is a sixth, separate truth. The ask: **one diagram that shows the process,
+built from one setting that is configurable**.
+
+## What other tools do
+
+| Tool | How it shows or sets the process | Take from it |
+| :--- | :--- | :--- |
+| **Azure DevOps release pipelines** | A left-to-right diagram of stages; each stage has *pre- and post-deployment approvals* and *gates* drawn as icons on its edges | The picture to aim for: stations left to right, rules drawn on the arrows |
+| **GitHub** | Branch protection / rulesets (required reviews, required checks, no force-push) and Environments with required reviewers | Rules are the real enforcement, but there is no diagram: we draw it and check against it |
+| **GitLab** | Protected branches, merge-request approval rules, environments with deployment approvals, pipeline graph | Same rules, plus a live pipeline graph |
+| **Linear** | GitHub automation per team: branch pushed → *In Progress*, PR opened → *In Review*, merged to `main` → *Done*; rules per target branch | Board columns follow git events instead of being moved by hand |
+| **Jira** | Workflow editor (statuses and transitions as a diagram, with conditions); development panel with branches and PRs | The workflow is a diagram you can edit |
+| **Git flow / GitHub flow / trunk-based** | Well-known branch diagrams (feature → develop → main, release and hotfix branches) | Offer them as presets |
+| **Vercel / Netlify** | Every branch gets a preview; merge to the production branch deploys | "Preview" and "production" are stations too |
+
+Lesson: **stations left to right, rules on the arrows, presets for the common flows,
+and a check against what GitHub really enforces**.
+
+## Proposal: one Delivery workflow per project
+
+A project gets one structured **workflow**: an ordered list of *stations* and the *rule* on
+each arrow between them. Everything else is generated from it or checked against it.
+
+```mermaid
+flowchart LR
+    L["Local branch<br/>feat/ID-slug<br/>(your machine)"]:::station -->|push · auto| R["Remote branch<br/>origin/feat/…"]:::station
+    R -->|"PR + checks pass · auto (agent)"| D["dev<br/>integration"]:::station
+    D -->|"Jefecito gate: human approves"| M["main<br/>protected"]:::gated
+    M -->|"deploy · auto (Vercel/Render)"| P["production"]:::output
+
+    classDef station fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
+    classDef gated fill:#fef9c3,stroke:#ca8a04,color:#713f12
+    classDef output fill:#dcfce7,stroke:#16a34a,color:#14532d
+```
+
+Legend: blue = branch stations, yellow = a station only a human can let work into,
+green = where users get it. Arrow text = the rule.
+
+### The model
+
+| Part | Fields | Example |
+| :--- | :--- | :--- |
+| Station | name, kind (`local`, `remote-branch`, `branch`, `environment`), branch pattern or environment name, linked board column | `dev` · branch · column *Review in Local Dev* |
+| Arrow (transition) | how it happens (`push`, `pull request`, `merge`, `deploy`), who may do it (`agent`, `human`), what must pass first (checks, reviews, a Jefecito gate), approvers | `dev → main` · merge · human · gate `merge_prod` |
+| Repo overrides | stations a repo skips or adds | a library repo with no production station |
+
+Stored per project (DB, next to `devBranch` today), with the workspace manifest still able
+to override stages per repo.
+
+### Built from what exists, so nobody starts blank
+
+```mermaid
+flowchart LR
+    A["devBranch"]:::input --> W["Delivery workflow<br/>(new model)"]:::ours
+    B["protectedBranches"]:::input --> W
+    C["manifest stages +<br/>deployEnvironments"]:::input --> W
+    E["Board columns"]:::input --> W
+    W --> V["Workflow diagram<br/>(Delivery view)"]:::output
+    W --> G["Agent rules in every brief<br/>(replaces free text)"]:::output
+    W --> K{"Check against GitHub<br/>rulesets"}:::gate
+
+    classDef ours fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
+    classDef input fill:#ede9fe,stroke:#7c3aed,color:#3b0764
+    classDef gate fill:#fef9c3,stroke:#ca8a04,color:#713f12
+    classDef output fill:#dcfce7,stroke:#16a34a,color:#14532d
+```
+
+Legend: purple = today's settings, blue = the new model, green = what it drives,
+yellow = the drift check.
+
+## Phases
+
+| # | What | Why first |
+| :--- | :--- | :--- |
+| 1 | **Read-only Workflow diagram** as the first mode of the Delivery view (Advanced, boards with Git on). Stations and rules are *derived* from today's settings; no new config yet. Shows local vs remote, each branch, gates and deploys. | Shows the process immediately, from data we already have |
+| 2 | **Live overlay**: on each station, how many tickets are there now (from the promotion matrix and In flight), gates waiting for approval (glow, click to approve), last deploy per environment. | Turns the picture into a control panel |
+| 3 | **Editor and presets**: in Board settings › Workflow, add / remove / reorder stations, set the rule on each arrow, map stations to columns. Presets: *Agents to dev, human to main* (today's default), *GitHub flow*, *Git flow*, *Trunk-based*, *Confirm every merge*. Agent briefs and the exported policy are **generated** from the model instead of free text. | One place to change the process |
+| 4 | **Check and follow git**: compare the model with GitHub branch protection / rulesets via `gh` and show drift ("main needs approval here, but GitHub does not protect it"); optionally install a local pre-push hook for protected branches; optionally move cards when a branch is pushed / a PR opens / a merge lands (Linear-style). | Makes the diagram true, not just drawn |
+
+## What Jefecito can and cannot enforce
+
+- **Can**: agents read the rules in every brief; Jefecito gates block agents until a human
+  approves; a local pre-push hook can stop pushes to protected branches from this machine.
+- **Cannot**: stop someone pushing from another machine or the GitHub web UI. That is
+  GitHub's job (rulesets). Phase 4 shows when GitHub and Jefecito disagree, and can offer
+  the `gh` command to fix it, run only with your OK.
+
+## Open decisions for you
+
+1. **Name and place**: a "Workflow" mode inside Delivery (recommended: next to In flight,
+   Promotion matrix and Commit graph), or its own item in the left bar.
+2. **Moving cards automatically on git events** (phase 4): on by default, or suggestions only.
+3. **Per-repo differences**: one workflow per project with per-repo overrides (recommended),
+   or a workflow per repo.

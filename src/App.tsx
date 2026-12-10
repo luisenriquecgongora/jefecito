@@ -12,7 +12,7 @@ import { TerminalPanel } from "./TerminalPanel";
 import { rememberTab, tabForTicket } from "./detailTabMemory";
 import { isEditingField, LIVE_REFRESH_MS, liveRefreshAction } from "./liveRefresh";
 import { BOARD_FEATURES, BOARD_PRESETS, BoardFeature, featureEnabled, findPreset, presetSummary, visibleDetailTabs } from "./boardPresets";
-import { APP_MODE_KEY, APP_MODES, AppMode, MODE_CHOICES, needsModeChoice, parseAppMode, showsDevChrome, withAppMode } from "./appMode";
+import { APP_MODE_KEY, APP_MODES, AppMode, MODE_CHOICES, needsModeChoice, parseAppMode, showsDevChrome, suggestedMode, withAppMode } from "./appMode";
 import { attentionSummary, liveStatus, presetPrompt, PREVIEW_LINE_CHOICES, rememberHarness, sameTails, TerminalTail, withRunning } from "./terminalState";
 import { ScreensPanel } from "./ScreensPanel";
 import { GraphMode, GraphView } from "./GraphView";
@@ -41,6 +41,9 @@ import { buildLatestUpdates, COPY_MODE_INFO, copyModeTooltip, formatRelativeTime
 import { ColumnMigrationItem, computeColumnMigrations, moveWorkflowStatus, normalizeWorkflowStatuses } from "./workflowMigration";
 import { buildNewTaskInput, EMPTY_STORED_DRAFT, hasDraftText, NEW_TASK_CREATE_MORE_KEY, NEW_TASK_DRAFT_KEY, parseStoredDraft } from "./newTask";
 
+function modeLabel(m: AppMode): string {
+  return APP_MODES.find(x => x.key === m)?.label || m;
+}
 function readLocal(key: string): string | null {
   try { return window.localStorage.getItem(key); } catch { return null; }
 }
@@ -2308,6 +2311,7 @@ export default function App() {
                       <strong>{bp.label}</strong>
                       <span className="muted">{bp.forWhat}</span>
                       <span className="mono muted board-preset-cols">{bp.columns.map(c => c.label).join(" · ")}</span>
+                      <span className="board-preset-mode">Suits {modeLabel(suggestedMode(bp))}</span>
                     </button>
                   ))}
                   <button type="button" className={`board-preset-card ${newBoardPreset === "" ? "active" : ""}`} onClick={() => setNewBoardPreset("")} aria-pressed={newBoardPreset === ""}>
@@ -2450,6 +2454,11 @@ export default function App() {
                 <span className="muted">Board preset</span>
                 <strong>{presetSummary(activeProject)}</strong>
                 <button type="button" className="ghost" onClick={() => setShowPresetPicker(true)}>Choose preset…</button>
+                {activeProject && suggestedMode(activeProject) !== appMode && (
+                  <button type="button" className="ghost" title={APP_MODES.find(m => m.key === suggestedMode(activeProject))?.hint} onClick={() => setAppMode(suggestedMode(activeProject))}>
+                    This board suits {modeLabel(suggestedMode(activeProject))}: switch app mode
+                  </button>
+                )}
               </div>
               {presetNotice && (
                 <div className="workflow-copy-notice" style={{display:"flex", alignItems:"center", justifyContent:"space-between", gap:8, flexWrap:"wrap", flexShrink:0, marginBottom:8}}>
@@ -2634,6 +2643,7 @@ export default function App() {
                     <strong>{bp.label}{activeProject?.boardPreset === bp.key ? " · current" : ""}</strong>
                     <span className="muted">{bp.forWhat}</span>
                     <span className="mono muted board-preset-cols">{bp.columns.map(c => c.label).join(" · ")}</span>
+                    <span className="board-preset-mode">Suits {modeLabel(suggestedMode(bp))}</span>
                     <button type="button" className="ghost" onClick={() => applyBoardPreset(bp.key)}>Apply</button>
                   </div>
                 ))}

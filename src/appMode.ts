@@ -40,6 +40,11 @@ export function withAppMode<T extends { disabledFeatures?: string[] }>(project: 
   return { disabledFeatures: Array.from(new Set([...own, ...LIGHT_HIDDEN_FEATURES])) };
 }
 
+/** The mode a board fits: a board without Git & delivery has no code on it, so Light suits it. */
+export function suggestedMode(project: { disabledFeatures?: string[] } | null | undefined): AppMode {
+  return (project?.disabledFeatures || []).includes("git") ? "light" : "advanced";
+}
+
 /** Developer-only chrome outside the feature list (repo filter, Paths button). */
 export function showsDevChrome(mode: AppMode): boolean {
   return mode === "advanced";

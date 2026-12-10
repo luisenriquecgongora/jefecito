@@ -172,3 +172,28 @@ pub fn delete_screen(id: &str, actor: &str, harness: &str) -> SqlResult<bool> {
     }
     Ok(true)
 }
+
+/// The harness recorded for an image added in the app, saying how it came in (shown on the shot).
+/// Unknown or missing sources fall back to plain "ui", so older frontends keep working.
+pub fn ui_harness(source: Option<&str>) -> &'static str {
+    match source {
+        Some("paste") => "ui-paste",
+        Some("drop") => "ui-drop",
+        Some("file") => "ui-file",
+        Some("new-task") => "ui-new-task",
+        _ => "ui",
+    }
+}
+
+#[cfg(test)]
+mod ui_harness_tests {
+    use super::ui_harness;
+
+    #[test]
+    fn known_sources_are_recorded_and_others_fall_back() {
+        assert_eq!(ui_harness(Some("paste")), "ui-paste");
+        assert_eq!(ui_harness(Some("new-task")), "ui-new-task");
+        assert_eq!(ui_harness(Some("anything")), "ui");
+        assert_eq!(ui_harness(None), "ui");
+    }
+}

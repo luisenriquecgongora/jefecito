@@ -1256,3 +1256,8 @@ button.board-preset-card { cursor: pointer; }
 .restore-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 9em; overflow-y: auto; }
 .restore-tail-head { font-size: 11px; }
 .restore-tail { margin: 0; padding: 8px; background: #111827; color: #E5E7EB; border-radius: 4px; font-size: 11px; line-height: 1.35; max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.new-task-image-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.new-task-image { position: relative; margin: 0; width: 72px; height: 54px; border: 1px solid var(--border); border-radius: 4px; overflow: hidden; background: var(--bg); }
+.new-task-image img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.new-task-image button { position: absolute; top: 2px; right: 2px; padding: 0 5px; font-size: 12px; line-height: 16px; background: var(--panel); }
+.new-task-image-add { font-size: 12px; }

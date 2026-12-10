@@ -666,7 +666,7 @@ export default function App() {
       discardNewTaskDraft();
       const failed: string[] = [];
       for (const img of images) {
-        try { await api.addTaskScreenData(t.id, img.dataUrl, "other", img.name); } catch { failed.push(img.name); }
+        try { await api.addTaskScreenData(t.id, img.dataUrl, "other", "", "new-task"); } catch { failed.push(img.name); }
       }
       if (failed.length) setErr(`${t.id} was created, but ${failed.length} image(s) could not be saved: ${failed.join(", ")}`);
       if (createMore) {

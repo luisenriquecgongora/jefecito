@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.6.0](https://github.com/luisenriquecgongora/jefecito/compare/v0.5.0...v0.6.0) (2026-12-10)
+
+
+### Features
+
+* **ui:** [JEF-9D585766] live state filter and running list ([259cec1](https://github.com/luisenriquecgongora/jefecito/commit/259cec13bde11a0758a374c7a0e79525699c9492))
+* **ui:** [JEF-F0E7A72E] clickable live chips and usage list ([03b6d29](https://github.com/luisenriquecgongora/jefecito/commit/03b6d2936866398656a5a7308b1e793d31cf787b))
+* **ui:** clickable live chips and running-ticket list ([7c36390](https://github.com/luisenriquecgongora/jefecito/commit/7c363906c6fb0a08b151f8f6d184d7ae2a8748c2))
+
 ## [0.5.0](https://github.com/luisenriquecgongora/jefecito/compare/v0.4.0...v0.5.0) (2026-12-10)
 
 

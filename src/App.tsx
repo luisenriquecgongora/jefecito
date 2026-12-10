@@ -6,6 +6,8 @@ import { TicketTracePanel } from "./TicketTracePanel";
 import { TabStrip } from "./TabStrip";
 import { escLeavesFullView } from "./tabStripState";
 import { CardThumb } from "./CardThumb";
+import { CardMenu, MergeDialog } from "./CardMenu";
+import { canArchiveAll, defaultKeep, menuTargets, rangeSelected, toggleSelected } from "./multiSelect";
 import { ScreenPreview } from "./ScreenPreviewModal";
 import { CARD_SCREENS_CHOICES, CardScreensMode, cardThumbIds, loadCardScreens, saveCardScreens } from "./screenThumbs";
 import { DEFAULT_PANEL_WIDTH, PANEL_HEIGHT_KEY, PANEL_WIDTH_KEY, STACKED_MAX_WIDTH, clampPanelHeight, clampPanelWidth, heightFromPointer, parseSavedHeight, parseSavedWidth, widthFromPointer } from "./panelWidth";
@@ -140,6 +142,21 @@ export default function App() {
   const [topLevelOnly, setTopLevelOnly] = useState(false);
   // Screenshot thumbnails on cards (screenThumbs.ts), per board on this device.
   const [cardScreens, setCardScreens] = useState<CardScreensMode>("compare");
+  // Several cards selected with Ctrl/⌘-click or Shift-click (multiSelect.ts); right-click acts on all of them.
+  const [multiIds, setMultiIds] = useState<string[]>([]);
+  const [multiAnchor, setMultiAnchor] = useState<string | null>(null);
+  const [cardMenu, setCardMenu] = useState<{ x: number; y: number; ids: string[] } | null>(null);
+  const [mergeIds, setMergeIds] = useState<string[] | null>(null);
+  useEffect(() => {
+    if (!multiIds.length) return;
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (e.key !== "Escape" || cardMenu || mergeIds || (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable || t.closest?.(".terminal-host")))) return;
+      setMultiIds([]);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [multiIds.length, cardMenu, mergeIds]);
   // Clicking a card thumbnail shows the ticket's screenshots large, over the board.
   const [previewTask, setPreviewTask] = useState<{ id: string; title: string } | null>(null);
   /** Cards whose subtask list is open while subtasks are hidden from the board. */
@@ -968,6 +985,7 @@ export default function App() {
     if (activeProject?.id) setShowKinds(loadShowKinds(activeProject.id));
     if (activeProject?.id) setTopLevelOnly(loadTopLevelOnly(activeProject.id));
     if (activeProject?.id) setCardScreens(loadCardScreens(localStorage, activeProject.id));
+    setMultiIds([]);
   }, [activeProject?.id]);
   const setShowKind = (key: CardKind, on: boolean) => {
     const next = { ...showKinds, [key]: on };
@@ -1148,6 +1166,62 @@ export default function App() {
         <button className="primary" onClick={() => setShowNewTask(true)}>+ Task</button>
       </div>
 
+      {cardMenu && (() => {
+        const targets = cardMenu.ids.map(id => taskById.get(id)).filter((x): x is Task => !!x);
+        if (!targets.length) return null;
+        const finished = new Set(statuses.filter(s => s.isDone || s.isCancelled).map(s => s.key));
+        const after = async (work: Promise<unknown>[]) => { try { await Promise.all(work); } catch (e: any) { setErr(String(e?.message || e)); } refresh(selectedId); };
+        return (
+          <CardMenu
+            x={cardMenu.x}
+            y={cardMenu.y}
+            targets={targets}
+            statuses={statuses}
+            epics={feat("epics") ? projectTasks.filter(t => t.kind === "epic" && !t.archivedAt) : []}
+            onClose={() => setCardMenu(null)}
+            actions={{
+              setStatus: status => after(targets.map(t => api.updateTask(t.id, { status }))),
+              setPriority: priority => after(targets.map(t => api.updateTask(t.id, { priority }))),
+              setEpic: epicId => after(targets.map(t => api.setTaskParent(t.id, epicId))),
+              archive: canArchiveAll(targets, finished) && !targets.some(t => t.archivedAt)
+                ? () => after([stopTerminalsOf(targets.map(t => t.id)), api.setTasksArchived(targets.map(t => t.id), true)]).then(() => setMultiIds([]))
+                : null,
+              merge: targets.length > 1 ? () => setMergeIds(targets.map(t => t.id)) : null,
+              clear: () => setMultiIds([]),
+            }}
+          />
+        );
+      })()}
+      {mergeIds && (() => {
+        const tasksToMerge = mergeIds.map(id => taskById.get(id)).filter((x): x is Task => !!x);
+        const keep0 = defaultKeep(tasksToMerge);
+        if (tasksToMerge.length < 2 || !keep0) return null;
+        const cancelled = statuses.find(s => s.isCancelled);
+        return (
+          <MergeDialog
+            tasks={tasksToMerge}
+            initialKeep={keep0}
+            cancelledLabel={cancelled?.label || "Cancelled"}
+            onCancel={() => setMergeIds(null)}
+            onConfirm={async keepId => {
+              const others = mergeIds.filter(id => id !== keepId);
+              const r = await api.mergeTasks(keepId, others);
+              await stopTerminalsOf(r?.merged ?? []);
+              setMergeIds(null);
+              setMultiIds([]);
+              await refresh(keepId);
+            }}
+          />
+        );
+      })()}
+      {multiIds.length > 1 && !cardMenu && !mergeIds && (
+        <div className="multi-bar" role="status">
+          <b>{multiIds.length} selected</b>
+          <span className="muted">Right-click a selected card for actions · Ctrl-click to add or remove · Shift-click for a range</span>
+          <button className="ghost" onClick={() => setMergeIds(multiIds)}>Merge…</button>
+          <button className="ghost" onClick={() => setMultiIds([])} title="Esc">Clear</button>
+        </div>
+      )}
       {previewTask && (
         <ScreenPreview
           taskId={previewTask.id}
@@ -1369,7 +1443,8 @@ export default function App() {
               const renderCard = (t: Task, isOrphan: boolean) => (
                 <div
                   key={t.id}
-                  className={`card ${selectedId===t.id?"selected":""} ${dragId===t.id?"dragging":""}`}
+                  data-task-id={t.id}
+                  className={`card ${selectedId===t.id?"selected":""} ${multiIds.includes(t.id)?"multi":""} ${dragId===t.id?"dragging":""}`}
                   draggable
                   onDragStart={e => {
                     activeDragRef.current = { type: "task", id: t.id };
@@ -1390,7 +1465,23 @@ export default function App() {
                       e.dataTransfer.dropEffect = "move";
                     }
                   }}
-                  onClick={() => selectTask(t.id)}
+                  onClick={e => {
+                    if (e.ctrlKey || e.metaKey) { setMultiIds(m => toggleSelected(m, t.id, selectedId)); setMultiAnchor(t.id); return; }
+                    if (e.shiftKey) {
+                      const ordered = Array.from(document.querySelectorAll<HTMLElement>(".card[data-task-id]")).map(el => el.dataset.taskId!);
+                      setMultiIds(rangeSelected(ordered, multiAnchor ?? selectedId, t.id));
+                      return;
+                    }
+                    setMultiIds([]);
+                    setMultiAnchor(t.id);
+                    selectTask(t.id);
+                  }}
+                  onContextMenu={e => {
+                    e.preventDefault();
+                    const ids = menuTargets(multiIds, t.id);
+                    if (!multiIds.includes(t.id)) setMultiIds([]);
+                    setCardMenu({ x: e.clientX, y: e.clientY, ids });
+                  }}
                 >
                   {(() => {
                     const title = <div className="card-title" title={t.title}>{t.kind === "epic" && <span className="badge" style={{marginRight:4,borderColor:"#7c3aed",color:"#7c3aed"}}>epic</span>}{t.title}</div>;

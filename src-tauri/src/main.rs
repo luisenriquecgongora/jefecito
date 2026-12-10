@@ -501,6 +501,11 @@ async fn save_task_screen_thumb(id: String, data: String) -> Result<bool, ApiErr
 }
 
 #[tauri::command]
+async fn merge_tasks(keep_id: String, ids: Vec<String>) -> Result<Option<db::MergeResult>, ApiError> {
+    run_blocking(move || db::merge_tasks(&keep_id, &ids, "user", "ui").map_err(Into::into)).await
+}
+
+#[tauri::command]
 async fn update_task_screen(id: String, kind: String, caption: String) -> Result<Option<screens::TaskScreen>, ApiError> {
     run_blocking(move || screens::update_screen(&id, &kind, &caption).map_err(Into::into)).await
 }
@@ -644,6 +649,7 @@ fn main() {
             add_task_screen_data,
             read_task_screen,
             read_task_screen_thumb,
+            merge_tasks,
             save_task_screen_thumb,
             update_task_screen,
             delete_task_screen

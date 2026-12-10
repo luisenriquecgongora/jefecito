@@ -1,0 +1,35 @@
+# Changelog
+
+## [0.2.0](https://github.com/luisenriquecgongora/jefecito/compare/v0.1.0...v0.2.0) (2026-12-10)
+
+
+### Features
+
+* **cli:** [JEF-4C276713] remind about empty plans on review/done ([07f21b1](https://github.com/luisenriquecgongora/jefecito/commit/07f21b14af09ff35462d8b9cb7b9f4145d38c73e))
+* **cli:** guard done against skipping review pipeline columns ([4ccc87c](https://github.com/luisenriquecgongora/jefecito/commit/4ccc87c849f46b922f167903073c03c5b0121ad3))
+* details for each terminal in the continue dialog ([280a115](https://github.com/luisenriquecgongora/jefecito/commit/280a115bf28d9e84fd7544fa3c553f146fd5e523))
+* **hooks:** [JEF-4C276713] store approved plans on the ticket ([ee255ea](https://github.com/luisenriquecgongora/jefecito/commit/ee255ea066c82976fe9e64f86402e0e6dd2eadda))
+* **tauri:** [JEF-5FB04E34] read agent context and usage limits ([01e25fd](https://github.com/luisenriquecgongora/jefecito/commit/01e25fdd1b7162bab64c3e7a67924f689ac80227))
+* **tauri:** [JEF-8D13BE62] record how an image was attached ([fc2ede8](https://github.com/luisenriquecgongora/jefecito/commit/fc2ede8b4106213b1b6e9dbfa5f509d60e176138))
+* **ui:** [JEF-5FB04E34] add Light and Advanced app modes ([e087ba1](https://github.com/luisenriquecgongora/jefecito/commit/e087ba17a57430ee582725c790829af9508d14e3))
+* **ui:** [JEF-5FB04E34] add the AI usage panel to the rail ([1b8df92](https://github.com/luisenriquecgongora/jefecito/commit/1b8df9241b7c1a16845dbe8372e7b16490c53576))
+* **ui:** [JEF-5FB04E34] ask for the app mode on first run ([0eb03b7](https://github.com/luisenriquecgongora/jefecito/commit/0eb03b7749001d567d073dc947c273ea3c942076))
+* **ui:** [JEF-5FB04E34] keep images in Light mode ([a4df3d1](https://github.com/luisenriquecgongora/jefecito/commit/a4df3d1999409842a472bdde6ee7cc9154488a57))
+* **ui:** [JEF-5FB04E34] Light and Advanced app modes ([244319d](https://github.com/luisenriquecgongora/jefecito/commit/244319db16ae796696e0c87218c1873c4e323a36))
+* **ui:** [JEF-5FB04E34] polish Light mode for non-developers ([958db3f](https://github.com/luisenriquecgongora/jefecito/commit/958db3f769c9e4542e3cc4b9297e1caf31aedea7))
+* **ui:** [JEF-5FB04E34] suggest an app mode per board preset ([c0760d6](https://github.com/luisenriquecgongora/jefecito/commit/c0760d61312c9cfca584e1a071148ae76ae258f0))
+* **ui:** [JEF-8D13BE62] attach images in the New task dialog ([00f1a15](https://github.com/luisenriquecgongora/jefecito/commit/00f1a159cafcee577a27269b519798dbbeed142c))
+* **ui:** [JEF-8D13BE62] attach images to new tickets, show attach info ([94f3d34](https://github.com/luisenriquecgongora/jefecito/commit/94f3d343f8eaaecb84bfcc6e5731a3bfe872b414))
+* **ui:** [JEF-8D13BE62] show how and when each image was attached ([08cfa19](https://github.com/luisenriquecgongora/jefecito/commit/08cfa1960f1949f78ff21c78a952bf2ef06fac10))
+* **ui:** add a content calendar board preset ([adfb691](https://github.com/luisenriquecgongora/jefecito/commit/adfb691ae107137bf41d266a2ad544862654c274))
+* **ui:** cap board card height with clamps ([6dcafe6](https://github.com/luisenriquecgongora/jefecito/commit/6dcafe6135d489f5358e89878c3f1b3879f7bfdf))
+* **ui:** cap card height and add a content calendar preset ([70fa24b](https://github.com/luisenriquecgongora/jefecito/commit/70fa24b035eca7fcfc9e9335d4e033bd072fc73f))
+* **ui:** expand terminals in the continue dialog ([3e177bd](https://github.com/luisenriquecgongora/jefecito/commit/3e177bd8d074c054241f9fef4502f35d5fcd5b40))
+* **workflow:** [JEF-4C276713] require saving plans to the ticket ([e8d5cd4](https://github.com/luisenriquecgongora/jefecito/commit/e8d5cd4e40cfff1700bcad48823da37c22815b81))
+* **workflow:** [JEF-4C276713] save agent plans to the ticket ([fed78e6](https://github.com/luisenriquecgongora/jefecito/commit/fed78e6572f5cc43c1539093ce9cbb74efbd2fed))
+
+
+### Bug Fixes
+
+* **cli:** [JEF-4C276713] remind on custom review statuses ([38ac0e9](https://github.com/luisenriquecgongora/jefecito/commit/38ac0e90bc9569f8ac3bc1ed8d016b6460c62181))
+* **ui:** [JEF-8D13BE62] reword the new-ticket attach line ([a345379](https://github.com/luisenriquecgongora/jefecito/commit/a3453797823404d2495fc246d3f68c7e63d0ee31))

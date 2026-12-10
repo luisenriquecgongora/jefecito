@@ -45,6 +45,13 @@ export function suggestedMode(project: { disabledFeatures?: string[] } | null | 
   return (project?.disabledFeatures || []).includes("git") ? "light" : "advanced";
 }
 
+/** Words that change with the mode: Light talks about tasks, not commands, ids or repos. */
+export function modeCopy(mode: AppMode): { subtitle: string; searchPlaceholder: string } {
+  return mode === "light"
+    ? { subtitle: "task board", searchPlaceholder: "Search tasks...  (Ctrl+K)" }
+    : { subtitle: "command board", searchPlaceholder: "Search tasks, id, repo...  (Ctrl+K)" };
+}
+
 /** Developer-only chrome outside the feature list (repo filter, Paths button). */
 export function showsDevChrome(mode: AppMode): boolean {
   return mode === "advanced";

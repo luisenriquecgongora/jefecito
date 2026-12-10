@@ -12,7 +12,7 @@ import { TerminalPanel } from "./TerminalPanel";
 import { rememberTab, tabForTicket } from "./detailTabMemory";
 import { isEditingField, LIVE_REFRESH_MS, liveRefreshAction } from "./liveRefresh";
 import { BOARD_FEATURES, BOARD_PRESETS, BoardFeature, featureEnabled, findPreset, presetSummary, visibleDetailTabs } from "./boardPresets";
-import { APP_MODE_KEY, APP_MODES, AppMode, MODE_CHOICES, needsModeChoice, parseAppMode, showsDevChrome, suggestedMode, withAppMode } from "./appMode";
+import { APP_MODE_KEY, APP_MODES, AppMode, MODE_CHOICES, modeCopy, needsModeChoice, parseAppMode, showsDevChrome, suggestedMode, withAppMode } from "./appMode";
 import { attentionSummary, liveStatus, presetPrompt, PREVIEW_LINE_CHOICES, rememberHarness, sameTails, TerminalTail, withRunning } from "./terminalState";
 import { ScreensPanel } from "./ScreensPanel";
 import { GraphMode, GraphView } from "./GraphView";
@@ -884,7 +884,7 @@ export default function App() {
   ].filter(c => c.name.toLowerCase().includes(paletteQ.toLowerCase()));
 
   return (
-    <div className="app" onClick={() => { if(paletteOpen) setPaletteOpen(false); if(tabContextMenu) setTabContextMenu(null); }}>
+    <div className={`app mode-${appMode}`} onClick={() => { if(paletteOpen) setPaletteOpen(false); if(tabContextMenu) setTabContextMenu(null); }}>
       <div
         className="project-tabs-strip"
         onDragOver={e => {
@@ -983,13 +983,13 @@ export default function App() {
       </div>
 
       <div className="topbar" onClick={e => e.stopPropagation()}>
-        <div className="brand"><span className="brand-mark" /> Jefecito <small>command board</small></div>
+        <div className="brand"><span className="brand-mark" /> Jefecito <small>{modeCopy(appMode).subtitle}</small></div>
         <div className="seg-toggle app-mode-toggle" role="group" aria-label="App mode">
           {APP_MODES.map(m => (
             <button key={m.key} type="button" className={appMode === m.key ? "active" : ""} title={m.hint} onClick={() => setAppMode(m.key)}>{m.label}</button>
           ))}
         </div>
-        <div className="search"><input placeholder="Search tasks, id, repo...  (Ctrl+K)" value={q} onChange={e => setQ(e.target.value)} /></div>
+        <div className="search"><input placeholder={modeCopy(appMode).searchPlaceholder} value={q} onChange={e => setQ(e.target.value)} /></div>
         {devChrome && (
         <select value={repoFilter} onChange={e => setRepoFilter(e.target.value)}>
           <option value="all">All repos</option>

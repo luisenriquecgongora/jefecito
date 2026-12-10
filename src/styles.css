@@ -1280,3 +1280,21 @@ button.board-preset-card { cursor: pointer; }
 .ai-usage-bar i { display: block; height: 100%; background: #2563eb; }
 .ai-usage-bar.mid i { background: #ca8a04; }
 .ai-usage-bar.high i { background: #dc2626; }
+
+/* Light mode (appMode.ts): roomier cards, bigger click targets, and a layout that still works in a small window. */
+.mode-light .card { padding: 12px; gap: 8px; }
+.mode-light .card-title { font-size: 14px; line-height: 1.4; }
+.mode-light .card-meta { font-size: 12px; }
+.mode-light .nav-item { padding: 10px; font-size: 14px; }
+.mode-light .topbar { flex-wrap: wrap; row-gap: 6px; }
+.mode-light .topbar button, .mode-light .topbar select { min-height: 32px; }
+.mode-light .col-head { padding: 10px 12px; font-size: 13px; }
+@media (max-width: 800px) {
+  /* The rail is hidden on narrow windows in Advanced; in Light it becomes a scrolling row of views. */
+  .mode-light .layout, .mode-light .layout.no-detail { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+  .mode-light .rail { display: flex; flex-direction: row; overflow-x: auto; gap: 4px; padding: 6px 8px; border-right: 0; border-bottom: 1px solid var(--border); }
+  .mode-light .rail .nav-item { width: auto; flex: 0 0 auto; gap: 8px; }
+  .mode-light .rail-sep { display: none; }
+  .mode-light .search { flex-basis: 100%; max-width: none; order: 10; }
+  .mode-light .col { min-width: 240px; width: 240px; flex-basis: 240px; }
+}

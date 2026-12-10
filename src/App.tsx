@@ -12,6 +12,7 @@ import { TerminalPanel } from "./TerminalPanel";
 import { rememberTab, tabForTicket } from "./detailTabMemory";
 import { isEditingField, LIVE_REFRESH_MS, liveRefreshAction } from "./liveRefresh";
 import { BOARD_FEATURES, BOARD_PRESETS, BoardFeature, featureEnabled, findPreset, presetSummary, visibleDetailTabs } from "./boardPresets";
+import { APP_MODE_KEY, APP_MODES, AppMode, MODE_CHOICES, modeCopy, needsModeChoice, parseAppMode, showsDevChrome, suggestedMode, withAppMode } from "./appMode";
 import { attentionSummary, liveStatus, presetPrompt, PREVIEW_LINE_CHOICES, rememberHarness, sameTails, TerminalTail, withRunning } from "./terminalState";
 import { ScreensPanel } from "./ScreensPanel";
 import { GraphMode, GraphView } from "./GraphView";
@@ -35,11 +36,16 @@ import {
 import { renderMarkdown } from "./markdown";
 import { PlanMarkdown } from "./PlanMarkdown";
 import { RestoreTerminalsDialog } from "./RestoreTerminalsDialog";
+import { AiUsagePanel } from "./AiUsagePanel";
+import { SessionUsage, summarizeUsage } from "./aiUsage";
 import { byIdMap, CARD_KINDS, CardKind, filterByKind, loadShowKinds, parentLabel, saveShowKinds, SHOW_ALL, ShowKinds, subtasksOf } from "./cardFilter";
 import { buildLatestUpdates, COPY_MODE_INFO, copyModeTooltip, formatRelativeTime, formatTaskCopyText, isCommitLinkedToTask } from "./ticketUpdates";
 import { ColumnMigrationItem, computeColumnMigrations, moveWorkflowStatus, normalizeWorkflowStatuses } from "./workflowMigration";
 import { addPendingImage, buildNewTaskInput, EMPTY_STORED_DRAFT, hasDraftText, imageFiles, NEW_TASK_CREATE_MORE_KEY, NEW_TASK_DRAFT_KEY, parseStoredDraft, PendingImage } from "./newTask";
 
+function modeLabel(m: AppMode): string {
+  return APP_MODES.find(x => x.key === m)?.label || m;
+}
 function readLocal(key: string): string | null {
   try { return window.localStorage.getItem(key); } catch { return null; }
 }
@@ -165,7 +171,7 @@ export default function App() {
     if (taskId) rememberTab(localStorage, taskId, tab);
     setDetailTab(tab);
   };
-  useEffect(() => { if (selectedId) setDetailTab(tabForTicket(localStorage, selectedId, visibleDetailTabs(activeProject))); }, [selectedId]); // eslint-disable-line
+  useEffect(() => { if (selectedId) setDetailTab(tabForTicket(localStorage, selectedId, visibleDetailTabs(boardView))); }, [selectedId]); // eslint-disable-line
   const [detailFull, setDetailFull] = useState(false); // ticket panel fills the window
   const [panelWidth, setPanelWidth] = useState(() => parseSavedWidth(localStorage.getItem(PANEL_WIDTH_KEY), window.innerWidth));
   const [resizingPanel, setResizingPanel] = useState(false);
@@ -312,12 +318,19 @@ export default function App() {
   const selected = useMemo(() => tasks.find(t => t.id === selectedId) || allProjectTasks.find(t => t.id === selectedId) || null, [tasks, allProjectTasks, selectedId]);
   const activeProject = useMemo(() => projects.find(p => p.id === activeProjectId) || projects[0] || null, [projects, activeProjectId]);
   // Simple boards switch features off (see boardPresets.ts); hidden views fall back to ones that exist.
-  const feat = (k: BoardFeature) => featureEnabled(activeProject, k);
+  // The app mode (appMode.ts) hides dev features on every board, on top of the board's own switches.
+  const [appMode, setAppModeState] = useState<AppMode>(() => parseAppMode(readLocal(APP_MODE_KEY)));
+  const setAppMode = (m: AppMode) => { writeLocal(APP_MODE_KEY, m); setAppModeState(m); setAskAppMode(false); };
+  const [askAppMode, setAskAppMode] = useState(() => needsModeChoice(readLocal(APP_MODE_KEY)));
+  const boardView = useMemo(() => withAppMode(activeProject, appMode), [activeProject, appMode]);
+  const devChrome = showsDevChrome(appMode);
+  const feat = (k: BoardFeature) => featureEnabled(boardView, k);
   useEffect(() => {
-    if (!visibleDetailTabs(activeProject).includes(detailTab)) setDetailTab("details");
+    if (!devChrome && repoFilter !== "all") setRepoFilter("all");
+    if (!visibleDetailTabs(boardView).includes(detailTab)) setDetailTab("details");
     if ((scope === "epics" && !feat("epics")) || (scope === "delivery" && !feat("git"))) setScope("tasks");
     if (groupBy === "epic" && !feat("epics")) setGroupBy("none");
-  }, [activeProject, detailTab, scope, groupBy]); // eslint-disable-line
+  }, [boardView, devChrome, detailTab, scope, groupBy]); // eslint-disable-line
   const statuses = useMemo(() => (activeProject?.statuses?.length ? [...activeProject.statuses].sort((a,b)=>a.position-b.position) : DEFAULT_STATUSES), [activeProject]);
   const smap = useMemo(() => statusMap(statuses), [statuses]);
   const boardStatuses = useMemo(() => statuses.map(s=>s.key), [statuses]);
@@ -511,6 +524,19 @@ export default function App() {
     return () => { live = false; clearInterval(timer); };
   }, []); // eslint-disable-line
   useEffect(() => { api.terminalList().then(setRunningTerminals).catch(() => {}); }, [selectedId]);
+
+  // AI usage panel (Advanced mode, boards with Terminal & agents): poll the agents' own files every minute.
+  const showAiUsage = appMode === "advanced" && feat("terminal");
+  const [aiUsage, setAiUsage] = useState<SessionUsage[]>([]);
+  useEffect(() => {
+    if (!showAiUsage) return;
+    let live = true;
+    const load = () => api.aiUsage().then(r => { if (live) setAiUsage(r); }).catch(() => {});
+    load();
+    const id = window.setInterval(load, 60_000);
+    return () => { live = false; window.clearInterval(id); };
+  }, [showAiUsage]);
+  const aiUsageRows = useMemo(() => summarizeUsage(aiUsage, terminalTails), [aiUsage, terminalTails]);
   // Board cards show each running terminal's live status and, if the board wants, its last lines.
   const previewLines = activeProject?.terminalPreviewLines ?? 3;
   useEffect(() => {
@@ -871,6 +897,7 @@ export default function App() {
     { name: "Rename project", hint: "workspace", run: () => { const p=projects.find(x=>x.id===activeProjectId); setRenameValue(p?.name||""); setShowRenameProject(true); } },
     { name: "Project paths / location", hint: "folder ref", run: () => setShowProjectPaths(true) },
     { name: "Board settings: Configure columns & workflow", hint: "settings/columns", run: openBoardSettings },
+    ...APP_MODES.map(m => ({ name: `App mode: ${m.label}`, hint: m.hint, run: () => setAppMode(m.key) })),
     { name: "Open logs folder", hint: "jefecito.log / diagnostics", run: () => api.openLogsFolder() },
     { name: "View: Inbox", hint: "gates/blocked/triage", run: () => setScope("inbox") },
     { name: "View: Now", hint: "in-motion", run: () => setScope("now") },
@@ -887,7 +914,7 @@ export default function App() {
   ].filter(c => c.name.toLowerCase().includes(paletteQ.toLowerCase()));
 
   return (
-    <div className="app" onClick={() => { if(paletteOpen) setPaletteOpen(false); if(tabContextMenu) setTabContextMenu(null); }}>
+    <div className={`app mode-${appMode}`} onClick={() => { if(paletteOpen) setPaletteOpen(false); if(tabContextMenu) setTabContextMenu(null); }}>
       <div
         className="project-tabs-strip"
         onDragOver={e => {
@@ -986,12 +1013,19 @@ export default function App() {
       </div>
 
       <div className="topbar" onClick={e => e.stopPropagation()}>
-        <div className="brand"><span className="brand-mark" /> Jefecito <small>command board</small></div>
-        <div className="search"><input placeholder="Search tasks, id, repo...  (Ctrl+K)" value={q} onChange={e => setQ(e.target.value)} /></div>
+        <div className="brand"><span className="brand-mark" /> Jefecito <small>{modeCopy(appMode).subtitle}</small></div>
+        <div className="seg-toggle app-mode-toggle" role="group" aria-label="App mode">
+          {APP_MODES.map(m => (
+            <button key={m.key} type="button" className={appMode === m.key ? "active" : ""} title={m.hint} onClick={() => setAppMode(m.key)}>{m.label}</button>
+          ))}
+        </div>
+        <div className="search"><input placeholder={modeCopy(appMode).searchPlaceholder} value={q} onChange={e => setQ(e.target.value)} /></div>
+        {devChrome && (
         <select value={repoFilter} onChange={e => setRepoFilter(e.target.value)}>
           <option value="all">All repos</option>
           {repos.map(r => <option key={r} value={r}>{relRepo(r)}</option>)}
         </select>
+        )}
         {(epicSummaries.length > 0 || epicFilter !== "all") && (
           <select value={epicFilter} onChange={e => setEpicFilter(e.target.value)} title="Filter by epic">
             <option value="all">All epics</option>
@@ -1004,7 +1038,7 @@ export default function App() {
           </select>
         )}
         <button className="ghost" onClick={() => openBoardSettings()} title="Configure board columns & workflow">⚙ Settings</button>
-        <button className="ghost" onClick={() => setShowProjectPaths(true)}>Paths</button>
+        {devChrome && <button className="ghost" onClick={() => setShowProjectPaths(true)}>Paths</button>}
         <button className="ghost" onClick={() => openBulkAdd()} title="Mass add or import tickets from list, Markdown, CSV, or JSON">+ Bulk</button>
         <button className="primary" onClick={() => setShowNewTask(true)}>+ Task</button>
       </div>
@@ -1042,6 +1076,12 @@ export default function App() {
             <span className="nav-count">{railCounts.archive}</span>
           </button>
           {err && <div style={{marginTop:8, padding:8, border:"1px solid #E8B4AE", background:"#FDF1EF", color:"#8A1C13", borderRadius:4, fontSize:11}}>{err}</div>}
+          {showAiUsage && (
+            <AiUsagePanel
+              rows={aiUsageRows}
+              onOpenTask={id => { rememberTab(localStorage, id, "terminal"); setSelectedId(id); setDetailTab("terminal"); }}
+            />
+          )}
         </aside>
 
         <main className="main">
@@ -2345,6 +2385,7 @@ export default function App() {
                       <strong>{bp.label}</strong>
                       <span className="muted">{bp.forWhat}</span>
                       <span className="mono muted board-preset-cols">{bp.columns.map(c => c.label).join(" · ")}</span>
+                      <span className="board-preset-mode">Suits {modeLabel(suggestedMode(bp))}</span>
                     </button>
                   ))}
                   <button type="button" className={`board-preset-card ${newBoardPreset === "" ? "active" : ""}`} onClick={() => setNewBoardPreset("")} aria-pressed={newBoardPreset === ""}>
@@ -2487,6 +2528,11 @@ export default function App() {
                 <span className="muted">Board preset</span>
                 <strong>{presetSummary(activeProject)}</strong>
                 <button type="button" className="ghost" onClick={() => setShowPresetPicker(true)}>Choose preset…</button>
+                {activeProject && suggestedMode(activeProject) !== appMode && (
+                  <button type="button" className="ghost" title={APP_MODES.find(m => m.key === suggestedMode(activeProject))?.hint} onClick={() => setAppMode(suggestedMode(activeProject))}>
+                    This board suits {modeLabel(suggestedMode(activeProject))}: switch app mode
+                  </button>
+                )}
               </div>
               {presetNotice && (
                 <div className="workflow-copy-notice" style={{display:"flex", alignItems:"center", justifyContent:"space-between", gap:8, flexWrap:"wrap", flexShrink:0, marginBottom:8}}>
@@ -2635,6 +2681,27 @@ export default function App() {
         );
       })()}
 
+      {askAppMode && (
+        <div className="palette-overlay" style={{zIndex:70}}>
+          <div className="modal mode-choice" role="dialog" aria-label="How will you use Jefecito?">
+            <div className="mode-choice-head">
+              <strong>How will you use Jefecito?</strong>
+              <span className="muted">Pick one to start. You can switch any time with the Light / Advanced toggle in the top bar.</span>
+            </div>
+            <div className="mode-choice-cards">
+              {MODE_CHOICES.map(c => (
+                <button key={c.key} type="button" className="mode-choice-card" onClick={() => setAppMode(c.key)}>
+                  <span className="mode-choice-tag">{APP_MODES.find(m => m.key === c.key)?.label}</span>
+                  <strong>{c.title}</strong>
+                  <span>{c.body}</span>
+                  <span className="muted">{c.examples}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
       {showWorkflow && showPresetPicker && (
         <div className="palette-overlay" style={{zIndex:60}} onClick={() => setShowPresetPicker(false)}>
           <div className="modal" style={{width:"min(860px, calc(100vw - 24px))"}} onClick={e => e.stopPropagation()} role="dialog" aria-label="Choose a board preset">
@@ -2650,6 +2717,7 @@ export default function App() {
                     <strong>{bp.label}{activeProject?.boardPreset === bp.key ? " · current" : ""}</strong>
                     <span className="muted">{bp.forWhat}</span>
                     <span className="mono muted board-preset-cols">{bp.columns.map(c => c.label).join(" · ")}</span>
+                    <span className="board-preset-mode">Suits {modeLabel(suggestedMode(bp))}</span>
                     <button type="button" className="ghost" onClick={() => applyBoardPreset(bp.key)}>Apply</button>
                   </div>
                 ))}
@@ -2658,10 +2726,11 @@ export default function App() {
                 <span className="muted">Features on this board (saved right away):</span>
                 {BOARD_FEATURES.map(f => (
                   <label key={f.key} title={f.hint}>
-                    <input type="checkbox" checked={feat(f.key)} onChange={e => toggleBoardFeature(f.key, e.target.checked)} />
+                    <input type="checkbox" checked={featureEnabled(activeProject, f.key)} onChange={e => toggleBoardFeature(f.key, e.target.checked)} />
                     {f.label}
                   </label>
                 ))}
+                {appMode === "light" && <span className="muted">Light mode hides Git, Terminal and Gates on every board. Switch to Advanced in the top bar to see them.</span>}
               </div>
             </div>
             <div style={{display:"flex", justifyContent:"flex-end", padding:"10px 16px", borderTop:"1px solid var(--border)", flexShrink:0}}>

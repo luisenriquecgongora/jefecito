@@ -1256,6 +1256,48 @@ button.board-preset-card { cursor: pointer; }
 .restore-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 9em; overflow-y: auto; }
 .restore-tail-head { font-size: 11px; }
 .restore-tail { margin: 0; padding: 8px; background: #111827; color: #E5E7EB; border-radius: 4px; font-size: 11px; line-height: 1.35; max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.app-mode-toggle {
+  flex-shrink: 0;
+}
+.mode-choice { width: min(640px, calc(100vw - 24px)); }
+.mode-choice-head { display: grid; gap: 4px; padding: 16px 18px 8px; }
+.mode-choice-head strong { font-size: 16px; }
+.mode-choice-head .muted { font-size: 12px; }
+.mode-choice-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; padding: 8px 18px 18px; }
+.mode-choice-card { display: grid; gap: 6px; align-content: start; text-align: left; padding: 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); font-size: 12px; font-weight: 400; cursor: pointer; }
+.mode-choice-card:hover, .mode-choice-card:focus-visible { border-color: var(--accent, #c2410c); box-shadow: 0 0 0 2px rgba(194, 65, 12, 0.15); }
+.mode-choice-card strong { font-size: 14px; }
+.mode-choice-tag { justify-self: start; font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+.board-preset-mode { justify-self: start; font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+.ai-usage { margin-top: auto; display: grid; gap: 6px; padding: 8px 6px 4px; border-top: 1px solid var(--border); font-size: 11px; }
+.ai-usage-head { font-weight: 600; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.ai-usage-empty { font-size: 11px; }
+.ai-usage-row { display: grid; gap: 3px; text-align: left; padding: 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); font-size: 11px; font-weight: 400; }
+.ai-usage-row:disabled { cursor: default; opacity: 1; }
+.ai-usage-line { display: flex; justify-content: space-between; gap: 6px; }
+.ai-usage-alert { color: var(--red, #B42318); font-weight: 600; }
+.ai-usage-bar { height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; }
+.ai-usage-bar i { display: block; height: 100%; background: #2563eb; }
+.ai-usage-bar.mid i { background: #ca8a04; }
+.ai-usage-bar.high i { background: #dc2626; }
+
+/* Light mode (appMode.ts): roomier cards, bigger click targets, and a layout that still works in a small window. */
+.mode-light .card { padding: 12px; gap: 8px; }
+.mode-light .card-title { font-size: 14px; line-height: 1.4; }
+.mode-light .card-meta { font-size: 12px; }
+.mode-light .nav-item { padding: 10px; font-size: 14px; }
+.mode-light .topbar { flex-wrap: wrap; row-gap: 6px; }
+.mode-light .topbar button, .mode-light .topbar select { min-height: 32px; }
+.mode-light .col-head { padding: 10px 12px; font-size: 13px; }
+@media (max-width: 800px) {
+  /* The rail is hidden on narrow windows in Advanced; in Light it becomes a scrolling row of views. */
+  .mode-light .layout, .mode-light .layout.no-detail { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+  .mode-light .rail { display: flex; flex-direction: row; overflow-x: auto; gap: 4px; padding: 6px 8px; border-right: 0; border-bottom: 1px solid var(--border); }
+  .mode-light .rail .nav-item { width: auto; flex: 0 0 auto; gap: 8px; }
+  .mode-light .rail-sep { display: none; }
+  .mode-light .search { flex-basis: 100%; max-width: none; order: 10; }
+  .mode-light .col { min-width: 240px; width: 240px; flex-basis: 240px; }
+}
 .new-task-image-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .new-task-image { position: relative; margin: 0; width: 72px; height: 54px; border: 1px solid var(--border); border-radius: 4px; overflow: hidden; background: var(--bg); }
 .new-task-image img { width: 100%; height: 100%; object-fit: cover; display: block; }

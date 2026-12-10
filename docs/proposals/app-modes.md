@@ -61,13 +61,13 @@ writes to the database, so a board keeps its own settings.
 flowchart TB
     subgraph L["Light: task management"]
       L1["Inbox · Now · Epics · Tasks · Archive"]:::output
-      L2["Ticket tabs: Details · Plan · Updates"]:::output
+      L2["Ticket tabs: Details · Plan · Updates · Screens (images)"]:::output
       L3["Search, epic filter, + Task, + Bulk, Settings"]:::output
     end
     subgraph A["Advanced: everything the board allows"]
       A1["Everything in Light"]:::output
       A2["Delivery view, repo filter, Paths"]:::ours
-      A3["Git · Terminal · Screens tabs, live agent badges"]:::ours
+      A3["Git · Terminal tabs, live agent badges"]:::ours
       A4["Approval gates"]:::gate
       A5["Phase 2: AI usage panel in the rail"]:::input
     end
@@ -86,7 +86,7 @@ approval gates (Advanced only), purple = planned.
 
 | # | What | Status |
 | :--- | :--- | :--- |
-| 1 | App mode switch: Light / Advanced toggle beside the brand and in the palette; Light hides Git & delivery, Terminal & agents, Screenshots, Gates, the repo filter and Paths on every board. Stored per device; default Advanced so nothing changes for current users. | **Built** (`src/appMode.ts`) |
+| 1 | App mode switch: Light / Advanced toggle beside the brand and in the palette; Light hides Git & delivery, Terminal & agents, Gates, the repo filter and Paths on every board. Stored per device; default Advanced so nothing changes for current users. | **Built** (`src/appMode.ts`) |
 | 2 | **AI usage panel** in the left rail (Advanced only): one row per harness (Claude, Codex, Gemini/Antigravity) with running sessions, context used by the active session (% of window) and the usage-limit state (5-hour / weekly when the harness reports it, "at limit" from the terminal tail we already parse). Click a row to jump to its ticket terminal. | Planned |
 | 3 | **First-run choice**: "How will you use Jefecito?" with *Just tasks* (Light) and *Tasks with coding agents* (Advanced), shown until a mode is stored on this device. Preset cards say which mode they suit (no Git & delivery → Light), and board settings offer a one-click switch when the board suits the other mode; the app never switches by itself. | **Built** |
 | 4 | **Light polish**: plain words ("Task board"), roomier cards, larger click targets, a layout that works on a small laptop or tablet window. | Planned |
@@ -115,8 +115,9 @@ Numbers a harness does not report are shown as "—", never guessed.
 - **Per device, not per board**: the mode describes the person at this computer, the board
   features describe the work. Stored in localStorage (`jefecito.appMode`).
 - **Default Advanced**: existing users see no change until they pick Light.
-- **Light keeps Plans and Epics**: both are useful for plain task management; boards can
-  still switch them off.
+- **Light keeps Plans, Epics and images (Screens tab)**: all are useful for plain task
+  management, and anyone may want to attach a picture to a ticket; boards can still switch
+  them off.
 - **Asked on first run**: the first launch on a device shows "How will you use Jefecito?" before the board, and the answer is stored. Existing installs have no stored mode either, so they are asked once too; nothing else about their boards changes.
 - **Board settings show the board's own switches**, with a note when Light hides some of
   them, so turning a box on never looks broken.

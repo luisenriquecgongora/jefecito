@@ -24,7 +24,7 @@ export function closeAction(status: string, statuses: ProjectStatus[], events: T
   if (!closed) {
     const done = ordered.find(s => s.isDone);
     if (!done) return null;
-    return { label: "✓ Close ticket", status: done.key, hint: `Move to ${done.label}. It stays in Archive and can be reopened.`, reopen: false };
+    return { label: "✓ Close ticket", status: done.key, hint: `Move to ${done.label} and stop its terminal. It stays in Archive and can be reopened.`, reopen: false };
   }
   const open = new Set(ordered.filter(s => !s.isDone && !s.isCancelled).map(s => s.key));
   const before = [...events]

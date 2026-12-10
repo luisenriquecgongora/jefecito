@@ -54,3 +54,8 @@ test("the header archives one finished ticket and restores an archived one", () 
   assert.equal(restore?.archive, false);
   assert.match(restore?.label || "", /Restore/);
 });
+
+test("archiving says it stops the tickets' terminals", () => {
+  assert.match(archivePrompt(2, "Done"), /terminals are stopped/);
+  assert.match(archiveAction({ archivedAt: null }, true)?.hint || "", /stop its terminal/);
+});

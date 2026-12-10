@@ -16,7 +16,7 @@ import { BOARD_FEATURES, BOARD_PRESETS, BoardFeature, featureEnabled, findPreset
 import { visibleSubtasks } from "./cardClamp";
 import { closeAction } from "./closeTicket";
 import { APP_MODE_KEY, APP_MODES, AppMode, MODE_CHOICES, modeCopy, needsModeChoice, parseAppMode, showsDevChrome, suggestedMode, withAppMode } from "./appMode";
-import { attentionSummary, filterByLiveState, hiddenLiveIds, liveStatus, presetPrompt, PREVIEW_LINE_CHOICES, rememberHarness, sameTails, TerminalState, TerminalTail, withRunning } from "./terminalState";
+import { attentionSummary, filterByLiveState, hiddenLiveIds, liveStatus, terminalsToStop, presetPrompt, PREVIEW_LINE_CHOICES, rememberHarness, sameTails, TerminalState, TerminalTail, withRunning } from "./terminalState";
 import { ScreensPanel } from "./ScreensPanel";
 import { GraphMode, GraphView } from "./GraphView";
 import { EpicPanel } from "./EpicPanel";
@@ -214,6 +214,12 @@ export default function App() {
     window.addEventListener("pointerup", up);
   };
   const [runningTerminals, setRunningTerminals] = useState<string[]>([]);
+  /** Closing or archiving tickets in the app also stops their terminals (terminalsToStop). Returns how many. */
+  async function stopTerminalsOf(ids: string[]): Promise<number> {
+    const stop = terminalsToStop(ids, terminalTails, runningTerminals);
+    await Promise.all(stop.map(id => api.terminalClose(id).catch(() => false)));
+    return stop.length;
+  }
   const [terminalTails, setTerminalTails] = useState<Record<string, TerminalTail>>({});
   /** Board header live chip the person clicked: show only tickets whose terminal is in this state. */
   const [liveFilter, setLiveFilter] = useState<TerminalState | null>(null);
@@ -1732,6 +1738,8 @@ export default function App() {
                               e.stopPropagation();
                               if(!confirm(archivePrompt(archiveIds.length, label))) return;
                               await api.setTasksArchived(archiveIds, true);
+                              const stopped = await stopTerminalsOf(archiveIds);
+                              if (stopped) showToast(`Archived ${archiveIds.length} · stopped ${stopped} terminal${stopped === 1 ? "" : "s"}`);
                               await refresh(selectedId);
                             }}
                           >
@@ -1824,7 +1832,11 @@ export default function App() {
                     <button
                       className={close.reopen ? "ghost" : "close-ticket"}
                       title={close.hint}
-                      onClick={async () => { await patch(selected.id, { status: close.status }); showToast(`${selected.id} ${close.reopen ? "reopened" : "closed"}`); }}
+                      onClick={async () => {
+                        await patch(selected.id, { status: close.status });
+                        const stopped = close.reopen ? 0 : await stopTerminalsOf([selected.id]);
+                        showToast(`${selected.id} ${close.reopen ? "reopened" : "closed"}${stopped ? " · terminal stopped" : ""}`);
+                      }}
                     >{close.label}</button>
                   ) : null;
                 })()}
@@ -1837,6 +1849,7 @@ export default function App() {
                       title={arch.hint}
                       onClick={async () => {
                         await api.setTasksArchived([selected.id], arch.archive);
+                        if (arch.archive) await stopTerminalsOf([selected.id]);
                         await refresh(selected.id);
                         showToast(`${selected.id} ${arch.archive ? "sent to Archive" : "back on the board"}`);
                       }}

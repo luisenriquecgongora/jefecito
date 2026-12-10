@@ -39,7 +39,7 @@ export function archivableIds(items: FinishedCard[]): string[] {
 /** Text for the button's confirm step. */
 export function archivePrompt(count: number, columnLabel: string): string {
   const what = count === 1 ? "1 ticket" : `${count} tickets`;
-  return `Send ${what} in "${columnLabel}" to Archive? They stay in Archive, keep their history, and can be restored to the board in one click.`;
+  return `Send ${what} in "${columnLabel}" to Archive? They stay in Archive, keep their history, and can be restored to the board in one click. Their open terminals are stopped.`;
 }
 
 export interface ArchiveAction {
@@ -60,5 +60,5 @@ export function archiveAction(t: Pick<Task, "archivedAt">, finished: boolean): A
   if (t.archivedAt) {
     return { label: "↩ Restore", archive: false, hint: "Put this ticket back on the board. It keeps its status." };
   }
-  return { label: "🗄 Archive", archive: true, hint: "Send only this ticket to Archive. Nothing is deleted; restore it from Archive or here." };
+  return { label: "🗄 Archive", archive: true, hint: "Send only this ticket to Archive and stop its terminal. Nothing is deleted; restore it from Archive or here." };
 }

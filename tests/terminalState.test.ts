@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { attentionSummary, chunksAfterSnapshot, clipboardKey, freeShell, handoffPrompt, handoffTarget, HARNESS_LAUNCHERS, launchKeystrokes, liveStatus, pasteHasText, withRunning, foldStoppedTerminal, filterByLiveState, hiddenLiveIds } from "../src/terminalState.ts";
+import { attentionSummary, chunksAfterSnapshot, clipboardKey, freeShell, handoffPrompt, handoffTarget, HARNESS_LAUNCHERS, launchKeystrokes, liveStatus, pasteHasText, withRunning, foldStoppedTerminal, filterByLiveState, hiddenLiveIds, terminalsToStop } from "../src/terminalState.ts";
 
 test("chunks already in the snapshot are dropped, later ones kept in order", () => {
   const pending = [
@@ -210,4 +210,10 @@ test("header live chips filter the board and name tickets the view hides", () =>
   assert.deepEqual(filterByLiveState(shown, tails, null).map(t => t.id), ["A", "B", "E"], "no filter keeps everything");
   // C is on the board but archived/folded; D is not on this board at all.
   assert.deepEqual(hiddenLiveIds(tails, ["A", "B", "C", "E"], ["A", "B", "E"], "waiting"), ["C"]);
+});
+
+test("closing or archiving stops only the terminals that are open", () => {
+  const tails = { A: { lines: [], state: "idle" as const, quietSecs: 0, harness: null } };
+  assert.deepEqual(terminalsToStop(["A", "B", "C"], tails, ["C"]), ["A", "C"]);
+  assert.deepEqual(terminalsToStop(["B"], tails, []), [], "no terminal, nothing to stop");
 });

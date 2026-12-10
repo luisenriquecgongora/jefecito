@@ -6,6 +6,7 @@ import { TicketTracePanel } from "./TicketTracePanel";
 import { TabStrip } from "./TabStrip";
 import { escLeavesFullView } from "./tabStripState";
 import { DEFAULT_PANEL_WIDTH, PANEL_WIDTH_KEY, clampPanelWidth, parseSavedWidth, widthFromPointer } from "./panelWidth";
+import { DEFAULT_RAIL_WIDTH, RAIL_WIDTH_KEY, parseSavedRailWidth, railWidthFromPointer } from "./railWidth";
 import { PriorityBadge } from "./PriorityBadge";
 import { PRIORITY_LABELS } from "./priority";
 import { TerminalPanel } from "./TerminalPanel";
@@ -196,6 +197,19 @@ export default function App() {
     setResizingPanel(true);
     const move = (ev: PointerEvent) => setPanelWidth(widthFromPointer(ev.clientX, right, window.innerWidth));
     const up = () => { setResizingPanel(false); window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
+  // The left rail can be dragged wider or narrower too (railWidth.ts); remembered per device.
+  const [railWidth, setRailWidth] = useState(() => parseSavedRailWidth(localStorage.getItem(RAIL_WIDTH_KEY)));
+  const [resizingRail, setResizingRail] = useState(false);
+  useEffect(() => { localStorage.setItem(RAIL_WIDTH_KEY, String(railWidth)); }, [railWidth]);
+  const startRailResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    const left = layoutRef.current?.getBoundingClientRect().left ?? 0;
+    e.preventDefault();
+    setResizingRail(true);
+    const move = (ev: PointerEvent) => setRailWidth(railWidthFromPointer(ev.clientX, left));
+    const up = () => { setResizingRail(false); window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
   };
@@ -1085,7 +1099,17 @@ export default function App() {
         <button className="primary" onClick={() => setShowNewTask(true)}>+ Task</button>
       </div>
 
-      <div ref={layoutRef} className={`layout ${selected ? "" : "no-detail"} ${resizingPanel ? "resizing" : ""}`} style={{ ["--detail-w" as any]: `${panelWidth}px` }}>
+      <div ref={layoutRef} className={`layout ${selected ? "" : "no-detail"} ${resizingPanel || resizingRail ? "resizing" : ""}`} style={{ ["--detail-w" as any]: `${panelWidth}px`, ["--rail-w" as any]: `${railWidth}px` }}>
+        <div
+          className="rail-resizer"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize the left bar"
+          aria-valuenow={railWidth}
+          title="Drag to resize the left bar · double-click to reset"
+          onPointerDown={startRailResize}
+          onDoubleClick={() => setRailWidth(DEFAULT_RAIL_WIDTH)}
+        />
         <aside className="rail">
           {([
             ["inbox", "Inbox", railCounts.inbox, railCounts.inboxGates > 0 ? `${railCounts.inboxGates} confirmation gate(s) waiting` : "Confirmation gates, blocked tickets, and untriaged backlog"],

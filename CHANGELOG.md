@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.10.0](https://github.com/luisenriquecgongora/jefecito/compare/v0.9.0...v0.10.0) (2026-12-10)
+
+
+### Features
+
+* **tauri:** [JEF-C2FCF03D] add OpenCode and Grok harnesses ([351d1e5](https://github.com/luisenriquecgongora/jefecito/commit/351d1e5dc154ce7abc9bcf1df6b550f9219c2893))
+
+
+### Bug Fixes
+
+* **ui:** [JEF-C2FCF03D] count handed-off tickets once ([372c810](https://github.com/luisenriquecgongora/jefecito/commit/372c810e591246128bbd2ae80573e5e5d59f541f))
+* **ui:** count handed-off tickets once; add OpenCode and Grok ([24f5d85](https://github.com/luisenriquecgongora/jefecito/commit/24f5d8550dff521c2d740a5c8f7d925f1b0c264e))
+
 ## [0.9.0](https://github.com/luisenriquecgongora/jefecito/compare/v0.8.0...v0.9.0) (2026-12-10)
 
 

@@ -1346,3 +1346,6 @@ button.board-preset-card { cursor: pointer; }
 /* Board header live chips are filters: click one to show only those tickets. */
 .live-summary button.live-badge { cursor: pointer; }
 .live-summary button.live-badge.active { outline: 2px solid currentColor; outline-offset: 1px; }
+
+/* "Top level only" sits apart from the kind checkboxes: it narrows them further. */
+.show-kinds .show-top-level { margin-left: 6px; padding-left: 8px; border-left: 1px solid var(--border); }

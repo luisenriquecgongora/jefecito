@@ -69,3 +69,23 @@ export function loadShowKinds(projectId: string, storage: Pick<Storage, "getItem
 export function saveShowKinds(projectId: string, show: ShowKinds, storage: Pick<Storage, "setItem"> | undefined = globalThis.localStorage): void {
   try { storage?.setItem(storageKey(projectId), JSON.stringify(show)); } catch { /* not saved: defaults next time */ }
 }
+
+/**
+ * "Top level only": the overview of all top-level work. Keeps epics and tasks that stand alone,
+ * hides every ticket whose parent is on the board (tasks inside an epic, subtasks).
+ */
+export function filterTopLevel<T extends Ticket>(tasks: T[], all: Ticket[], on: boolean): T[] {
+  if (!on) return tasks;
+  const byId = byIdMap(all);
+  return tasks.filter(t => !t.parentId || !byId.has(t.parentId));
+}
+
+const topKey = (projectId: string) => `jefecito.top-level-only.${projectId}`;
+
+export function loadTopLevelOnly(projectId: string, storage: Pick<Storage, "getItem"> | undefined = globalThis.localStorage): boolean {
+  try { return storage?.getItem(topKey(projectId)) === "1"; } catch { return false; }
+}
+
+export function saveTopLevelOnly(projectId: string, on: boolean, storage: Pick<Storage, "setItem"> | undefined = globalThis.localStorage): void {
+  try { storage?.setItem(topKey(projectId), on ? "1" : "0"); } catch { /* not saved: off next time */ }
+}

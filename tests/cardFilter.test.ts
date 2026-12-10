@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { byIdMap, cardKind, filterByKind, loadShowKinds, parentLabel, saveShowKinds, SHOW_ALL, subtasksOf } from "../src/cardFilter.ts";
+import { byIdMap, cardKind, filterByKind, filterTopLevel, loadShowKinds, loadTopLevelOnly, parentLabel, saveShowKinds, saveTopLevelOnly, SHOW_ALL, subtasksOf } from "../src/cardFilter.ts";
 
 const all = [
   { id: "E1", kind: "epic", title: "Course setup", status: "todo" },
@@ -47,4 +47,26 @@ test("the choice is saved per board and defaults to everything", () => {
   assert.deepEqual(loadShowKinds("P2", storage), SHOW_ALL, "other boards keep their own");
   data.set("jefecito.show-kinds.P1", "{bad");
   assert.deepEqual(loadShowKinds("P1", storage), SHOW_ALL);
+});
+
+test("top level only keeps epics and standalone tasks, hides anything with a parent", () => {
+  const all = [
+    { id: "E", kind: "epic" },
+    { id: "E-EMPTY", kind: "epic" },
+    { id: "T-IN-E", kind: "task", parentId: "E" },
+    { id: "SUB", kind: "task", parentId: "T-IN-E" },
+    { id: "SOLO", kind: "task" },
+    { id: "ORPHAN", kind: "task", parentId: "GONE" },
+  ];
+  assert.deepEqual(filterTopLevel(all, all, true).map(t => t.id), ["E", "E-EMPTY", "SOLO", "ORPHAN"]);
+  assert.equal(filterTopLevel(all, all, false).length, all.length, "off shows everything");
+});
+
+test("top level only is saved per board", () => {
+  const data: Record<string, string> = {};
+  const storage = { getItem: (k: string) => data[k] ?? null, setItem: (k: string, v: string) => { data[k] = v; } };
+  assert.equal(loadTopLevelOnly("P1", storage), false);
+  saveTopLevelOnly("P1", true, storage);
+  assert.equal(loadTopLevelOnly("P1", storage), true);
+  assert.equal(loadTopLevelOnly("P2", storage), false);
 });

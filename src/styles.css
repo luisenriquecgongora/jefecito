@@ -1334,3 +1334,15 @@ button.board-preset-card { cursor: pointer; }
 /* Ticket header: buttons on their own row above the ID and title, so the title gets the full width. */
 .detail-head.stacked { flex-direction: column-reverse; align-items: stretch; gap: 6px; }
 .detail-head .detail-actions { display: flex; gap: 4px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }
+
+/* AI usage: the running-ticket list under a harness row; click a ticket to open its terminal. */
+.ai-usage-item { display: grid; gap: 3px; }
+.ai-usage-list { display: grid; gap: 2px; max-height: 260px; overflow-y: auto; }
+.ai-usage-ticket { display: flex; align-items: center; gap: 5px; padding: 3px 5px; font-size: 11px; font-weight: 400; text-align: left; background: transparent; border: 1px solid transparent; border-radius: 4px; min-width: 0; }
+.ai-usage-ticket:hover { border-color: var(--border); background: var(--panel); }
+.ai-usage-ticket-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-usage-ticket-board { flex-shrink: 0; font-size: 10px; }
+
+/* Board header live chips are filters: click one to show only those tickets. */
+.live-summary button.live-badge { cursor: pointer; }
+.live-summary button.live-badge.active { outline: 2px solid currentColor; outline-offset: 1px; }

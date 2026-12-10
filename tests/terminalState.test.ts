@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { attentionSummary, chunksAfterSnapshot, clipboardKey, freeShell, handoffPrompt, handoffTarget, HARNESS_LAUNCHERS, launchKeystrokes, liveStatus, pasteHasText, withRunning, foldStoppedTerminal } from "../src/terminalState.ts";
+import { attentionSummary, chunksAfterSnapshot, clipboardKey, freeShell, handoffPrompt, handoffTarget, HARNESS_LAUNCHERS, launchKeystrokes, liveStatus, pasteHasText, withRunning, foldStoppedTerminal, filterByLiveState, hiddenLiveIds } from "../src/terminalState.ts";
 
 test("chunks already in the snapshot are dropped, later ones kept in order", () => {
   const pending = [
@@ -200,4 +200,14 @@ test("a stopped terminal folds to one bar until its output is asked for", () => 
   assert.equal(foldStoppedTerminal("exited", true), false);
   assert.equal(foldStoppedTerminal("running", false), false);
   assert.equal(foldStoppedTerminal("connecting", false), false);
+});
+
+test("header live chips filter the board and name tickets the view hides", () => {
+  const tail = (state: "working" | "waiting" | "idle") => ({ lines: [], state, quietSecs: 0, harness: "Claude" });
+  const tails = { A: tail("waiting"), B: tail("idle"), C: tail("waiting"), D: tail("waiting") };
+  const shown = [{ id: "A" }, { id: "B" }, { id: "E" }];
+  assert.deepEqual(filterByLiveState(shown, tails, "waiting").map(t => t.id), ["A"]);
+  assert.deepEqual(filterByLiveState(shown, tails, null).map(t => t.id), ["A", "B", "E"], "no filter keeps everything");
+  // C is on the board but archived/folded; D is not on this board at all.
+  assert.deepEqual(hiddenLiveIds(tails, ["A", "B", "C", "E"], ["A", "B", "E"], "waiting"), ["C"]);
 });

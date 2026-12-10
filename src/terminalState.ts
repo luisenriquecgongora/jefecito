@@ -351,3 +351,15 @@ export async function freeShell(
 export function foldStoppedTerminal(status: string, showOutput: boolean): boolean {
   return status === "exited" && !showOutput;
 }
+
+/** Tickets whose terminal is in `state`; null keeps every ticket (no live filter). */
+export function filterByLiveState<T extends { id: string }>(tasks: T[], tails: Record<string, TerminalTail>, state: TerminalState | null): T[] {
+  if (!state) return tasks;
+  return tasks.filter(t => tails[t.id]?.state === state);
+}
+
+/** Tickets with a live terminal in `state` that the board is not showing (archived, filtered or folded away). */
+export function hiddenLiveIds(tails: Record<string, TerminalTail>, boardIds: Iterable<string>, shownIds: Iterable<string>, state: TerminalState): string[] {
+  const shown = new Set(shownIds);
+  return [...boardIds].filter(id => !shown.has(id) && tails[id]?.state === state);
+}

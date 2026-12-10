@@ -169,6 +169,14 @@ pub struct Task {
     /// Never set automatically; cleared on restore or when the ticket reopens.
     #[serde(default)]
     pub archived_at: Option<String>,
+    /// Latest plan / screenshot / note event not made in the app itself (calculated; 0 = none).
+    /// Cards compare these with the last event seen per tab to show "new plan" style chips.
+    #[serde(default)]
+    pub plan_event_id: i64,
+    #[serde(default)]
+    pub screen_event_id: i64,
+    #[serde(default)]
+    pub update_event_id: i64,
 }
 
 /// A commit that reached an environment (e.g. prod) in one repo.
@@ -696,6 +704,9 @@ fn row_to_task(row: &Row<'_>) -> SqlResult<Task> {
         child_count: row.get("child_count").unwrap_or(0),
         child_done: row.get("child_done").unwrap_or(0),
         archived_at: row.get("archived_at").unwrap_or(None),
+        plan_event_id: row.get::<_, Option<i64>>("plan_event_id").ok().flatten().unwrap_or(0),
+        screen_event_id: row.get::<_, Option<i64>>("screen_event_id").ok().flatten().unwrap_or(0),
+        update_event_id: row.get::<_, Option<i64>>("update_event_id").ok().flatten().unwrap_or(0),
     })
 }
 
@@ -704,7 +715,10 @@ const TASK_SELECT: &str = "t.*, \
     (SELECT COUNT(*) FROM tasks c LEFT JOIN project_statuses cs ON cs.project_id=c.project_id AND cs.key=c.status \
      WHERE c.parent_id=t.id AND COALESCE(cs.is_cancelled,0)=0) AS child_count, \
     (SELECT COUNT(*) FROM tasks c LEFT JOIN project_statuses cs ON cs.project_id=c.project_id AND cs.key=c.status \
-     WHERE c.parent_id=t.id AND COALESCE(cs.is_done,0)=1 AND COALESCE(cs.is_cancelled,0)=0) AS child_done";
+     WHERE c.parent_id=t.id AND COALESCE(cs.is_done,0)=1 AND COALESCE(cs.is_cancelled,0)=0) AS child_done, \
+    (SELECT MAX(e.id) FROM task_events e WHERE e.task_id=t.id AND e.event_type='plan' AND e.harness NOT LIKE 'ui%') AS plan_event_id, \
+    (SELECT MAX(e.id) FROM task_events e WHERE e.task_id=t.id AND e.event_type='screen' AND e.harness NOT LIKE 'ui%') AS screen_event_id, \
+    (SELECT MAX(e.id) FROM task_events e WHERE e.task_id=t.id AND e.event_type IN ('note','handoff') AND e.harness NOT LIKE 'ui%') AS update_event_id";
 
 /// Epic › task › subtask.
 pub const MAX_TASK_DEPTH: usize = 3;
@@ -2671,6 +2685,32 @@ mod tests {
         assert_eq!(normalize_kind("Before"), "before");
         assert_eq!(normalize_kind("misc"), "other");
         assert_eq!(normalize_kind("anything"), "after");
+    }
+
+    #[test]
+    fn task_carries_latest_agent_plan_screen_and_update_events() {
+        with_temp_db("activity_ids", || {
+            let t = new_task("Chips", "task", "ready", None);
+            let fresh = get_task(&t.id).unwrap().unwrap();
+            assert_eq!((fresh.plan_event_id, fresh.screen_event_id, fresh.update_event_id), (0, 0, 0));
+
+            // Changes made in the app itself (harness ui*) never raise a chip.
+            set_task_plan(&t.id, "# mine", "user", "ui").unwrap();
+            add_task_note(&t.id, "my note", true, "user", "ui").unwrap();
+            crate::screens::add_screen(&t.id, PNG_1PX, "before", "", "user", "ui-paste").unwrap();
+            let own = get_task(&t.id).unwrap().unwrap();
+            assert_eq!((own.plan_event_id, own.screen_event_id, own.update_event_id), (0, 0, 0));
+
+            set_task_plan(&t.id, "# agent plan", "agent", "cli").unwrap();
+            add_task_note(&t.id, "progress", true, "agent", "cli").unwrap();
+            crate::screens::add_screen(&t.id, PNG_1PX, "after", "", "agent", "cli").unwrap();
+            let got = list_tasks(None, None, None, None).unwrap().into_iter().find(|x| x.id == t.id).unwrap();
+            let ev = list_events(&t.id).unwrap();
+            let last = |ty: &str| ev.iter().filter(|e| e.event_type == ty && e.harness == "cli").map(|e| e.id).max().unwrap();
+            assert_eq!(got.plan_event_id, last("plan"));
+            assert_eq!(got.screen_event_id, last("screen"));
+            assert_eq!(got.update_event_id, last("note"));
+        });
     }
 
     #[test]

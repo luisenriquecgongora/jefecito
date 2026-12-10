@@ -1316,3 +1316,10 @@ button.board-preset-card { cursor: pointer; }
 .col-show-all { display: block; width: 100%; margin-top: 6px; font-size: 12px; color: var(--muted); text-align: center; }
 .archive-board-cell { white-space: nowrap; }
 .archive-board-cell button { margin-left: 8px; padding: 1px 6px; font-size: 11px; }
+
+/* Card chips for news since a tab was last opened (ticketChips.ts) */
+.news-chip { display: inline-flex; align-items: center; gap: 4px; font-size: 10px; font-weight: 600; padding: 1px 7px; border-radius: 999px; border: 1px solid; cursor: pointer; line-height: 1.6; }
+.news-chip::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.news-chip.plan { color: #6D28D9; border-color: #DDD6FE; background: #F5F3FF; }
+.news-chip.screens { color: #0E7490; border-color: #A5F3FC; background: #ECFEFF; }
+.news-chip.updates { color: #1D4ED8; border-color: #BFDBFE; background: #EFF6FF; }

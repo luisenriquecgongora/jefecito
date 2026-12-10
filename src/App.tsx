@@ -44,6 +44,7 @@ import { RestoreTerminalsDialog } from "./RestoreTerminalsDialog";
 import { AiUsagePanel } from "./AiUsagePanel";
 import { SessionUsage, summarizeUsage } from "./aiUsage";
 import { byIdMap, CARD_KINDS, CardKind, filterByKind, loadShowKinds, parentLabel, saveShowKinds, SHOW_ALL, ShowKinds, subtasksOf } from "./cardFilter";
+import { cardChips, chipForTab, ensureBaseline, markSeen, readSeen } from "./ticketChips";
 import { buildLatestUpdates, COPY_MODE_INFO, copyModeTooltip, formatRelativeTime, formatTaskCopyText, isCommitLinkedToTask } from "./ticketUpdates";
 import { ColumnMigrationItem, computeColumnMigrations, moveWorkflowStatus, normalizeWorkflowStatuses } from "./workflowMigration";
 import { addPendingImage, buildNewTaskInput, EMPTY_STORED_DRAFT, hasDraftText, imageFiles, NEW_TASK_CREATE_MORE_KEY, NEW_TASK_DRAFT_KEY, parseStoredDraft, PendingImage } from "./newTask";
@@ -323,6 +324,15 @@ export default function App() {
   }
 
   const selected = useMemo(() => tasks.find(t => t.id === selectedId) || allProjectTasks.find(t => t.id === selectedId) || null, [tasks, allProjectTasks, selectedId]);
+  // Card chips (ticketChips.ts): what is new on a ticket since its tab was last opened on this device.
+  const [seenActivity, setSeenActivity] = useState(() => readSeen(localStorage));
+  useEffect(() => {
+    if (!seenActivity && allProjectTasks.length) setSeenActivity(ensureBaseline(localStorage, allProjectTasks));
+  }, [allProjectTasks, seenActivity]);
+  useEffect(() => {
+    const kind = chipForTab(detailTab);
+    if (selected && kind && markSeen(localStorage, selected, kind)) setSeenActivity(readSeen(localStorage));
+  }, [selected?.id, selected?.planEventId, selected?.screenEventId, selected?.updateEventId, detailTab]); // eslint-disable-line
   const activeProject = useMemo(() => projects.find(p => p.id === activeProjectId) || projects[0] || null, [projects, activeProjectId]);
   // Simple boards switch features off (see boardPresets.ts); hidden views fall back to ones that exist.
   // The app mode (appMode.ts) hides dev features on every board, on top of the board's own switches.
@@ -1295,6 +1305,20 @@ export default function App() {
                     {feat("git") && t.branch && <span className="mono" title={t.branch}>⎇ {t.branch}</span>}
                     {isOrphan && <span className="badge" style={{borderColor:"#F2C6C2",background:"#FFF1F0",color:"#B42318"}}>{t.status}</span>}
                   </div>
+                  {(() => {
+                    const chips = cardChips(seenActivity, t, { mode: appMode, plan: feat("plan"), screens: feat("screens") });
+                    if (!chips.length) return null;
+                    return (
+                      <div className="card-meta">
+                        {chips.map(c => (
+                          <button key={c.kind} type="button" className={`news-chip ${c.kind}`} title={`${c.title} · click to open it`}
+                            onClick={e => { e.stopPropagation(); rememberTab(localStorage, t.id, c.tab); setSelectedId(t.id); setDetailTab(c.tab); }}>
+                            {c.label}
+                          </button>
+                        ))}
+                      </div>
+                    );
+                  })()}
                   {t.claimedBy && <div className="card-meta"><span className="badge" style={{borderColor:"#F0C9B5",background:"#FFF4ED",color:"#9A3412"}}>claimed: {t.claimedBy}</span></div>}
                   {feat("terminal") && terminalTails[t.id] && (() => {
                     const tail = terminalTails[t.id];

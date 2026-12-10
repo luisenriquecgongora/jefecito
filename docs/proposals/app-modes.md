@@ -88,7 +88,7 @@ approval gates (Advanced only), purple = planned.
 | :--- | :--- | :--- |
 | 1 | App mode switch: Light / Advanced toggle beside the brand and in the palette; Light hides Git & delivery, Terminal & agents, Screenshots, Gates, the repo filter and Paths on every board. Stored per device; default Advanced so nothing changes for current users. | **Built** (`src/appMode.ts`) |
 | 2 | **AI usage panel** in the left rail (Advanced only): one row per harness (Claude, Codex, Gemini/Antigravity) with running sessions, context used by the active session (% of window) and the usage-limit state (5-hour / weekly when the harness reports it, "at limit" from the terminal tail we already parse). Click a row to jump to its ticket terminal. | Planned |
-| 3 | **First-run choice**: "How will you use Jefecito?" with *Just tasks* (Light) and *Tasks with coding agents* (Advanced), shown until a mode is stored on this device. Later: board presets suggest a mode (Personal todos, Content calendar → Light). | **Built** (choice dialog); preset hint planned |
+| 3 | **First-run choice**: "How will you use Jefecito?" with *Just tasks* (Light) and *Tasks with coding agents* (Advanced), shown until a mode is stored on this device. Preset cards say which mode they suit (no Git & delivery → Light), and board settings offer a one-click switch when the board suits the other mode; the app never switches by itself. | **Built** |
 | 4 | **Light polish**: plain words ("Task board"), roomier cards, larger click targets, a layout that works on a small laptop or tablet window. | Planned |
 
 ### Phase 2 data sources (read-only, local)

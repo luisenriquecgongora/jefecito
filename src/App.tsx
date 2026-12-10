@@ -12,6 +12,7 @@ import { TerminalPanel } from "./TerminalPanel";
 import { rememberTab, tabForTicket } from "./detailTabMemory";
 import { isEditingField, LIVE_REFRESH_MS, liveRefreshAction } from "./liveRefresh";
 import { BOARD_FEATURES, BOARD_PRESETS, BoardFeature, featureEnabled, findPreset, presetSummary, visibleDetailTabs } from "./boardPresets";
+import { APP_MODE_KEY, APP_MODES, AppMode, parseAppMode, showsDevChrome, withAppMode } from "./appMode";
 import { attentionSummary, liveStatus, presetPrompt, PREVIEW_LINE_CHOICES, rememberHarness, sameTails, TerminalTail, withRunning } from "./terminalState";
 import { ScreensPanel } from "./ScreensPanel";
 import { GraphMode, GraphView } from "./GraphView";
@@ -161,7 +162,7 @@ export default function App() {
     if (taskId) rememberTab(localStorage, taskId, tab);
     setDetailTab(tab);
   };
-  useEffect(() => { if (selectedId) setDetailTab(tabForTicket(localStorage, selectedId, visibleDetailTabs(activeProject))); }, [selectedId]); // eslint-disable-line
+  useEffect(() => { if (selectedId) setDetailTab(tabForTicket(localStorage, selectedId, visibleDetailTabs(boardView))); }, [selectedId]); // eslint-disable-line
   const [detailFull, setDetailFull] = useState(false); // ticket panel fills the window
   const [panelWidth, setPanelWidth] = useState(() => parseSavedWidth(localStorage.getItem(PANEL_WIDTH_KEY), window.innerWidth));
   const [resizingPanel, setResizingPanel] = useState(false);
@@ -308,12 +309,18 @@ export default function App() {
   const selected = useMemo(() => tasks.find(t => t.id === selectedId) || allProjectTasks.find(t => t.id === selectedId) || null, [tasks, allProjectTasks, selectedId]);
   const activeProject = useMemo(() => projects.find(p => p.id === activeProjectId) || projects[0] || null, [projects, activeProjectId]);
   // Simple boards switch features off (see boardPresets.ts); hidden views fall back to ones that exist.
-  const feat = (k: BoardFeature) => featureEnabled(activeProject, k);
+  // The app mode (appMode.ts) hides dev features on every board, on top of the board's own switches.
+  const [appMode, setAppModeState] = useState<AppMode>(() => parseAppMode(readLocal(APP_MODE_KEY)));
+  const setAppMode = (m: AppMode) => { writeLocal(APP_MODE_KEY, m); setAppModeState(m); };
+  const boardView = useMemo(() => withAppMode(activeProject, appMode), [activeProject, appMode]);
+  const devChrome = showsDevChrome(appMode);
+  const feat = (k: BoardFeature) => featureEnabled(boardView, k);
   useEffect(() => {
-    if (!visibleDetailTabs(activeProject).includes(detailTab)) setDetailTab("details");
+    if (!devChrome && repoFilter !== "all") setRepoFilter("all");
+    if (!visibleDetailTabs(boardView).includes(detailTab)) setDetailTab("details");
     if ((scope === "epics" && !feat("epics")) || (scope === "delivery" && !feat("git"))) setScope("tasks");
     if (groupBy === "epic" && !feat("epics")) setGroupBy("none");
-  }, [activeProject, detailTab, scope, groupBy]); // eslint-disable-line
+  }, [boardView, devChrome, detailTab, scope, groupBy]); // eslint-disable-line
   const statuses = useMemo(() => (activeProject?.statuses?.length ? [...activeProject.statuses].sort((a,b)=>a.position-b.position) : DEFAULT_STATUSES), [activeProject]);
   const smap = useMemo(() => statusMap(statuses), [statuses]);
   const boardStatuses = useMemo(() => statuses.map(s=>s.key), [statuses]);
@@ -841,6 +848,7 @@ export default function App() {
     { name: "Rename project", hint: "workspace", run: () => { const p=projects.find(x=>x.id===activeProjectId); setRenameValue(p?.name||""); setShowRenameProject(true); } },
     { name: "Project paths / location", hint: "folder ref", run: () => setShowProjectPaths(true) },
     { name: "Board settings: Configure columns & workflow", hint: "settings/columns", run: openBoardSettings },
+    ...APP_MODES.map(m => ({ name: `App mode: ${m.label}`, hint: m.hint, run: () => setAppMode(m.key) })),
     { name: "Open logs folder", hint: "jefecito.log / diagnostics", run: () => api.openLogsFolder() },
     { name: "View: Inbox", hint: "gates/blocked/triage", run: () => setScope("inbox") },
     { name: "View: Now", hint: "in-motion", run: () => setScope("now") },
@@ -957,11 +965,18 @@ export default function App() {
 
       <div className="topbar" onClick={e => e.stopPropagation()}>
         <div className="brand"><span className="brand-mark" /> Jefecito <small>command board</small></div>
+        <div className="seg-toggle app-mode-toggle" role="group" aria-label="App mode">
+          {APP_MODES.map(m => (
+            <button key={m.key} type="button" className={appMode === m.key ? "active" : ""} title={m.hint} onClick={() => setAppMode(m.key)}>{m.label}</button>
+          ))}
+        </div>
         <div className="search"><input placeholder="Search tasks, id, repo...  (Ctrl+K)" value={q} onChange={e => setQ(e.target.value)} /></div>
+        {devChrome && (
         <select value={repoFilter} onChange={e => setRepoFilter(e.target.value)}>
           <option value="all">All repos</option>
           {repos.map(r => <option key={r} value={r}>{relRepo(r)}</option>)}
         </select>
+        )}
         {(epicSummaries.length > 0 || epicFilter !== "all") && (
           <select value={epicFilter} onChange={e => setEpicFilter(e.target.value)} title="Filter by epic">
             <option value="all">All epics</option>
@@ -974,7 +989,7 @@ export default function App() {
           </select>
         )}
         <button className="ghost" onClick={() => openBoardSettings()} title="Configure board columns & workflow">⚙ Settings</button>
-        <button className="ghost" onClick={() => setShowProjectPaths(true)}>Paths</button>
+        {devChrome && <button className="ghost" onClick={() => setShowProjectPaths(true)}>Paths</button>}
         <button className="ghost" onClick={() => openBulkAdd()} title="Mass add or import tickets from list, Markdown, CSV, or JSON">+ Bulk</button>
         <button className="primary" onClick={() => setShowNewTask(true)}>+ Task</button>
       </div>
@@ -2605,10 +2620,11 @@ export default function App() {
                 <span className="muted">Features on this board (saved right away):</span>
                 {BOARD_FEATURES.map(f => (
                   <label key={f.key} title={f.hint}>
-                    <input type="checkbox" checked={feat(f.key)} onChange={e => toggleBoardFeature(f.key, e.target.checked)} />
+                    <input type="checkbox" checked={featureEnabled(activeProject, f.key)} onChange={e => toggleBoardFeature(f.key, e.target.checked)} />
                     {f.label}
                   </label>
                 ))}
+                {appMode === "light" && <span className="muted">Light mode hides Git, Terminal, Screenshots and Gates on every board. Switch to Advanced in the top bar to see them.</span>}
               </div>
             </div>
             <div style={{display:"flex", justifyContent:"flex-end", padding:"10px 16px", borderTop:"1px solid var(--border)", flexShrink:0}}>

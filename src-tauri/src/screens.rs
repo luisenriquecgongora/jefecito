@@ -155,6 +155,43 @@ pub fn screen_data_url(id: &str) -> SqlResult<Option<String>> {
     Ok(Some(format!("data:{};base64,{}", s.mime, base64::engine::general_purpose::STANDARD.encode(data))))
 }
 
+/// Largest thumbnail accepted, in bytes (they are about 10 KB; this only stops misuse).
+const MAX_THUMB_BYTES: usize = 512 * 1024;
+const THUMB_EXTS: &[&str] = &["webp", "jpg", "png"];
+
+fn thumb_path(s: &TaskScreen, ext: &str) -> PathBuf {
+    task_dir(&s.task_id).join(format!("{}.thumb.{ext}", s.id))
+}
+
+/// The small copy shown on board cards, as a `data:` URL; None until the window has made one.
+pub fn thumb_data_url(id: &str) -> SqlResult<Option<String>> {
+    let Some(s) = get_screen(id)? else { return Ok(None) };
+    for ext in THUMB_EXTS {
+        if let Ok(data) = fs::read(thumb_path(&s, ext)) {
+            let mime = sniff_image(&data).map(|(_, m)| m).unwrap_or("image/png");
+            return Ok(Some(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(data))));
+        }
+    }
+    Ok(None)
+}
+
+/// Saves the small copy the window made of a screenshot (base64 or `data:` URL). False when the screenshot is gone.
+pub fn save_thumb(id: &str, b64: &str) -> SqlResult<bool> {
+    let Some(s) = get_screen(id)? else { return Ok(false) };
+    let raw = b64.split_once(";base64,").map(|(_, d)| d).unwrap_or(b64).trim();
+    let data = base64::engine::general_purpose::STANDARD.decode(raw).map_err(|e| rule_err(format!("invalid base64 image: {e}")))?;
+    if data.len() > MAX_THUMB_BYTES {
+        return Err(rule_err(format!("thumbnail is {} KB; the limit is {} KB", data.len() / 1024, MAX_THUMB_BYTES / 1024)));
+    }
+    let Some((ext, _)) = sniff_image(&data) else { return Err(rule_err("not an image: PNG, JPEG, GIF or WebP expected".into())) };
+    let ext = if ext == "gif" { "png" } else { ext };
+    for old in THUMB_EXTS {
+        let _ = fs::remove_file(thumb_path(&s, old));
+    }
+    fs::write(thumb_path(&s, ext), data).map_err(|e| rule_err(format!("could not save thumbnail: {e}")))?;
+    Ok(true)
+}
+
 /// Changes a screenshot's kind and caption.
 pub fn update_screen(id: &str, kind: &str, caption: &str) -> SqlResult<Option<TaskScreen>> {
     let conn = db::open()?;
@@ -167,6 +204,9 @@ pub fn delete_screen(id: &str, actor: &str, harness: &str) -> SqlResult<bool> {
     let conn = db::open()?;
     conn.execute("DELETE FROM task_screens WHERE id=?1", params![id])?;
     let _ = fs::remove_file(task_dir(&s.task_id).join(&s.file_name));
+    for ext in THUMB_EXTS {
+        let _ = fs::remove_file(thumb_path(&s, ext));
+    }
     if let Some(task) = db::get_task(&s.task_id)? {
         log_event(&conn, &task.id, "screen", Some(&task.status), Some(&task.status), actor, harness, &format!("{} screenshot removed", s.kind))?;
     }

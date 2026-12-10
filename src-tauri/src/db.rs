@@ -177,6 +177,12 @@ pub struct Task {
     pub screen_event_id: i64,
     #[serde(default)]
     pub update_event_id: i64,
+    /// Screenshot shown on the card: newest "after", else newest "other", else newest "before" (calculated).
+    #[serde(default)]
+    pub card_screen_id: Option<String>,
+    /// Newest "before" screenshot, for the card's before -> after fade (calculated).
+    #[serde(default)]
+    pub before_screen_id: Option<String>,
 }
 
 /// A commit that reached an environment (e.g. prod) in one repo.
@@ -707,6 +713,8 @@ fn row_to_task(row: &Row<'_>) -> SqlResult<Task> {
         plan_event_id: row.get::<_, Option<i64>>("plan_event_id").ok().flatten().unwrap_or(0),
         screen_event_id: row.get::<_, Option<i64>>("screen_event_id").ok().flatten().unwrap_or(0),
         update_event_id: row.get::<_, Option<i64>>("update_event_id").ok().flatten().unwrap_or(0),
+        card_screen_id: row.get::<_, Option<String>>("card_screen_id").ok().flatten(),
+        before_screen_id: row.get::<_, Option<String>>("before_screen_id").ok().flatten(),
     })
 }
 
@@ -718,7 +726,10 @@ const TASK_SELECT: &str = "t.*, \
      WHERE c.parent_id=t.id AND COALESCE(cs.is_done,0)=1 AND COALESCE(cs.is_cancelled,0)=0) AS child_done, \
     (SELECT MAX(e.id) FROM task_events e WHERE e.task_id=t.id AND e.event_type='plan' AND e.harness NOT LIKE 'ui%') AS plan_event_id, \
     (SELECT MAX(e.id) FROM task_events e WHERE e.task_id=t.id AND e.event_type='screen' AND e.harness NOT LIKE 'ui%') AS screen_event_id, \
-    (SELECT MAX(e.id) FROM task_events e WHERE e.task_id=t.id AND e.event_type IN ('note','handoff') AND e.harness NOT LIKE 'ui%') AS update_event_id";
+    (SELECT MAX(e.id) FROM task_events e WHERE e.task_id=t.id AND e.event_type IN ('note','handoff') AND e.harness NOT LIKE 'ui%') AS update_event_id, \
+    (SELECT s.id FROM task_screens s WHERE s.task_id=t.id \
+     ORDER BY CASE s.kind WHEN 'after' THEN 0 WHEN 'other' THEN 1 ELSE 2 END, s.created_at DESC, s.id DESC LIMIT 1) AS card_screen_id, \
+    (SELECT s.id FROM task_screens s WHERE s.task_id=t.id AND s.kind='before' ORDER BY s.created_at DESC, s.id DESC LIMIT 1) AS before_screen_id";
 
 /// Epic › task › subtask.
 pub const MAX_TASK_DEPTH: usize = 3;
@@ -2741,6 +2752,35 @@ mod tests {
             assert!(delete_task(&t.id).unwrap());
             assert!(!task_dir(&t.id).exists(), "ticket folder removed with the ticket");
             assert!(list_screens(&t.id).unwrap().is_empty());
+        });
+    }
+
+    #[test]
+    fn cards_get_their_screenshot_and_a_thumbnail_can_be_saved() {
+        use crate::screens::*;
+        with_temp_db("screen_thumbs", || {
+            let t = new_task("UI change", "task", "ready", None);
+            assert_eq!(get_task(&t.id).unwrap().unwrap().card_screen_id, None);
+            let before = add_screen(&t.id, PNG_1PX, "before", "", "agent", "cli").unwrap().unwrap();
+            let got = get_task(&t.id).unwrap().unwrap();
+            assert_eq!((got.card_screen_id.as_deref(), got.before_screen_id.as_deref()), (Some(before.id.as_str()), Some(before.id.as_str())), "only a before: it is the card's picture");
+            let other = add_screen(&t.id, PNG_1PX, "other", "", "agent", "cli").unwrap().unwrap();
+            assert_eq!(get_task(&t.id).unwrap().unwrap().card_screen_id.as_deref(), Some(other.id.as_str()));
+            let after = add_screen(&t.id, PNG_1PX, "after", "", "agent", "cli").unwrap().unwrap();
+            let got = get_task(&t.id).unwrap().unwrap();
+            assert_eq!((got.card_screen_id.as_deref(), got.before_screen_id.as_deref()), (Some(after.id.as_str()), Some(before.id.as_str())), "after wins; before kept for the fade");
+
+            assert_eq!(thumb_data_url(&after.id).unwrap(), None, "no thumbnail until the window makes one");
+            assert!(save_thumb(&after.id, "aGVsbG8=").is_err(), "not an image");
+            let b64 = format!("data:image/png;base64,{}", base64::Engine::encode(&base64::engine::general_purpose::STANDARD, PNG_1PX));
+            assert!(save_thumb(&after.id, &b64).unwrap());
+            assert!(!save_thumb("SCR-NOPE", &b64).unwrap());
+            assert!(thumb_data_url(&after.id).unwrap().unwrap().starts_with("data:image/png;base64,iVBOR"));
+            let thumb = task_dir(&t.id).join(format!("{}.thumb.png", after.id));
+            assert!(thumb.is_file());
+            assert!(delete_screen(&after.id, "user", "ui").unwrap());
+            assert!(!thumb.exists(), "thumbnail removed with its screenshot");
+            assert!(delete_task(&t.id).unwrap());
         });
     }
 

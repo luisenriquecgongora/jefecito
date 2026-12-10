@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.0](https://github.com/luisenriquecgongora/jefecito/compare/v0.2.0...v0.3.0) (2026-12-10)
+
+
+### Features
+
+* **ui:** add a close ticket button to the header ([aa613e7](https://github.com/luisenriquecgongora/jefecito/commit/aa613e7409e5680e048498e51eb7067f1a6fd9d6))
+* **ui:** add a close ticket button to the header ([df51efd](https://github.com/luisenriquecgongora/jefecito/commit/df51efdd5405306268e89c93d6ca49bafc488724))
+
 ## [0.2.0](https://github.com/luisenriquecgongora/jefecito/compare/v0.1.0...v0.2.0) (2026-12-10)
 
 

@@ -1,6 +1,6 @@
 # App modes: Light and Advanced
 
-Ticket: JEF-5FB04E34. Status: phases 1 and 3 built (this branch); phases 2 and 4 planned.
+Ticket: JEF-5FB04E34. Status: phases 1, 2 and 3 built (this branch); phase 4 planned.
 
 ## The problem
 
@@ -69,7 +69,7 @@ flowchart TB
       A2["Delivery view, repo filter, Paths"]:::ours
       A3["Git · Terminal tabs, live agent badges"]:::ours
       A4["Approval gates"]:::gate
-      A5["Phase 2: AI usage panel in the rail"]:::input
+      A5["AI usage panel in the rail"]:::ours
     end
     L --> A
 
@@ -80,14 +80,14 @@ flowchart TB
 ```
 
 Legend: green = shown in both modes, blue = developer tools (Advanced only), yellow =
-approval gates (Advanced only), purple = planned.
+approval gates (Advanced only).
 
 ## Phases
 
 | # | What | Status |
 | :--- | :--- | :--- |
 | 1 | App mode switch: Light / Advanced toggle beside the brand and in the palette; Light hides Git & delivery, Terminal & agents, Gates, the repo filter and Paths on every board. Stored per device; default Advanced so nothing changes for current users. | **Built** (`src/appMode.ts`) |
-| 2 | **AI usage panel** in the left rail (Advanced only): one row per harness (Claude, Codex, Gemini/Antigravity) with running sessions, context used by the active session (% of window) and the usage-limit state (5-hour / weekly when the harness reports it, "at limit" from the terminal tail we already parse). Click a row to jump to its ticket terminal. | Planned |
+| 2 | **AI usage panel** in the left rail (Advanced only): one row per harness (Claude, Codex, Gemini/Antigravity) with running sessions, context used by the active session (% of window) and the usage-limit state (5-hour / weekly when the harness reports it, "at limit" from the terminal tail we already parse). Click a row to jump to its ticket terminal. | **Built** (`src-tauri/src/usage.rs`, `src/aiUsage.ts`, `src/AiUsagePanel.tsx`) |
 | 3 | **First-run choice**: "How will you use Jefecito?" with *Just tasks* (Light) and *Tasks with coding agents* (Advanced), shown until a mode is stored on this device. Preset cards say which mode they suit (no Git & delivery → Light), and board settings offer a one-click switch when the board suits the other mode; the app never switches by itself. | **Built** |
 | 4 | **Light polish**: plain words ("Task board"), roomier cards, larger click targets, a layout that works on a small laptop or tablet window. | Planned |
 
@@ -105,6 +105,21 @@ flowchart LR
     classDef output fill:#dcfce7,stroke:#16a34a,color:#14532d
     classDef external fill:#f3f4f6,stroke:#6b7280,color:#374151
 ```
+
+How phase 2 is built:
+
+- `src-tauri/src/usage.rs` takes each ticket's latest harness session from `task_harness_sessions`
+  (the same table Resume uses), finds its file with the existing transcript helpers, and reads
+  only the **last 512 KB** of it.
+- Claude: context in use = the last assistant message's input + cache-creation + cache-read +
+  output tokens. Claude Code does not write the window size or its 5-hour / weekly limits to
+  disk, so the panel shows the token count with no percentage, and "at limit" comes from
+  the terminal.
+- Codex: the last `token_count` event gives tokens, `model_context_window` (so a %), and
+  `rate_limits.primary/secondary` (used %, window, reset time) when Codex reports them.
+- Antigravity: no usage on disk; terminal state only.
+- The panel polls every 60 s while it is visible, and only in Advanced mode on boards with
+  Terminal & agents on.
 
 Legend: grey = files written by other tools, purple = data we already have, blue = new code,
 green = what the person sees. The panel only reads these files; it sends nothing anywhere.

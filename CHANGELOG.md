@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.11.0](https://github.com/luisenriquecgongora/jefecito/compare/v0.10.0...v0.11.0) (2026-12-10)
+
+
+### Features
+
+* **tauri:** [JEF-0CC97FE4] card screenshot ids and thumbnails ([590f4cc](https://github.com/luisenriquecgongora/jefecito/commit/590f4ccab5c6bac50916fb5e8174b3f9086acbde))
+* **ui:** [JEF-0CC97FE4] add card thumbnail component ([9835466](https://github.com/luisenriquecgongora/jefecito/commit/9835466aba20dab7e6bc99e07041bc9c87d108c3))
+* **ui:** [JEF-0CC97FE4] show thumbnails and compare slider ([ccea273](https://github.com/luisenriquecgongora/jefecito/commit/ccea2736650e1b275fc5500ccdf17ba6057a6993))
+* **ui:** screenshot thumbnails on cards with before-after fade ([4791e14](https://github.com/luisenriquecgongora/jefecito/commit/4791e1477b269c1abcbbaddde9cd6e34f1909032))
+
 ## [0.10.0](https://github.com/luisenriquecgongora/jefecito/compare/v0.9.0...v0.10.0) (2026-12-10)
 
 

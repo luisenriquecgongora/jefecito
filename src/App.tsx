@@ -12,7 +12,7 @@ import { TerminalPanel } from "./TerminalPanel";
 import { rememberTab, tabForTicket } from "./detailTabMemory";
 import { isEditingField, LIVE_REFRESH_MS, liveRefreshAction } from "./liveRefresh";
 import { BOARD_FEATURES, BOARD_PRESETS, BoardFeature, featureEnabled, findPreset, presetSummary, visibleDetailTabs } from "./boardPresets";
-import { APP_MODE_KEY, APP_MODES, AppMode, parseAppMode, showsDevChrome, withAppMode } from "./appMode";
+import { APP_MODE_KEY, APP_MODES, AppMode, MODE_CHOICES, needsModeChoice, parseAppMode, showsDevChrome, withAppMode } from "./appMode";
 import { attentionSummary, liveStatus, presetPrompt, PREVIEW_LINE_CHOICES, rememberHarness, sameTails, TerminalTail, withRunning } from "./terminalState";
 import { ScreensPanel } from "./ScreensPanel";
 import { GraphMode, GraphView } from "./GraphView";
@@ -311,7 +311,8 @@ export default function App() {
   // Simple boards switch features off (see boardPresets.ts); hidden views fall back to ones that exist.
   // The app mode (appMode.ts) hides dev features on every board, on top of the board's own switches.
   const [appMode, setAppModeState] = useState<AppMode>(() => parseAppMode(readLocal(APP_MODE_KEY)));
-  const setAppMode = (m: AppMode) => { writeLocal(APP_MODE_KEY, m); setAppModeState(m); };
+  const setAppMode = (m: AppMode) => { writeLocal(APP_MODE_KEY, m); setAppModeState(m); setAskAppMode(false); };
+  const [askAppMode, setAskAppMode] = useState(() => needsModeChoice(readLocal(APP_MODE_KEY)));
   const boardView = useMemo(() => withAppMode(activeProject, appMode), [activeProject, appMode]);
   const devChrome = showsDevChrome(appMode);
   const feat = (k: BoardFeature) => featureEnabled(boardView, k);
@@ -2596,6 +2597,27 @@ export default function App() {
         </div>
         );
       })()}
+
+      {askAppMode && (
+        <div className="palette-overlay" style={{zIndex:70}}>
+          <div className="modal mode-choice" role="dialog" aria-label="How will you use Jefecito?">
+            <div className="mode-choice-head">
+              <strong>How will you use Jefecito?</strong>
+              <span className="muted">Pick one to start. You can switch any time with the Light / Advanced toggle in the top bar.</span>
+            </div>
+            <div className="mode-choice-cards">
+              {MODE_CHOICES.map(c => (
+                <button key={c.key} type="button" className="mode-choice-card" onClick={() => setAppMode(c.key)}>
+                  <span className="mode-choice-tag">{APP_MODES.find(m => m.key === c.key)?.label}</span>
+                  <strong>{c.title}</strong>
+                  <span>{c.body}</span>
+                  <span className="muted">{c.examples}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
 
       {showWorkflow && showPresetPicker && (
         <div className="palette-overlay" style={{zIndex:60}} onClick={() => setShowPresetPicker(false)}>

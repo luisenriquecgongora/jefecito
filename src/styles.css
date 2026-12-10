@@ -1259,3 +1259,12 @@ button.board-preset-card { cursor: pointer; }
 .app-mode-toggle {
   flex-shrink: 0;
 }
+.mode-choice { width: min(640px, calc(100vw - 24px)); }
+.mode-choice-head { display: grid; gap: 4px; padding: 16px 18px 8px; }
+.mode-choice-head strong { font-size: 16px; }
+.mode-choice-head .muted { font-size: 12px; }
+.mode-choice-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; padding: 8px 18px 18px; }
+.mode-choice-card { display: grid; gap: 6px; align-content: start; text-align: left; padding: 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); font-size: 12px; font-weight: 400; cursor: pointer; }
+.mode-choice-card:hover, .mode-choice-card:focus-visible { border-color: var(--accent, #c2410c); box-shadow: 0 0 0 2px rgba(194, 65, 12, 0.15); }
+.mode-choice-card strong { font-size: 14px; }
+.mode-choice-tag { justify-self: start; font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }

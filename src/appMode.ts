@@ -17,6 +17,17 @@ export const APP_MODES: { key: AppMode; label: string; hint: string }[] = [
 /** Features Light mode switches off on every board, on top of the board's own choices. */
 export const LIGHT_HIDDEN_FEATURES: BoardFeature[] = ["git", "terminal", "screens", "gates"];
 
+/** First run on this device: no mode was ever chosen, so the app asks before showing the board. */
+export function needsModeChoice(raw: string | null | undefined): boolean {
+  return raw !== "light" && raw !== "advanced";
+}
+
+/** The first-run question, in plain words for people who do not code. */
+export const MODE_CHOICES: { key: AppMode; title: string; body: string; examples: string }[] = [
+  { key: "light", title: "Just tasks", body: "A simple board for your tasks: columns, cards, plans and updates. No code, repos or terminals.", examples: "To-do lists, studies, content calendars, team chores" },
+  { key: "advanced", title: "Tasks with coding agents", body: "Everything in Just tasks, plus Git, delivery, terminals, live agent status and approval gates.", examples: "Software projects worked on with Claude, Codex or Gemini" },
+];
+
 /** Unknown or missing values keep today's behaviour: Advanced. */
 export function parseAppMode(raw: string | null | undefined): AppMode {
   return raw === "light" ? "light" : "advanced";

@@ -15,6 +15,11 @@ export const api = {
   deleteTask: (id: string) => invoke<boolean>("delete_task", { id }),
   /** Send finished tickets to Archive (true) or restore them to the board (false). Nothing is deleted. */
   setTasksArchived: (ids: string[], archived: boolean) => invoke<number>("set_tasks_archived", { ids, archived }),
+  /** Each ticket's pull request and CI state (cached two minutes per board by the backend). */
+  ticketPrs: (projectId: string, force = false) =>
+    invoke<{ byTask: Record<string, import("./cardSignals").PullRequest>; warnings: string[] }>("ticket_prs", { projectId, force }),
+  /** The board's newest events made by agents, the CLI or the API, newest first. */
+  boardActivity: (projectId: string, limit = 100) => invoke<import("./cardSignals").ActivityItem[]>("board_activity", { projectId, limit }),
   /** Keeps one ticket and folds the others into it (they go to the cancelled column). */
   mergeTasks: (keepId: string, ids: string[]) =>
     invoke<{ kept: Task; merged: string[]; movedScreens: number; movedChildren: number; skippedChildren: string[] } | null>("merge_tasks", { keepId, ids }),

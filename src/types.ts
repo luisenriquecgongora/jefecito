@@ -81,6 +81,10 @@ export interface Task {
   /** Children not cancelled, and how many of them are done (calculated). */
   childCount?: number;
   childDone?: number;
+  /** Latest plan / screenshot / note event made outside the app (calculated; 0 = none). Drives card chips. */
+  planEventId?: number;
+  screenEventId?: number;
+  updateEventId?: number;
 }
 
 export interface TaskEvent {

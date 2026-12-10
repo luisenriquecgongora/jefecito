@@ -1309,3 +1309,10 @@ button.board-preset-card { cursor: pointer; }
 /* One-click close / reopen in the ticket header (closing is always manual). */
 .detail-head .close-ticket { padding: 3px 10px; font-size: 12px; font-weight: 600; white-space: nowrap; background: #2F7A4F; border-color: #2F7A4F; color: #fff; }
 .detail-head .close-ticket:hover { filter: brightness(1.08); }
+
+/* Card chips for news since a tab was last opened (ticketChips.ts) */
+.news-chip { display: inline-flex; align-items: center; gap: 4px; font-size: 10px; font-weight: 600; padding: 1px 7px; border-radius: 999px; border: 1px solid; cursor: pointer; line-height: 1.6; }
+.news-chip::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.news-chip.plan { color: #6D28D9; border-color: #DDD6FE; background: #F5F3FF; }
+.news-chip.screens { color: #0E7490; border-color: #A5F3FC; background: #ECFEFF; }
+.news-chip.updates { color: #1D4ED8; border-color: #BFDBFE; background: #EFF6FF; }

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/luisenriquecgongora/jefecito/compare/v0.6.0...v0.7.0) (2026-12-10)
+
+
+### Features
+
+* **ui:** [JEF-581A9362] top level only board filter ([6099cf1](https://github.com/luisenriquecgongora/jefecito/commit/6099cf19620c4d9eb7bbcff46a7053a90d3cf3dd))
+
 ## [0.6.0](https://github.com/luisenriquecgongora/jefecito/compare/v0.5.0...v0.6.0) (2026-12-10)
 
 

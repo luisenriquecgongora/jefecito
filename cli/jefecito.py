@@ -392,8 +392,6 @@ def cmd_next(args):
     if args.format == "json": print("null")
     else: print("NO_TASK")
 
-PLAN_REMINDER_STATUSES = ("review", "done")
-
 def ticket_has_plan(args):
     """True when the ticket's Plan tab holds text (API first, then the DB)."""
     if not getattr(args,"direct_db",False):
@@ -404,7 +402,7 @@ def ticket_has_plan(args):
 
 def plan_reminder(args, status):
     """Agents often write a plan in chat or a repo doc and forget the ticket: nudge on review/done (stderr only)."""
-    if status in PLAN_REMINDER_STATUSES and not ticket_has_plan(args):
+    if (status == "done" or status.startswith("review")) and not ticket_has_plan(args):
         print(f"jefecito: {args.id} has no plan in its Plan tab. If you wrote a plan, proposal or design, store it: jefecito plan {args.id} --file <plan.md>", file=sys.stderr)
 
 def cmd_set_status(args, status):

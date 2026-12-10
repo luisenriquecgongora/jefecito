@@ -42,6 +42,9 @@ class PlanReminder(unittest.TestCase):
     def test_done_without_plan_reminds(self):
         self.assertIn("jefecito plan JEF-T1 --file", set_status("done"))
 
+    def test_custom_review_status_reminds(self):
+        self.assertIn("jefecito plan JEF-T1 --file", set_status("review_in_branch"))
+
     def test_start_does_not_remind(self):
         self.assertEqual(set_status("in_progress"), "")
 

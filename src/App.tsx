@@ -1736,12 +1736,12 @@ export default function App() {
             />
           )}
           <aside className={`detail ${detailFull ? "detail-full" : ""}`}>
-            <div className="detail-head" style={{alignItems:"flex-start"}}>
+            <div className="detail-head stacked">
               <div style={{minWidth:0, flex:1}}>
                 <div className="mono muted" style={{fontSize:11, marginBottom:4}}>{selected.id}</div>
                 <h2 style={{margin:0, fontSize:16, lineHeight:1.3, wordBreak:"break-word"}}>{selected.title}</h2>
               </div>
-              <div style={{display:"flex", gap:4, flexShrink:0, alignItems:"center"}}>
+              <div className="detail-actions">
                 {(() => {
                   const close = closeAction(selected.status, projects.find(p => p.id === selected.projectId)?.statuses || statuses, events);
                   return close ? (

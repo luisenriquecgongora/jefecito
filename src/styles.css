@@ -1330,3 +1330,7 @@ button.board-preset-card { cursor: pointer; }
 .terminal-panel.folded .terminal-composer,
 .terminal-panel.folded .terminal-host,
 .terminal-panel.folded .terminal-hint { display: none; }
+
+/* Ticket header: buttons on their own row above the ID and title, so the title gets the full width. */
+.detail-head.stacked { flex-direction: column-reverse; align-items: stretch; gap: 6px; }
+.detail-head .detail-actions { display: flex; gap: 4px; align-items: center; justify-content: flex-end; flex-wrap: wrap; }

@@ -363,3 +363,13 @@ export function hiddenLiveIds(tails: Record<string, TerminalTail>, boardIds: Ite
   const shown = new Set(shownIds);
   return [...boardIds].filter(id => !shown.has(id) && tails[id]?.state === state);
 }
+
+/**
+ * Tickets whose terminal should stop because a person closed or archived them in the app.
+ * Only tickets with an open terminal; the CLI never does this (an agent closing its own ticket
+ * from its terminal must not kill itself). The harness conversation stays on disk for Resume.
+ */
+export function terminalsToStop(ids: readonly string[], tails: Record<string, TerminalTail>, running: readonly string[]): string[] {
+  const open = new Set([...Object.keys(tails), ...running]);
+  return ids.filter(id => open.has(id));
+}

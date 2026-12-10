@@ -5,6 +5,8 @@ import { BoardStats, CopyMode, DetailTab, GitCommit, PRIORITIES, Priority, Proje
 import { TicketTracePanel } from "./TicketTracePanel";
 import { TabStrip } from "./TabStrip";
 import { escLeavesFullView } from "./tabStripState";
+import { CardThumb } from "./CardThumb";
+import { CARD_SCREENS_CHOICES, CardScreensMode, cardThumbIds, loadCardScreens, saveCardScreens } from "./screenThumbs";
 import { DEFAULT_PANEL_WIDTH, PANEL_HEIGHT_KEY, PANEL_WIDTH_KEY, STACKED_MAX_WIDTH, clampPanelHeight, clampPanelWidth, heightFromPointer, parseSavedHeight, parseSavedWidth, widthFromPointer } from "./panelWidth";
 import { DEFAULT_RAIL_WIDTH, RAIL_WIDTH_KEY, parseSavedRailWidth, railWidthFromPointer } from "./railWidth";
 import { PriorityBadge } from "./PriorityBadge";
@@ -135,6 +137,8 @@ export default function App() {
   const [showKinds, setShowKinds] = useState<ShowKinds>(SHOW_ALL);
   /** "Top level only": epics and standalone tasks, nothing that has a parent (per board). */
   const [topLevelOnly, setTopLevelOnly] = useState(false);
+  // Screenshot thumbnails on cards (screenThumbs.ts), per board on this device.
+  const [cardScreens, setCardScreens] = useState<CardScreensMode>("compare");
   /** Cards whose subtask list is open while subtasks are hidden from the board. */
   const [openSubtasks, setOpenSubtasks] = useState<Set<string>>(new Set());
   const [graphInitialMode, setGraphInitialMode] = useState<GraphMode>("flight");
@@ -954,6 +958,7 @@ export default function App() {
   useEffect(() => {
     if (activeProject?.id) setShowKinds(loadShowKinds(activeProject.id));
     if (activeProject?.id) setTopLevelOnly(loadTopLevelOnly(activeProject.id));
+    if (activeProject?.id) setCardScreens(loadCardScreens(localStorage, activeProject.id));
   }, [activeProject?.id]);
   const setShowKind = (key: CardKind, on: boolean) => {
     const next = { ...showKinds, [key]: on };
@@ -1367,7 +1372,17 @@ export default function App() {
                   }}
                   onClick={() => selectTask(t.id)}
                 >
-                  <div className="card-title" title={t.title}>{t.kind === "epic" && <span className="badge" style={{marginRight:4,borderColor:"#7c3aed",color:"#7c3aed"}}>epic</span>}{t.title}</div>
+                  {(() => {
+                    const title = <div className="card-title" title={t.title}>{t.kind === "epic" && <span className="badge" style={{marginRight:4,borderColor:"#7c3aed",color:"#7c3aed"}}>epic</span>}{t.title}</div>;
+                    const thumb = feat("screens") ? cardThumbIds(t, cardScreens) : null;
+                    if (!thumb) return title;
+                    return (
+                      <div className="card-title-row">
+                        {title}
+                        <CardThumb main={thumb.main} before={thumb.before} onOpen={() => { chooseTab("screens", t.id); selectTask(t.id); }} />
+                      </div>
+                    );
+                  })()}
                   {(() => {
                     const pr = epicProgress(t);
                     if (!pr) return null;
@@ -2885,6 +2900,22 @@ export default function App() {
                 {PREVIEW_LINE_CHOICES.map(n => <option key={n} value={n}>{n === 0 ? "Off" : `Last ${n} line${n > 1 ? "s" : ""}`}</option>)}
               </select>
               <span className="muted">Cards of tickets with a running terminal show its latest output. Saved right away.</span>
+            </div>
+            <div className="board-setting-row">
+              <label htmlFor="card-screens">Screenshots on cards</label>
+              <select
+                id="card-screens"
+                style={{width:"auto", fontSize:12, padding:"3px 8px"}}
+                value={cardScreens}
+                onChange={e => {
+                  const mode = e.target.value as CardScreensMode;
+                  setCardScreens(mode);
+                  if (activeProject) saveCardScreens(localStorage, activeProject.id, mode);
+                }}
+              >
+                {CARD_SCREENS_CHOICES.map(c => <option key={c.value} value={c.value}>{c.label}</option>)}
+              </select>
+              <span className="muted">A small picture on the right of cards with screenshots. Before → after fades from the old screen to the new one while you hover the card. Saved right away on this device.</span>
             </div>
             <div style={{display:"flex", justifyContent:"space-between", alignItems:"center", padding:"12px 16px", borderTop:"1px solid var(--border)", flexShrink:0, background:"var(--panel)"}}>
               <button className="ghost" onClick={()=>{ const n=workflowDraft.length+1; setWorkflowDraft([...workflowDraft,{key:`status_${n}`,label:`Status ${n}`,color:"#7A7F87",description:"",position:workflowDraft.length,isDone:false,isCancelled:false,wipLimit:0}]); }}>+ Add column</button>

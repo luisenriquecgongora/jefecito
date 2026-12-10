@@ -491,6 +491,16 @@ async fn read_task_screen(id: String) -> Result<Option<String>, ApiError> {
 }
 
 #[tauri::command]
+async fn read_task_screen_thumb(id: String) -> Result<Option<String>, ApiError> {
+    run_blocking(move || screens::thumb_data_url(&id).map_err(Into::into)).await
+}
+
+#[tauri::command]
+async fn save_task_screen_thumb(id: String, data: String) -> Result<bool, ApiError> {
+    run_blocking(move || screens::save_thumb(&id, &data).map_err(Into::into)).await
+}
+
+#[tauri::command]
 async fn update_task_screen(id: String, kind: String, caption: String) -> Result<Option<screens::TaskScreen>, ApiError> {
     run_blocking(move || screens::update_screen(&id, &kind, &caption).map_err(Into::into)).await
 }
@@ -633,6 +643,8 @@ fn main() {
             add_task_screen_file,
             add_task_screen_data,
             read_task_screen,
+            read_task_screen_thumb,
+            save_task_screen_thumb,
             update_task_screen,
             delete_task_screen
         ])

@@ -12,6 +12,45 @@ function readAsDataUrl(file: File): Promise<string> {
   });
 }
 
+/**
+ * Newest before and newest after stacked on one stage: drag (or use the arrow keys on the slider)
+ * to wipe between them and see exactly what changed.
+ */
+function CompareSlider({ before, after }: { before: TaskScreen; after: TaskScreen }) {
+  const [src, setSrc] = useState<{ before: string | null; after: string | null }>({ before: null, after: null });
+  const [pos, setPos] = useState(50);
+  const stage = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    let live = true;
+    Promise.all([api.readTaskScreen(before.id).catch(() => null), api.readTaskScreen(after.id).catch(() => null)])
+      .then(([b, a]) => { if (live) setSrc({ before: b, after: a }); });
+    return () => { live = false; };
+  }, [before.id, after.id]);
+  if (!src.before || !src.after) return null;
+  const moveTo = (clientX: number) => {
+    const box = stage.current?.getBoundingClientRect();
+    if (box && box.width > 0) setPos(Math.round(Math.min(100, Math.max(0, ((clientX - box.left) / box.width) * 100))));
+  };
+  return (
+    <div className="screens-slider">
+      <div className="section-title">Compare</div>
+      <div
+        ref={stage}
+        className="screens-slider-stage"
+        onPointerDown={e => { e.currentTarget.setPointerCapture(e.pointerId); moveTo(e.clientX); }}
+        onPointerMove={e => { if (e.buttons & 1) moveTo(e.clientX); }}
+        title="Drag left or right: before on the left of the line, after on the right"
+      >
+        <img src={src.before} alt={`Before: ${before.caption}`} />
+        <img className="slider-after" src={src.after} alt={`After: ${after.caption}`} style={{ clipPath: `inset(0 0 0 ${pos}%)` }} />
+        <div className="screens-slider-line" style={{ left: `${pos}%` }} />
+      </div>
+      <input type="range" min={0} max={100} value={pos} onChange={e => setPos(Number(e.target.value))} aria-label="Before / after position" />
+      <div className="screens-slider-labels muted"><span>◀ Before{before.caption ? `: ${before.caption}` : ""}</span><span>After{after.caption ? `: ${after.caption}` : ""} ▶</span></div>
+    </div>
+  );
+}
+
 /** One screenshot: loads its image on demand and offers caption, kind and delete. */
 function Shot({ shot, onOpen, onChanged }: { shot: TaskScreen; onOpen: (src: string, shot: TaskScreen) => void; onChanged: () => void }) {
   const [src, setSrc] = useState<string | null>(null);
@@ -137,6 +176,10 @@ export function ScreensPanel({ taskId, onCount }: { taskId: string; onCount: (n:
           No screenshots yet. For a UX change, add one <b>before</b> and one <b>after</b>. Agents can run
           <span className="mono"> jefecito shot add {taskId} shot.png --after --caption "..."</span>
         </div>
+      )}
+
+      {g.before.length > 0 && g.after.length > 0 && (
+        <CompareSlider before={g.before[g.before.length - 1]} after={g.after[g.after.length - 1]} />
       )}
 
       {g.compare ? (

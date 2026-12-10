@@ -86,6 +86,9 @@ export const api = {
   addTaskScreenData: (taskId: string, data: string, kind: string, caption = "", source?: string) =>
     invoke<import("./types").TaskScreen | null>("add_task_screen_data", { taskId, data, kind, caption, source }),
   readTaskScreen: (id: string) => invoke<string | null>("read_task_screen", { id }),
+  /** The small copy shown on cards; null until one was saved. */
+  readTaskScreenThumb: (id: string) => invoke<string | null>("read_task_screen_thumb", { id }),
+  saveTaskScreenThumb: (id: string, data: string) => invoke<boolean>("save_task_screen_thumb", { id, data }),
   updateTaskScreen: (id: string, kind: string, caption: string) => invoke<import("./types").TaskScreen | null>("update_task_screen", { id, kind, caption }),
   deleteTaskScreen: (id: string) => invoke<boolean>("delete_task_screen", { id }),
 };

@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.12.0](https://github.com/luisenriquecgongora/jefecito/compare/v0.11.0...v0.12.0) (2026-12-10)
+
+
+### Features
+
+* **ui:** [JEF-B3C62CC4] add large screenshot preview ([90d5051](https://github.com/luisenriquecgongora/jefecito/commit/90d505194f5801741cd2e27f8f3081b31fbf2580))
+* **ui:** [JEF-B3C62CC4] open preview from card thumbnails ([d5bca05](https://github.com/luisenriquecgongora/jefecito/commit/d5bca055df337731f7393667dd495ea2154c8a26))
+* **ui:** [JEF-E902DDF4] scope AI usage to the open board ([eb046c2](https://github.com/luisenriquecgongora/jefecito/commit/eb046c227ac3c5becdcb953cde6ef8b89dda07f1))
+* **ui:** large screenshot preview; AI usage per board ([891d39c](https://github.com/luisenriquecgongora/jefecito/commit/891d39c55adac5ccf81011ea9bfea52b9fc3eee4))
+
 ## [0.11.0](https://github.com/luisenriquecgongora/jefecito/compare/v0.10.0...v0.11.0) (2026-12-10)
 
 

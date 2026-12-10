@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.5.0](https://github.com/luisenriquecgongora/jefecito/compare/v0.4.0...v0.5.0) (2026-12-10)
+
+
+### Features
+
+* **ui:** [JEF-4618C3FE] put header buttons above the title ([fbc0941](https://github.com/luisenriquecgongora/jefecito/commit/fbc094133e2584ff1fa913d1246bcc40731d299d))
+* **ui:** [JEF-4618C3FE] put header buttons above the title ([8aba531](https://github.com/luisenriquecgongora/jefecito/commit/8aba53171a65caceda43b501155538a7f839a042))
+
 ## [0.4.0](https://github.com/luisenriquecgongora/jefecito/compare/v0.3.0...v0.4.0) (2026-12-10)
 
 

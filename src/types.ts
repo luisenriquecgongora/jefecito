@@ -81,6 +81,8 @@ export interface Task {
   /** Children not cancelled, and how many of them are done (calculated). */
   childCount?: number;
   childDone?: number;
+  /** Set when a person sent this finished ticket to Archive; null while it is on the board. */
+  archivedAt?: string | null;
 }
 
 export interface TaskEvent {

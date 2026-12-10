@@ -322,6 +322,17 @@ export function appendUiScreenshotRule(lines: string[], t: Task) {
   );
 }
 
+/** Plans live on the ticket (Plan tab), so people and the next agent find them without the chat. */
+export function appendPlanRule(lines: string[], t: Task) {
+  lines.push(
+    "",
+    "Plans: Save to the Ticket (required whenever you write a plan, proposal or design):",
+    `- Store it in the ticket's Plan tab, not only in chat or a repo file:  jefecito plan ${t.id} --file <plan.md>   (or --file - to read stdin)`,
+    "- Update it there whenever the plan changes; a plan kept in a repo doc is copied to the Plan tab too.",
+    `- Check what is stored:        jefecito plan ${t.id} --raw`,
+  );
+}
+
 function appendWorkflowGuardrails(lines: string[], t: Task, p?: Project | null) {
   const protBranches = (p?.protectedBranches || "")
     .split(",")
@@ -461,6 +472,7 @@ function formatContinuationPrompt(t: Task, ctx: CopyPromptContext): string {
   }
 
   appendWorkflowGuardrails(lines, t, p);
+  appendPlanRule(lines, t);
   appendUiScreenshotRule(lines, t);
 
   lines.push(
@@ -553,6 +565,7 @@ export function formatTaskCopyText(t: Task, mode: CopyMode, ctx: CopyPromptConte
   );
 
   appendWorkflowGuardrails(lines, t, p);
+  appendPlanRule(lines, t);
   appendUiScreenshotRule(lines, t);
 
   lines.push(

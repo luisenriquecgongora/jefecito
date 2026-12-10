@@ -1,6 +1,6 @@
 # App modes: Light and Advanced
 
-Ticket: JEF-5FB04E34. Status: phase 1 built (this branch); phases 2 to 4 planned.
+Ticket: JEF-5FB04E34. Status: phases 1 and 3 built (this branch); phases 2 and 4 planned.
 
 ## The problem
 
@@ -88,7 +88,7 @@ approval gates (Advanced only), purple = planned.
 | :--- | :--- | :--- |
 | 1 | App mode switch: Light / Advanced toggle beside the brand and in the palette; Light hides Git & delivery, Terminal & agents, Screenshots, Gates, the repo filter and Paths on every board. Stored per device; default Advanced so nothing changes for current users. | **Built** (`src/appMode.ts`) |
 | 2 | **AI usage panel** in the left rail (Advanced only): one row per harness (Claude, Codex, Gemini/Antigravity) with running sessions, context used by the active session (% of window) and the usage-limit state (5-hour / weekly when the harness reports it, "at limit" from the terminal tail we already parse). Click a row to jump to its ticket terminal. | Planned |
-| 3 | **First-run choice**: "How will you use Jefecito?" with *Just tasks* (Light) and *Tasks with coding agents* (Advanced). Board presets suggest a mode (Personal todos, Content calendar → Light). | Planned |
+| 3 | **First-run choice**: "How will you use Jefecito?" with *Just tasks* (Light) and *Tasks with coding agents* (Advanced), shown until a mode is stored on this device. Later: board presets suggest a mode (Personal todos, Content calendar → Light). | **Built** (choice dialog); preset hint planned |
 | 4 | **Light polish**: plain words ("Task board"), roomier cards, larger click targets, a layout that works on a small laptop or tablet window. | Planned |
 
 ### Phase 2 data sources (read-only, local)
@@ -117,5 +117,6 @@ Numbers a harness does not report are shown as "—", never guessed.
 - **Default Advanced**: existing users see no change until they pick Light.
 - **Light keeps Plans and Epics**: both are useful for plain task management; boards can
   still switch them off.
+- **Asked on first run**: the first launch on a device shows "How will you use Jefecito?" before the board, and the answer is stored. Existing installs have no stored mode either, so they are asked once too; nothing else about their boards changes.
 - **Board settings show the board's own switches**, with a note when Light hides some of
   them, so turning a box on never looks broken.

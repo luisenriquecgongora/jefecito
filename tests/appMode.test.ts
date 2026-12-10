@@ -52,3 +52,11 @@ test("presets without Git suggest Light, the rest Advanced", async () => {
   assert.equal(suggestedMode(findPreset("studies")), "advanced");
   assert.equal(suggestedMode(null), "advanced");
 });
+
+test("light uses plain words; advanced keeps the developer wording", async () => {
+  const { modeCopy } = await import("../src/appMode.ts");
+  assert.equal(modeCopy("light").subtitle, "task board");
+  assert.ok(!/id|repo/.test(modeCopy("light").searchPlaceholder));
+  assert.equal(modeCopy("advanced").subtitle, "command board");
+  assert.match(modeCopy("advanced").searchPlaceholder, /repo/);
+});

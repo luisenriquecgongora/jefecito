@@ -1402,3 +1402,9 @@ button.board-preset-card { cursor: pointer; }
 .screen-preview-img { max-width: 100%; max-height: calc(100vh - 140px); object-fit: contain; border: 1px solid var(--border); border-radius: 6px; }
 .screen-preview-loading { padding: 60px 0; }
 .screen-preview-nav { flex: 0 0 auto; width: 34px; height: 60px; font-size: 26px; line-height: 1; padding: 0; border-radius: 8px; }
+
+/* AI usage: This board / All switch (aiUsage.ts UsageScope) */
+.ai-usage-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.ai-usage-scope { display: inline-flex; border: 1px solid var(--border); border-radius: 4px; overflow: hidden; text-transform: none; letter-spacing: 0; }
+.ai-usage-scope button { border: 0; border-radius: 0; padding: 1px 6px; font-size: 10px; font-weight: 500; background: transparent; color: var(--muted); }
+.ai-usage-scope button.active { background: var(--accent); color: #fff; }

@@ -46,7 +46,7 @@ import { renderMarkdown } from "./markdown";
 import { PlanMarkdown } from "./PlanMarkdown";
 import { RestoreTerminalsDialog } from "./RestoreTerminalsDialog";
 import { AiUsagePanel } from "./AiUsagePanel";
-import { SessionUsage, summarizeUsage } from "./aiUsage";
+import { parseUsageScope, SessionUsage, summarizeUsage, USAGE_SCOPE_KEY, UsageScope } from "./aiUsage";
 import { byIdMap, CARD_KINDS, CardKind, filterByKind, filterTopLevel, loadShowKinds, loadTopLevelOnly, parentLabel, saveShowKinds, saveTopLevelOnly, SHOW_ALL, ShowKinds, subtasksOf } from "./cardFilter";
 import { cardChips, chipForTab, ensureBaseline, markSeen, readSeen } from "./ticketChips";
 import { buildLatestUpdates, COPY_MODE_INFO, copyModeTooltip, formatRelativeTime, formatTaskCopyText, isCommitLinkedToTask } from "./ticketUpdates";
@@ -613,7 +613,9 @@ export default function App() {
     const id = window.setInterval(load, 60_000);
     return () => { live = false; window.clearInterval(id); };
   }, [showAiUsage]);
-  const aiUsageRows = useMemo(() => summarizeUsage(aiUsage, terminalTails), [aiUsage, terminalTails]);
+  // The panel counts the open board's tickets unless switched to every board (remembered on this device).
+  const [usageScope, setUsageScope] = useState<UsageScope>(() => parseUsageScope(localStorage.getItem(USAGE_SCOPE_KEY)));
+  useEffect(() => { localStorage.setItem(USAGE_SCOPE_KEY, usageScope); }, [usageScope]);
   // Board cards show each running terminal's live status and, if the board wants, its last lines.
   const previewLines = activeProject?.terminalPreviewLines ?? 3;
   useEffect(() => {
@@ -957,6 +959,10 @@ export default function App() {
   );
   const visible = useMemo(() => filterByLiveState(boardTasks, terminalTails, liveFilter), [boardTasks, terminalTails, liveFilter]);
   const taskById = useMemo(() => byIdMap(projectTasks), [projectTasks]);
+  const aiUsageRows = useMemo(
+    () => summarizeUsage(aiUsage, terminalTails, usageScope === "board" ? new Set(projectTasks.map(t => t.id)) : undefined),
+    [aiUsage, terminalTails, usageScope, projectTasks],
+  );
   const doneStatusKeys = useMemo(() => new Set(statuses.filter(s => s.isDone).map(s => s.key)), [statuses]);
   useEffect(() => {
     if (activeProject?.id) setShowKinds(loadShowKinds(activeProject.id));
@@ -1197,6 +1203,8 @@ export default function App() {
           {showAiUsage && (
             <AiUsagePanel
               rows={aiUsageRows}
+              scope={usageScope}
+              onScope={setUsageScope}
               onOpenTask={openTicketTerminal}
               describe={describeTicket}
             />

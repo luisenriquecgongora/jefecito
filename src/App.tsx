@@ -13,6 +13,7 @@ import { rememberTab, tabForTicket } from "./detailTabMemory";
 import { isEditingField, LIVE_REFRESH_MS, liveRefreshAction } from "./liveRefresh";
 import { BOARD_FEATURES, BOARD_PRESETS, BoardFeature, featureEnabled, findPreset, presetSummary, visibleDetailTabs } from "./boardPresets";
 import { visibleSubtasks } from "./cardClamp";
+import { closeAction } from "./closeTicket";
 import { APP_MODE_KEY, APP_MODES, AppMode, MODE_CHOICES, modeCopy, needsModeChoice, parseAppMode, showsDevChrome, suggestedMode, withAppMode } from "./appMode";
 import { attentionSummary, liveStatus, presetPrompt, PREVIEW_LINE_CHOICES, rememberHarness, sameTails, TerminalTail, withRunning } from "./terminalState";
 import { ScreensPanel } from "./ScreensPanel";
@@ -1667,7 +1668,17 @@ export default function App() {
                 <div className="mono muted" style={{fontSize:11, marginBottom:4}}>{selected.id}</div>
                 <h2 style={{margin:0, fontSize:16, lineHeight:1.3, wordBreak:"break-word"}}>{selected.title}</h2>
               </div>
-              <div style={{display:"flex", gap:4, flexShrink:0}}>
+              <div style={{display:"flex", gap:4, flexShrink:0, alignItems:"center"}}>
+                {(() => {
+                  const close = closeAction(selected.status, projects.find(p => p.id === selected.projectId)?.statuses || statuses, events);
+                  return close ? (
+                    <button
+                      className={close.reopen ? "ghost" : "close-ticket"}
+                      title={close.hint}
+                      onClick={async () => { await patch(selected.id, { status: close.status }); showToast(`${selected.id} ${close.reopen ? "reopened" : "closed"}`); }}
+                    >{close.label}</button>
+                  ) : null;
+                })()}
                 <button
                   className="ghost"
                   title={detailFull ? "Back to the side panel (Esc)" : "Full view: show this ticket across the whole window"}

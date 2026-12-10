@@ -1305,3 +1305,7 @@ button.board-preset-card { cursor: pointer; }
 .new-task-image img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .new-task-image button { position: absolute; top: 2px; right: 2px; padding: 0 5px; font-size: 12px; line-height: 16px; background: var(--panel); }
 .new-task-image-add { font-size: 12px; }
+
+/* One-click close / reopen in the ticket header (closing is always manual). */
+.detail-head .close-ticket { padding: 3px 10px; font-size: 12px; font-weight: 600; white-space: nowrap; background: #2F7A4F; border-color: #2F7A4F; color: #fff; }
+.detail-head .close-ticket:hover { filter: brightness(1.08); }

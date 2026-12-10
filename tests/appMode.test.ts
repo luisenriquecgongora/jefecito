@@ -34,3 +34,12 @@ test("dev chrome shows only in advanced", () => {
   assert.equal(showsDevChrome("advanced"), true);
   assert.equal(showsDevChrome("light"), false);
 });
+
+test("first run asks for a mode until one is stored", async () => {
+  const { needsModeChoice, MODE_CHOICES } = await import("../src/appMode.ts");
+  assert.equal(needsModeChoice(null), true);
+  assert.equal(needsModeChoice(""), true);
+  assert.equal(needsModeChoice("light"), false);
+  assert.equal(needsModeChoice("advanced"), false);
+  assert.deepEqual(MODE_CHOICES.map(c => c.key), ["light", "advanced"]);
+});

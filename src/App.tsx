@@ -41,7 +41,7 @@ import { SessionUsage, summarizeUsage } from "./aiUsage";
 import { byIdMap, CARD_KINDS, CardKind, filterByKind, loadShowKinds, parentLabel, saveShowKinds, SHOW_ALL, ShowKinds, subtasksOf } from "./cardFilter";
 import { buildLatestUpdates, COPY_MODE_INFO, copyModeTooltip, formatRelativeTime, formatTaskCopyText, isCommitLinkedToTask } from "./ticketUpdates";
 import { ColumnMigrationItem, computeColumnMigrations, moveWorkflowStatus, normalizeWorkflowStatuses } from "./workflowMigration";
-import { buildNewTaskInput, EMPTY_STORED_DRAFT, hasDraftText, NEW_TASK_CREATE_MORE_KEY, NEW_TASK_DRAFT_KEY, parseStoredDraft } from "./newTask";
+import { addPendingImage, buildNewTaskInput, EMPTY_STORED_DRAFT, hasDraftText, imageFiles, NEW_TASK_CREATE_MORE_KEY, NEW_TASK_DRAFT_KEY, parseStoredDraft, PendingImage } from "./newTask";
 
 function modeLabel(m: AppMode): string {
   return APP_MODES.find(x => x.key === m)?.label || m;
@@ -144,6 +144,10 @@ export default function App() {
   const [newRepo, setNewRepo] = useState("");
   const [newDescription, setNewDescription] = useState(storedDraft.description);
   const [newAcceptance, setNewAcceptance] = useState(storedDraft.acceptance);
+  // Images for the new ticket: kept in memory only (not in the stored draft) and saved to its Screens tab on create.
+  const [newImages, setNewImages] = useState<PendingImage[]>([]);
+  const [newImageError, setNewImageError] = useState("");
+  const newImageInput = useRef<HTMLInputElement>(null);
   const [showNewAcceptance, setShowNewAcceptance] = useState(Boolean(storedDraft.acceptance.trim()));
   const [createMore, setCreateMore] = useState(() => readLocal(NEW_TASK_CREATE_MORE_KEY) === "1");
   const [showWorkflow, setShowWorkflow] = useState(false);
@@ -567,6 +571,26 @@ export default function App() {
     setNewDescription(EMPTY_STORED_DRAFT.description);
     setNewAcceptance(EMPTY_STORED_DRAFT.acceptance);
     setShowNewAcceptance(false);
+    setNewImages([]);
+    setNewImageError("");
+  }
+
+  async function addNewTaskImages(files: File[]) {
+    let list = newImages;
+    let error = "";
+    for (const f of files) {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const r = new FileReader();
+        r.onload = () => resolve(String(r.result));
+        r.onerror = () => reject(r.error);
+        r.readAsDataURL(f);
+      });
+      const res = addPendingImage(list, { name: f.name || "pasted image", dataUrl, bytes: f.size });
+      list = res.list;
+      error = res.error || error;
+    }
+    setNewImages(list);
+    setNewImageError(error);
   }
 
   async function selectTask(id: string) {
@@ -664,7 +688,13 @@ export default function App() {
     if (!input) return;
     try {
       const t = await api.createTask(input);
+      const images = feat("screens") ? newImages : [];
       discardNewTaskDraft();
+      const failed: string[] = [];
+      for (const img of images) {
+        try { await api.addTaskScreenData(t.id, img.dataUrl, "other", "", "new-task"); } catch { failed.push(img.name); }
+      }
+      if (failed.length) setErr(`${t.id} was created, but ${failed.length} image(s) could not be saved: ${failed.join(", ")}`);
       if (createMore) {
         // Keep priority/status/repo for the next one and put the cursor back in Title.
         showToast(`Created ${t.id}`);
@@ -2200,7 +2230,14 @@ export default function App() {
         ])).filter(Boolean);
         return (
         <div className="palette-overlay" onClick={() => setShowNewTask(false)}>
-          <div className="palette" style={{width:"min(760px,calc(100vw - 24px))"}} onClick={e=>e.stopPropagation()}>
+          <div
+            className="palette"
+            style={{width:"min(760px,calc(100vw - 24px))"}}
+            onClick={e=>e.stopPropagation()}
+            onPaste={e => { if (!feat("screens")) return; const files = imageFiles(e.clipboardData.items); if (files.length) { e.preventDefault(); addNewTaskImages(files); } }}
+            onDragOver={e => { if (feat("screens")) e.preventDefault(); }}
+            onDrop={e => { if (!feat("screens")) return; const files = imageFiles(e.dataTransfer.items); if (files.length) { e.preventDefault(); addNewTaskImages(files); } }}
+          >
             <div style={{padding:"12px 16px", borderBottom:"1px solid var(--border)", fontWeight:600, display:"flex", justifyContent:"space-between", alignItems:"center"}}>
               <span>New task</span>
               <span className="pill">{activeProject?.name || "Project"}</span>
@@ -2217,6 +2254,22 @@ export default function App() {
                   placeholder="Context, goal, constraints... (Markdown ok)"
                 />
               </div>
+              {feat("screens") && (
+                <div className="field new-task-images">
+                  <label>Images <span style={{color:"var(--muted)", fontWeight:400}}>(optional · paste Ctrl+V, drop, or add files; saved to the Screens tab)</span></label>
+                  <div className="new-task-image-row">
+                    {newImages.map(img => (
+                      <figure key={img.dataUrl} className="new-task-image" title={img.name}>
+                        <img src={img.dataUrl} alt={img.name} />
+                        <button type="button" className="ghost" aria-label={`Remove ${img.name}`} onClick={() => setNewImages(list => list.filter(x => x.dataUrl !== img.dataUrl))}>×</button>
+                      </figure>
+                    ))}
+                    <button type="button" className="ghost new-task-image-add" onClick={() => newImageInput.current?.click()}>+ Add images</button>
+                    <input ref={newImageInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden onChange={e => { const files = Array.from(e.target.files || []); e.target.value = ""; if (files.length) addNewTaskImages(files); }} />
+                  </div>
+                  {newImageError && <span className="screens-error">{newImageError}</span>}
+                </div>
+              )}
               {showNewAcceptance ? (
                 <div className="field">
                   <label>Acceptance criteria <span style={{color:"var(--muted)", fontWeight:400}}>(how an agent or reviewer knows it's done)</span></label>

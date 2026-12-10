@@ -392,7 +392,24 @@ def cmd_next(args):
     if args.format == "json": print("null")
     else: print("NO_TASK")
 
+def ticket_has_plan(args):
+    """True when the ticket's Plan tab holds text (API first, then the DB)."""
+    if not getattr(args,"direct_db",False):
+        api = api_request("GET", f"/api/tasks/{urllib.request.quote(args.id)}/plan")
+        if api is not None: return bool((api or {}).get("content","").strip())
+    r = connect().execute("SELECT content FROM task_plans WHERE task_id=?", (args.id,)).fetchone()
+    return bool(r and (r["content"] or "").strip())
+
+def plan_reminder(args, status):
+    """Agents often write a plan in chat or a repo doc and forget the ticket: nudge on review/done (stderr only)."""
+    if (status == "done" or status.startswith("review")) and not ticket_has_plan(args):
+        print(f"jefecito: {args.id} has no plan in its Plan tab. If you wrote a plan, proposal or design, store it: jefecito plan {args.id} --file <plan.md>", file=sys.stderr)
+
 def cmd_set_status(args, status):
+    _set_status(args, status)
+    plan_reminder(args, status)
+
+def _set_status(args, status):
     if not getattr(args,"direct_db",False):
         api=api_request("PATCH", f"/api/tasks/{urllib.request.quote(args.id)}", {"status":status})
         if api is not None:

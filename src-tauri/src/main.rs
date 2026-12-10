@@ -469,13 +469,15 @@ async fn list_task_screens(task_id: String) -> Result<Vec<screens::TaskScreen>, 
 }
 
 #[tauri::command]
-async fn add_task_screen_file(task_id: String, path: String, kind: String, caption: String) -> Result<Option<screens::TaskScreen>, ApiError> {
-    run_blocking(move || screens::add_screen_file(&task_id, &path, &kind, &caption, "user", "ui").map_err(Into::into)).await
+async fn add_task_screen_file(task_id: String, path: String, kind: String, caption: String, source: Option<String>) -> Result<Option<screens::TaskScreen>, ApiError> {
+    let harness = screens::ui_harness(source.as_deref());
+    run_blocking(move || screens::add_screen_file(&task_id, &path, &kind, &caption, "user", harness).map_err(Into::into)).await
 }
 
 #[tauri::command]
-async fn add_task_screen_data(task_id: String, data: String, kind: String, caption: String) -> Result<Option<screens::TaskScreen>, ApiError> {
-    run_blocking(move || screens::add_screen_base64(&task_id, &data, &kind, &caption, "user", "ui").map_err(Into::into)).await
+async fn add_task_screen_data(task_id: String, data: String, kind: String, caption: String, source: Option<String>) -> Result<Option<screens::TaskScreen>, ApiError> {
+    let harness = screens::ui_harness(source.as_deref());
+    run_blocking(move || screens::add_screen_base64(&task_id, &data, &kind, &caption, "user", harness).map_err(Into::into)).await
 }
 
 #[tauri::command]

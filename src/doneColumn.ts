@@ -1,0 +1,43 @@
+import type { Task } from "./types";
+
+/** How many finished cards a Done (or Cancelled) column shows before "Show all". */
+export const DONE_COLUMN_LIMIT = 10;
+
+type FinishedCard = Pick<Task, "id" | "completedAt" | "updatedAt" | "archivedAt">;
+
+function finishedAt(t: FinishedCard): string {
+  return t.completedAt || t.updatedAt || "";
+}
+
+/** Newest finished first; ties keep a stable order by ID. */
+export function newestFinishedFirst<T extends FinishedCard>(items: T[]): T[] {
+  return [...items].sort((a, b) => finishedAt(b).localeCompare(finishedAt(a)) || a.id.localeCompare(b.id));
+}
+
+export interface CollapsedColumn<T> {
+  shown: T[];
+  /** Cards left out until the person clicks "Show all". */
+  hiddenCount: number;
+}
+
+/** A finished column shows only its most recent cards unless expanded. */
+export function collapseFinishedColumn<T extends FinishedCard>(
+  items: T[],
+  showAll: boolean,
+  limit = DONE_COLUMN_LIMIT,
+): CollapsedColumn<T> {
+  const sorted = newestFinishedFirst(items);
+  if (showAll || sorted.length <= limit) return { shown: sorted, hiddenCount: 0 };
+  return { shown: sorted.slice(0, limit), hiddenCount: sorted.length - limit };
+}
+
+/** IDs the column's "Archive" button sends to Archive: every card still on the board. */
+export function archivableIds(items: FinishedCard[]): string[] {
+  return items.filter(t => !t.archivedAt).map(t => t.id);
+}
+
+/** Text for the button's confirm step. */
+export function archivePrompt(count: number, columnLabel: string): string {
+  const what = count === 1 ? "1 ticket" : `${count} tickets`;
+  return `Send ${what} in "${columnLabel}" to Archive? They stay in Archive, keep their history, and can be restored to the board in one click.`;
+}

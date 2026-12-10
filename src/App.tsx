@@ -33,8 +33,11 @@ import {
   computeRailCounts,
   filterTasksByEpic,
   filterTasksForScope,
+  isArchivedTask,
+  isTerminalStatus,
   nowBoardStatuses,
 } from "./viewState";
+import { archivableIds, archivePrompt, collapseFinishedColumn, DONE_COLUMN_LIMIT, newestFinishedFirst } from "./doneColumn";
 import { renderMarkdown } from "./markdown";
 import { PlanMarkdown } from "./PlanMarkdown";
 import { RestoreTerminalsDialog } from "./RestoreTerminalsDialog";
@@ -244,6 +247,8 @@ export default function App() {
   const [dragTabId, setDragTabId] = useState<string | null>(null);
   const [dragOverTab, setDragOverTab] = useState<{ id: string; side: "left" | "right" } | null>(null);
   const [dragOverCol, setDragOverCol] = useState<string | null>(null);
+  /** Finished columns the person expanded with "Show all" (collapsed by default). */
+  const [expandedDoneCols, setExpandedDoneCols] = useState<Record<string, boolean>>({});
   const [dragWorkflowRow, setDragWorkflowRow] = useState<number | null>(null);
   const [dragOverWorkflowRow, setDragOverWorkflowRow] = useState<{ index: number; side: "above" | "below" } | null>(null);
   const [editingCol, setEditingCol] = useState<string | null>(null);
@@ -1322,9 +1327,9 @@ export default function App() {
               if (!isBoardView) {
                 return (
                   <table className="table">
-                    <thead><tr><th>ID</th><th>Title</th><th>Status</th><th>P</th><th>Repo</th><th>Harness</th><th>Updated</th></tr></thead>
+                    <thead><tr><th>ID</th><th>Title</th><th>Status</th><th>P</th><th>Repo</th><th>Harness</th><th>Updated</th>{scope==="archive" && <th>Board</th>}</tr></thead>
                     <tbody>
-                      {visible.map(t => (
+                      {(scope==="archive" ? newestFinishedFirst(visible) : visible).map(t => (
                         <tr key={t.id} className={selectedId===t.id?"selected":""} onClick={() => selectTask(t.id)}>
                           <td className="mono">{t.id}</td>
                           <td>
@@ -1339,6 +1344,22 @@ export default function App() {
                           <td className="mono" title={t.repoPath}>{relRepo(t.repoPath)}</td>
                           <td className="mono">{t.sourceHarness || "-"}</td>
                           <td className="mono muted">{fmtDate(t.updatedAt)}</td>
+                          {scope==="archive" && (
+                            <td className="archive-board-cell">
+                              {isArchivedTask(t, smap[t.status]) ? (
+                                <>
+                                  <span className="muted" title={`Sent to Archive ${t.archivedAt}`}>Archived {fmtDate(t.archivedAt)}</span>
+                                  <button
+                                    className="ghost"
+                                    title="Put this ticket back on the board (it keeps its status)"
+                                    onClick={async e => { e.stopPropagation(); await api.setTasksArchived([t.id], false); await refresh(selectedId); }}
+                                  >
+                                    ↩ Restore
+                                  </button>
+                                </>
+                              ) : <span className="muted">On board</span>}
+                            </td>
+                          )}
                         </tr>
                       ))}
                     </tbody>
@@ -1482,6 +1503,10 @@ export default function App() {
                   const label = isOrphan ? "Unknown status" : (smap[status]?.label||status);
                   const color = isOrphan ? "#B42318" : (smap[status]?.color||"#999");
                   const items = isOrphan ? orphan : (grouped[status]||[]);
+                  const isFinishedCol = scope==="tasks" && !isOrphan && isTerminalStatus(smap[status]);
+                  const archiveIds = isFinishedCol ? archivableIds(items) : [];
+                  const expanded = Boolean(expandedDoneCols[status]);
+                  const folded = isFinishedCol ? collapseFinishedColumn(items, expanded) : { shown: items, hiddenCount: 0 };
                   return (
                   <div
                     className={`col ${dragOverCol === status ? "drag-over" : ""}`}
@@ -1599,6 +1624,20 @@ export default function App() {
                         >
                           {items.length}{(!isOrphan && (smap[status]?.wipLimit||0)>0)?`/${smap[status]?.wipLimit}`:""}
                         </span>
+                        {isFinishedCol && archiveIds.length > 0 && (
+                          <button
+                            className="ghost col-archive-btn"
+                            title={`Send these ${archiveIds.length} finished ticket(s) to Archive. Nothing is deleted; restore them from Archive.`}
+                            onClick={async (e)=>{
+                              e.stopPropagation();
+                              if(!confirm(archivePrompt(archiveIds.length, label))) return;
+                              await api.setTasksArchived(archiveIds, true);
+                              await refresh(selectedId);
+                            }}
+                          >
+                            → Archive
+                          </button>
+                        )}
                         {scope==="tasks" && !isOrphan && activeProject && (
                           <button
                             className="ghost"
@@ -1637,7 +1676,17 @@ export default function App() {
                         }
                       }}
                     >
-                      {items.map(t => renderCard(t, isOrphan))}
+                      {folded.shown.map(t => renderCard(t, isOrphan))}
+                      {folded.hiddenCount > 0 && (
+                        <button className="ghost col-show-all" onClick={() => setExpandedDoneCols(m => ({ ...m, [status]: true }))}>
+                          Show all ({items.length})
+                        </button>
+                      )}
+                      {isFinishedCol && expanded && items.length > DONE_COLUMN_LIMIT && (
+                        <button className="ghost col-show-all" onClick={() => setExpandedDoneCols(m => ({ ...m, [status]: false }))}>
+                          Show recent only
+                        </button>
+                      )}
                     </div>
                   </div>
                 );})}

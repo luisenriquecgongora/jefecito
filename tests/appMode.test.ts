@@ -43,3 +43,12 @@ test("first run asks for a mode until one is stored", async () => {
   assert.equal(needsModeChoice("advanced"), false);
   assert.deepEqual(MODE_CHOICES.map(c => c.key), ["light", "advanced"]);
 });
+
+test("presets without Git suggest Light, the rest Advanced", async () => {
+  const { suggestedMode } = await import("../src/appMode.ts");
+  const { findPreset } = await import("../src/boardPresets.ts");
+  assert.equal(suggestedMode(findPreset("todos")), "light");
+  assert.equal(suggestedMode(findPreset("ecosystem")), "advanced");
+  assert.equal(suggestedMode(findPreset("studies")), "advanced");
+  assert.equal(suggestedMode(null), "advanced");
+});

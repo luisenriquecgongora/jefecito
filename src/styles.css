@@ -1310,6 +1310,13 @@ button.board-preset-card { cursor: pointer; }
 .detail-head .close-ticket { padding: 3px 10px; font-size: 12px; font-weight: 600; white-space: nowrap; background: #2F7A4F; border-color: #2F7A4F; color: #fff; }
 .detail-head .close-ticket:hover { filter: brightness(1.08); }
 
+/* Finished columns: manual "→ Archive" and the collapsed "Show all" list */
+.col-archive-btn { padding: 0 6px; font-size: 11px; line-height: 1.6; color: var(--muted); border: 1px solid var(--border); border-radius: 4px; }
+.col-archive-btn:hover { color: var(--text); }
+.col-show-all { display: block; width: 100%; margin-top: 6px; font-size: 12px; color: var(--muted); text-align: center; }
+.archive-board-cell { white-space: nowrap; }
+.archive-board-cell button { margin-left: 8px; padding: 1px 6px; font-size: 11px; }
+
 /* Card chips for news since a tab was last opened (ticketChips.ts) */
 .news-chip { display: inline-flex; align-items: center; gap: 4px; font-size: 10px; font-weight: 600; padding: 1px 7px; border-radius: 999px; border: 1px solid; cursor: pointer; line-height: 1.6; }
 .news-chip::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }

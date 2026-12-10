@@ -5,7 +5,7 @@ import { BoardStats, CopyMode, DetailTab, GitCommit, PRIORITIES, Priority, Proje
 import { TicketTracePanel } from "./TicketTracePanel";
 import { TabStrip } from "./TabStrip";
 import { escLeavesFullView } from "./tabStripState";
-import { DEFAULT_PANEL_WIDTH, PANEL_WIDTH_KEY, clampPanelWidth, parseSavedWidth, widthFromPointer } from "./panelWidth";
+import { DEFAULT_PANEL_WIDTH, PANEL_HEIGHT_KEY, PANEL_WIDTH_KEY, STACKED_MAX_WIDTH, clampPanelHeight, clampPanelWidth, heightFromPointer, parseSavedHeight, parseSavedWidth, widthFromPointer } from "./panelWidth";
 import { DEFAULT_RAIL_WIDTH, RAIL_WIDTH_KEY, parseSavedRailWidth, railWidthFromPointer } from "./railWidth";
 import { PriorityBadge } from "./PriorityBadge";
 import { PRIORITY_LABELS } from "./priority";
@@ -182,20 +182,38 @@ export default function App() {
   };
   useEffect(() => { if (selectedId) setDetailTab(tabForTicket(localStorage, selectedId, visibleDetailTabs(boardView))); }, [selectedId]); // eslint-disable-line
   const [detailFull, setDetailFull] = useState(false); // ticket panel fills the window
-  const [panelWidth, setPanelWidth] = useState(() => parseSavedWidth(localStorage.getItem(PANEL_WIDTH_KEY), window.innerWidth));
+  const [panelWidth, setPanelWidth] = useState(() => parseSavedWidth(localStorage.getItem(PANEL_WIDTH_KEY), window.innerWidth, parseSavedRailWidth(localStorage.getItem(RAIL_WIDTH_KEY))));
+  // Narrow windows stack the panel under the board (styles.css); there its height is dragged instead.
+  // null = the default 40% of the layout.
+  const [panelHeight, setPanelHeight] = useState<number | null>(() => {
+    const raw = localStorage.getItem(PANEL_HEIGHT_KEY);
+    return raw ? parseSavedHeight(raw, window.innerHeight) : null;
+  });
+  const stackedQuery = `(max-width: ${STACKED_MAX_WIDTH}px)`;
+  const [panelStacked, setPanelStacked] = useState(() => window.matchMedia(stackedQuery).matches);
+  useEffect(() => {
+    const mq = window.matchMedia(stackedQuery);
+    const onChange = () => setPanelStacked(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, [stackedQuery]);
   const [resizingPanel, setResizingPanel] = useState(false);
   const layoutRef = useRef<HTMLDivElement>(null);
   useEffect(() => { localStorage.setItem(PANEL_WIDTH_KEY, String(panelWidth)); }, [panelWidth]);
   useEffect(() => {
-    const onResize = () => setPanelWidth(w => clampPanelWidth(w, window.innerWidth));
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-  }, []);
+    if (panelHeight === null) localStorage.removeItem(PANEL_HEIGHT_KEY);
+    else localStorage.setItem(PANEL_HEIGHT_KEY, String(panelHeight));
+  }, [panelHeight]);
   const startPanelResize = (e: React.PointerEvent<HTMLDivElement>) => {
-    const right = layoutRef.current?.getBoundingClientRect().right ?? window.innerWidth;
+    const box = layoutRef.current?.getBoundingClientRect();
+    const right = box?.right ?? window.innerWidth;
+    const bottom = box?.bottom ?? window.innerHeight;
+    const height = box?.height ?? window.innerHeight;
     e.preventDefault();
     setResizingPanel(true);
-    const move = (ev: PointerEvent) => setPanelWidth(widthFromPointer(ev.clientX, right, window.innerWidth));
+    const move = panelStacked
+      ? (ev: PointerEvent) => setPanelHeight(heightFromPointer(ev.clientY, bottom, height))
+      : (ev: PointerEvent) => setPanelWidth(widthFromPointer(ev.clientX, right, window.innerWidth, railWidth));
     const up = () => { setResizingPanel(false); window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
@@ -204,6 +222,17 @@ export default function App() {
   const [railWidth, setRailWidth] = useState(() => parseSavedRailWidth(localStorage.getItem(RAIL_WIDTH_KEY)));
   const [resizingRail, setResizingRail] = useState(false);
   useEffect(() => { localStorage.setItem(RAIL_WIDTH_KEY, String(railWidth)); }, [railWidth]);
+  // Keep the panel inside the window when the window or the rail changes size.
+  useEffect(() => {
+    const fit = () => {
+      setPanelWidth(w => clampPanelWidth(w, window.innerWidth, railWidth));
+      const h = layoutRef.current?.getBoundingClientRect().height;
+      if (h) setPanelHeight(v => v === null ? null : clampPanelHeight(v, h));
+    };
+    fit();
+    window.addEventListener("resize", fit);
+    return () => window.removeEventListener("resize", fit);
+  }, [railWidth]);
   const startRailResize = (e: React.PointerEvent<HTMLDivElement>) => {
     const left = layoutRef.current?.getBoundingClientRect().left ?? 0;
     e.preventDefault();
@@ -1105,7 +1134,7 @@ export default function App() {
         <button className="primary" onClick={() => setShowNewTask(true)}>+ Task</button>
       </div>
 
-      <div ref={layoutRef} className={`layout ${selected ? "" : "no-detail"} ${resizingPanel || resizingRail ? "resizing" : ""}`} style={{ ["--detail-w" as any]: `${panelWidth}px`, ["--rail-w" as any]: `${railWidth}px` }}>
+      <div ref={layoutRef} className={`layout ${selected ? "" : "no-detail"} ${resizingPanel || resizingRail ? "resizing" : ""} ${resizingPanel && panelStacked ? "resizing-rows" : ""}`} style={{ ["--detail-w" as any]: `${panelWidth}px`, ["--rail-w" as any]: `${railWidth}px`, ...(panelHeight === null ? {} : { ["--detail-h" as any]: `${panelHeight}px` }) }}>
         <div
           className="rail-resizer"
           role="separator"
@@ -1811,12 +1840,12 @@ export default function App() {
             <div
               className="detail-resizer"
               role="separator"
-              aria-orientation="vertical"
+              aria-orientation={panelStacked ? "horizontal" : "vertical"}
               aria-label="Resize ticket panel"
-              aria-valuenow={panelWidth}
-              title="Drag to resize · double-click to reset"
+              aria-valuenow={panelStacked ? panelHeight ?? undefined : panelWidth}
+              title={panelStacked ? "Drag to make the ticket taller or shorter · double-click to reset" : "Drag to make the ticket wider or narrower · double-click to reset"}
               onPointerDown={startPanelResize}
-              onDoubleClick={() => setPanelWidth(clampPanelWidth(DEFAULT_PANEL_WIDTH, window.innerWidth))}
+              onDoubleClick={() => panelStacked ? setPanelHeight(null) : setPanelWidth(clampPanelWidth(DEFAULT_PANEL_WIDTH, window.innerWidth, railWidth))}
             />
           )}
           <aside className={`detail ${detailFull ? "detail-full" : ""}`}>

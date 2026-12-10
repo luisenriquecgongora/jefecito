@@ -103,7 +103,9 @@ input:focus, select:focus, textarea:focus, button:focus { outline: 2px solid var
 .quick-add { display: grid; grid-template-columns: 1.6fr 0.8fr 0.6fr 0.6fr auto; gap: 6px; padding: 6px 12px; border-bottom: 1px solid var(--border); background: #FBFAF7; align-items: center; }
 .quick-add input, .quick-add select, .quick-add button { padding: 5px 8px; font-size: 12px; height: 30px; }
 .quick-add.compact { padding: 4px 12px; }
-@media (max-width: 1200px) { .layout { grid-template-columns: var(--rail-w, 170px) 1fr; } .detail { grid-column: 1 / -1; border-left: 0; border-top: 1px solid var(--border); max-height: 40vh; } .db-info { display: none; } }
+@media (max-width: 1200px) { .db-info { display: none; } }
+/* Narrow windows: the ticket panel goes under the board (STACKED_MAX_WIDTH in panelWidth.ts); its height is draggable. */
+@media (max-width: 900px) { .layout { grid-template-columns: var(--rail-w, 170px) 1fr; grid-template-rows: minmax(0, 1fr) auto; } .detail { grid-column: 1 / -1; border-left: 0; border-top: 1px solid var(--border); height: var(--detail-h, 40vh); max-height: none; } }
 @media (max-width: 800px) { .quick-add { grid-template-columns: 1fr 1fr; } .rail { display: none; } .layout { grid-template-columns: 1fr; } }
 
 
@@ -1157,6 +1159,7 @@ input:focus, select:focus, textarea:focus, button:focus { outline: 2px solid var
   z-index: 45; /* under the command palette and dialogs (50+), over the board */
   border-left: 0;
   border-top: 0;
+  height: auto; /* not the stacked panel's dragged height */
   max-height: none;
   padding: 18px max(20px, calc((100vw - 1180px) / 2)) 40px;
 }
@@ -1177,9 +1180,18 @@ input:focus, select:focus, textarea:focus, button:focus { outline: 2px solid var
 .detail-resizer { position: absolute; top: 0; bottom: 0; right: var(--detail-w, 390px); width: 7px; transform: translateX(50%); cursor: col-resize; z-index: 6; }
 .detail-resizer::before { content: ""; position: absolute; inset: 0 2px; border-radius: 2px; background: transparent; transition: background .15s; }
 .detail-resizer:hover::before, .layout.resizing .detail-resizer::before { background: var(--accent); opacity: .45; }
+/* A grip that is always visible, so the handle can be found without hunting for it. */
+.detail-resizer::after { content: ""; position: absolute; top: 50%; left: 50%; width: 4px; height: 36px; transform: translate(-50%, -50%); border-radius: 3px; background: var(--border); box-shadow: 0 0 0 1px var(--panel); transition: background .15s; }
+.detail-resizer:hover::after, .layout.resizing .detail-resizer::after { background: var(--accent); }
 .layout.resizing { cursor: col-resize; user-select: none; }
 .layout.resizing iframe, .layout.resizing .terminal-host { pointer-events: none; }
-@media (max-width: 1200px) { .detail-resizer { display: none; } }
+@media (max-width: 900px) {
+  /* Stacked: the handle runs along the panel's top edge and drags its height. */
+  .detail-resizer { right: 0; left: 0; top: auto; bottom: var(--detail-h, 40vh); width: auto; height: 9px; transform: translateY(50%); cursor: row-resize; }
+  .detail-resizer::before { inset: 3px 0; }
+  .detail-resizer::after { width: 36px; height: 4px; }
+  .layout.resizing-rows { cursor: row-resize; }
+}
 .terminal-prompt-row { font-size: 11px; }
 .terminal-prompt-row select { font-size: 11px; padding: 2px 6px; }
 .terminal-prompt-file { font-size: 10px; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

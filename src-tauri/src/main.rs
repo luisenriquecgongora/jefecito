@@ -466,7 +466,7 @@ async fn restore_candidates(hours: i64) -> Result<RestoreCandidates, ApiError> {
             .map(|mut s| {
                 if let Some(st) = &stores {
                     let cwd = s.cwd.clone();
-                    sessions::mark_unused(st, &mut s, &cwd);
+                    sessions::recover_unused(st, &mut s, &cwd);
                 }
                 s
             })

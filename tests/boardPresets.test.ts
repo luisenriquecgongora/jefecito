@@ -24,7 +24,7 @@ test("presets go from everything on to a plain to-do list", () => {
 });
 
 test("switched-off features hide their ticket tabs", () => {
-  assert.deepEqual(visibleDetailTabs(null), ["details", "plan", "updates", "git", "terminal", "screens"]);
+  assert.deepEqual(visibleDetailTabs(null), ["details", "plan", "updates", "git", "terminal", "screens", "board"]);
   assert.deepEqual(visibleDetailTabs({ disabledFeatures: findPreset("todos")!.disabledFeatures }), ["details", "updates"]);
   assert.ok(!featureEnabled({ disabledFeatures: ["git"] }, "git"));
   assert.ok(featureEnabled({ disabledFeatures: ["git"] }, "terminal"));
@@ -40,10 +40,10 @@ test("the studies preset keeps epics for modules and drops merge gates", () => {
 });
 
 test("the settings bar names the preset and counts the features that are on", () => {
-  assert.equal(presetSummary({ boardPreset: "studies", disabledFeatures: ["gates"] }), "Studies · 5 of 6 features on");
-  assert.equal(presetSummary({ boardPreset: "", disabledFeatures: [] }), "None · 6 of 6 features on");
-  assert.equal(presetSummary({ boardPreset: "gone", disabledFeatures: ["epics", "plan"] }), "None · 4 of 6 features on");
-  assert.equal(presetSummary(null), "None · 6 of 6 features on");
+  assert.equal(presetSummary({ boardPreset: "studies", disabledFeatures: ["gates"] }), "Studies · 6 of 7 features on");
+  assert.equal(presetSummary({ boardPreset: "", disabledFeatures: [] }), "None · 7 of 7 features on");
+  assert.equal(presetSummary({ boardPreset: "gone", disabledFeatures: ["epics", "plan"] }), "None · 5 of 7 features on");
+  assert.equal(presetSummary(null), "None · 7 of 7 features on");
 });
 
 test("the content calendar goes from ideas to published, with campaigns as epics and no repos", () => {
@@ -51,6 +51,6 @@ test("the content calendar goes from ideas to published, with campaigns as epics
   assert.deepEqual(cc.columns.map(c => c.label), ["Ideas", "Drafting", "Review", "Scheduled", "Published", "Dropped"]);
   assert.ok(cc.columns.find(c => c.key === "scheduled" && !c.isDone), "scheduled is not published yet");
   assert.equal(cc.workflow, null);
-  assert.deepEqual(visibleDetailTabs({ disabledFeatures: cc.disabledFeatures }), ["details", "updates", "terminal", "screens"]);
+  assert.deepEqual(visibleDetailTabs({ disabledFeatures: cc.disabledFeatures }), ["details", "updates", "terminal", "screens", "board"]);
   assert.ok(featureEnabled({ disabledFeatures: cc.disabledFeatures }, "epics"));
 });

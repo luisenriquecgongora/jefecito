@@ -23,7 +23,7 @@ test("light hides dev features on top of the board's choices, without duplicates
 });
 
 test("light mode ticket tabs are details, plan and updates", () => {
-  assert.deepEqual(visibleDetailTabs(withAppMode({}, "light")), ["details", "plan", "updates", "screens"]);
+  assert.deepEqual(visibleDetailTabs(withAppMode({}, "light")), ["details", "plan", "updates", "screens", "board"]);
 });
 
 test("light hidden features are real board features", () => {

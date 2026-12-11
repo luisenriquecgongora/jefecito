@@ -97,6 +97,8 @@ export const api = {
   /** The small copy shown on cards; null until one was saved. */
   readTaskScreenThumb: (id: string) => invoke<string | null>("read_task_screen_thumb", { id }),
   saveTaskScreenThumb: (id: string, data: string) => invoke<boolean>("save_task_screen_thumb", { id, data }),
+  readTaskBoard: (taskId: string) => invoke<string | null>("read_task_board", { taskId }),
+  saveTaskBoard: (taskId: string, data: string) => invoke<number>("save_task_board", { taskId, data }),
   updateTaskScreen: (id: string, kind: string, caption: string) => invoke<import("./types").TaskScreen | null>("update_task_screen", { id, kind, caption }),
   deleteTaskScreen: (id: string) => invoke<boolean>("delete_task_screen", { id }),
 };

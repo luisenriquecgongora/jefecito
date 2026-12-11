@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+﻿import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
 import { BoardStats, CopyMode, DetailTab, GitCommit, PRIORITIES, Priority, Project, ProjectStatus, Task, TaskApproval, TaskEvent, TaskPlan } from "./types";
@@ -25,6 +25,11 @@ import { closeAction } from "./closeTicket";
 import { APP_MODE_KEY, APP_MODES, AppMode, MODE_CHOICES, modeCopy, needsModeChoice, parseAppMode, showsDevChrome, suggestedMode, withAppMode } from "./appMode";
 import { attentionSummary, filterByLiveState, hiddenLiveIds, liveStatus, terminalsToStop, presetPrompt, PREVIEW_LINE_CHOICES, rememberHarness, sameTails, TerminalState, TerminalTail, withRunning } from "./terminalState";
 import { ScreensPanel } from "./ScreensPanel";
+// The drawing board pulls in Excalidraw (~1 MB); load it only when a Board tab opens.
+const BoardPanel = lazy(() => {
+  (window as any).EXCALIDRAW_ASSET_PATH = `${window.location.origin}/excalidraw/`;
+  return import("./BoardPanel");
+});
 import { GraphMode, GraphView } from "./GraphView";
 import { EpicPanel } from "./EpicPanel";
 import { InboxView } from "./InboxView";
@@ -153,7 +158,7 @@ export default function App() {
     if (!multiIds.length) return;
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
-      if (e.key !== "Escape" || cardMenu || mergeIds || (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable || t.closest?.(".terminal-host")))) return;
+      if (e.key !== "Escape" || cardMenu || mergeIds || (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable || t.closest?.(".terminal-host, .board-canvas")))) return;
       setMultiIds([]);
     };
     window.addEventListener("keydown", onKey);
@@ -297,9 +302,9 @@ export default function App() {
       if (e.key !== "Escape" || e.shiftKey) return;
       const t = e.target as HTMLElement | null;
       const ok = escLeavesFullView({
-        inTerminal: !!t?.closest?.(".terminal-host"),
+        inTerminal: !!t?.closest?.(".terminal-host, .board-canvas"),
         inEditable: !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable),
-        overlayOpen: planFull || !!document.querySelector(".screens-viewer, .terminal-panel.expanded"),
+        overlayOpen: planFull || !!document.querySelector(".screens-viewer, .terminal-panel.expanded, .board-panel.expanded"),
       });
       if (ok) setDetailFull(false);
     };
@@ -2287,6 +2292,16 @@ export default function App() {
                 <span>Screens</span>
                 {screenCount > 0 ? <span className="detail-tab-badge">{screenCount}</span> : null}
               </button>)}
+              {feat("board") && (<button
+                type="button"
+                role="tab"
+                aria-selected={detailTab === "board"}
+                className={`detail-tab ${detailTab === "board" ? "active" : ""}`}
+                onClick={() => chooseTab("board")}
+                title="A free canvas for this ticket: sketches, notes and images"
+              >
+                <span>Board</span>
+              </button>)}
             </TabStrip>
 
             {detailTab === "details" && (
@@ -2564,6 +2579,12 @@ export default function App() {
 
             {detailTab === "screens" && (
               <ScreensPanel taskId={selected.id} onCount={setScreenCount} />
+            )}
+
+            {detailTab === "board" && (
+              <Suspense fallback={<div className="board-loading muted">Opening the board…</div>}>
+                <BoardPanel key={selected.id} taskId={selected.id} onScreensChanged={() => api.listTaskScreens(selected.id).then(l => setScreenCount(l.length)).catch(() => {})} />
+              </Suspense>
             )}
 
             {detailTab === "git" && (

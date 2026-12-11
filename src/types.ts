@@ -90,6 +90,9 @@ export interface Task {
   /** Screenshot shown on the card (newest after, else other, else before) and the newest before (calculated). */
   cardScreenId?: string | null;
   beforeScreenId?: string | null;
+  /** When the ticket entered its column, and its latest event (calculated): column age and stuck tickets. */
+  statusSince?: string | null;
+  lastActivityAt?: string | null;
 }
 
 export interface TaskEvent {

@@ -10,6 +10,7 @@ mod sessions;
 mod transcripts;
 mod usage;
 mod screens;
+mod prs;
 mod workspace;
 
 use db::{BoardStats, GateCheckResult, Project, ProjectInput, Task, TaskApproval, TaskEvent, TaskInput, TaskPatch, TaskPlan};
@@ -501,6 +502,16 @@ async fn save_task_screen_thumb(id: String, data: String) -> Result<bool, ApiErr
 }
 
 #[tauri::command]
+async fn ticket_prs(project_id: String, force: Option<bool>) -> Result<prs::TicketPrs, ApiError> {
+    run_blocking(move || prs::ticket_prs(&project_id, force.unwrap_or(false)).map_err(Into::into)).await
+}
+
+#[tauri::command]
+async fn board_activity(project_id: String, limit: Option<i64>) -> Result<Vec<db::ActivityItem>, ApiError> {
+    run_blocking(move || db::board_activity(&project_id, limit.unwrap_or(100)).map_err(Into::into)).await
+}
+
+#[tauri::command]
 async fn merge_tasks(keep_id: String, ids: Vec<String>) -> Result<Option<db::MergeResult>, ApiError> {
     run_blocking(move || db::merge_tasks(&keep_id, &ids, "user", "ui").map_err(Into::into)).await
 }
@@ -650,6 +661,8 @@ fn main() {
             read_task_screen,
             read_task_screen_thumb,
             merge_tasks,
+            ticket_prs,
+            board_activity,
             save_task_screen_thumb,
             update_task_screen,
             delete_task_screen

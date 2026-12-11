@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.15.0](https://github.com/luisenriquecgongora/jefecito/compare/v0.14.0...v0.15.0) (2026-12-11)
+
+
+### Features
+
+* **tauri:** store a drawing board per ticket ([f12ab04](https://github.com/luisenriquecgongora/jefecito/commit/f12ab0433dae6ffcd3155454d8dbbfd4d036545c))
+* **ui:** add the Drawing board feature key ([666ecdb](https://github.com/luisenriquecgongora/jefecito/commit/666ecdb613a316f6b14b019a824c4fa9f409b8b6))
+* **ui:** draw on a ticket's Board tab ([13969a0](https://github.com/luisenriquecgongora/jefecito/commit/13969a04041b9cab0d07eaecea6423982e6d2693))
+* **ui:** drawing board tab on each ticket ([a66df3d](https://github.com/luisenriquecgongora/jefecito/commit/a66df3dc9e3975ce806a061c75dbf31a42ca30c6))
+
 ## [0.14.0](https://github.com/luisenriquecgongora/jefecito/compare/v0.13.0...v0.14.0) (2026-12-11)
 
 

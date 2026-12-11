@@ -7,6 +7,7 @@ export const BOARD_FEATURES = [
   { key: "git", label: "Git & delivery", hint: "Git tab, Delivery view, and repo/branch on cards" },
   { key: "terminal", label: "Terminal & agents", hint: "Terminal tab, live agent status and output on cards" },
   { key: "screens", label: "Screenshots", hint: "Screens tab with before/after shots" },
+  { key: "board", label: "Drawing board", hint: "Board tab: a free canvas per ticket for sketches, notes and images" },
   { key: "gates", label: "Approval gates", hint: "Gate button and confirm-before-merge checkpoints" },
 ] as const;
 
@@ -25,6 +26,7 @@ export function visibleDetailTabs(project: { disabledFeatures?: string[] } | nul
   if (on("git")) tabs.push("git");
   if (on("terminal")) tabs.push("terminal");
   if (on("screens")) tabs.push("screens");
+  if (on("board")) tabs.push("board");
   return tabs;
 }
 
@@ -128,7 +130,7 @@ export const BOARD_PRESETS: BoardPreset[] = [
       col("cancelled", "Dropped", "#8B949E", "Not doing it.", { isCancelled: true }),
     ]),
     workflow: null,
-    disabledFeatures: ["epics", "plan", "git", "terminal", "screens", "gates"],
+    disabledFeatures: ["epics", "plan", "git", "terminal", "screens", "board", "gates"],
     terminalPreviewLines: 0,
   },
 ];

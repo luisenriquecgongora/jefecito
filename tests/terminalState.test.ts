@@ -127,6 +127,9 @@ test("start, send and resume name the ticket's own conversation", async () => {
   assert.equal(resumeCommand("agy", id), `agy --mode auto --conversation ${id}`);
   assert.equal(resumeCommand("agy", null), "agy --mode auto --continue", "unknown id: the folder's most recent");
   assert.equal(resumeCommand("claude", "x; rm -rf /"), "claude --continue", "ids that are not plain are never typed");
+  assert.equal(resumeCommand("claude", id, "unused"), `claude --session-id ${id}`, "never saved by Claude: start it fresh under the same id");
+  assert.equal(resumeCommand("claude", id, "launched"), `claude --resume ${id}`);
+  assert.equal(resumeCommand("codex", id, "unused"), `codex resume ${id}`, "only Claude sessions can be unused");
 
   const s = (harness: string) => ({ harness, sessionId: "", taskId: "T", cwd: "", startedAt: "", updatedAt: "", source: "" });
   assert.equal(defaultHarnessKey([s("agy"), s("claude")], "Claude"), "agy", "the ticket's latest recorded session wins");

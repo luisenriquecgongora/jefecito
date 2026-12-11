@@ -41,6 +41,7 @@ test("continue stops unticked shells, resumes ticked ended ones, forgets unticke
 test("the resume line moves to the conversation's folder when the shell starts elsewhere", () => {
   const [item] = buildRestorePlan([], [session("T-2", "claude", "abc-1", "C:/wt/feature")], tasks, new Set());
   assert.equal(resumeLine(item, "pwsh.exe", "C:/wt/feature/"), "claude --resume abc-1");
+  assert.equal(resumeLine({ ...item, source: "unused" }, "pwsh.exe", "C:/wt/feature/"), "claude --session-id abc-1", "a session Claude never saved starts fresh");
   assert.equal(resumeLine(item, "powershell.exe", "C:/repo"), "Set-Location -LiteralPath 'C:/wt/feature'; claude --resume abc-1");
   assert.equal(resumeLine({ ...item, cwd: "/home/x/it's" }, "/bin/bash", "/home/x"), "cd '/home/x/it'\\''s'; claude --resume abc-1");
   assert.equal(resumeLine({ ...item, harness: "bash" }, "pwsh.exe", "C:/repo"), null);

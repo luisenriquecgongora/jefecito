@@ -19,6 +19,8 @@ export interface RestoreItem {
   sessionId: string;
   cwd: string;
   checked: boolean;
+  /** The session's source (see HarnessSession); `unused` Claude sessions start fresh. */
+  source?: string;
 }
 
 export interface TaskInfo {
@@ -48,7 +50,7 @@ export function buildRestorePlan(
     const task = tasks.get(s.taskId);
     if (!task || task.closed || running.includes(s.taskId)) continue;
     if (!HARNESS_LAUNCHERS.some(h => h.key === s.harness) || dismissed.has(dismissKey(s))) continue;
-    items.push({ taskId: s.taskId, title: task.title, kind: "ended", harness: s.harness, sessionId: s.sessionId, cwd: s.cwd, checked: true });
+    items.push({ taskId: s.taskId, title: task.title, kind: "ended", harness: s.harness, sessionId: s.sessionId, cwd: s.cwd, checked: true, source: s.source });
   }
   return items;
 }
@@ -67,7 +69,7 @@ export function restoreActions(items: RestoreItem[]): { stop: string[]; resume: 
  * conversation by folder, so the shell first moves to the folder it ran in when that differs.
  */
 export function resumeLine(item: RestoreItem, shell: string, shellCwd: string): string | null {
-  const command = resumeCommand(item.harness, item.sessionId);
+  const command = resumeCommand(item.harness, item.sessionId, item.source);
   if (!command) return null;
   const same = item.cwd.replace(/[\\/]+$/, "").toLowerCase() === shellCwd.replace(/[\\/]+$/, "").toLowerCase();
   if (!item.cwd || same) return command;

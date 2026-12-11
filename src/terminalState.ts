@@ -133,7 +133,7 @@ export interface HarnessSession {
   cwd: string;
   startedAt: string;
   updatedAt: string;
-  /** launched (id chosen by Jefecito), found (matched after the start) or guess. */
+  /** launched (id chosen by Jefecito), found (matched after the start), guess, or unused (never saved by Claude). */
   source: string;
 }
 
@@ -144,12 +144,16 @@ export function startCommand(harnessKey: string, sessionId?: string): string | n
   return harnessKey === "claude" && sessionId ? `claude --session-id ${sessionId}` : base;
 }
 
-/** Reopens the ticket's own conversation when its id is known, else the most recent in the folder. */
-export function resumeCommand(harnessKey: string, sessionId?: string | null): string | null {
+/**
+ * Reopens the ticket's own conversation when its id is known, else the most recent in the folder.
+ * A Claude session marked `unused` (launched but never saved by Claude, see sessions.rs
+ * mark_unused) cannot be resumed, so it is started fresh under the same id.
+ */
+export function resumeCommand(harnessKey: string, sessionId?: string | null, source?: string): string | null {
   const id = (sessionId || "").trim();
   const safe = /^[A-Za-z0-9._-]+$/.test(id) ? id : "";
   switch (harnessKey) {
-    case "claude": return safe ? `claude --resume ${safe}` : "claude --continue";
+    case "claude": return safe ? (source === "unused" ? `claude --session-id ${safe}` : `claude --resume ${safe}`) : "claude --continue";
     case "codex": return safe ? `codex resume ${safe}` : "codex resume --last";
     case "agy": return safe ? `agy --mode auto --conversation ${safe}` : "agy --mode auto --continue";
     case "opencode": return safe ? `opencode --session ${safe}` : "opencode --continue";

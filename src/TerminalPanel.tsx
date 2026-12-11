@@ -212,11 +212,13 @@ export function TerminalPanel({ task, onRunningChange, standalone = false, build
     try {
       await toShellPrompt();
       const found = await api.harnessResume(task.id, harness.key, info.cwd);
-      const command = resumeCommand(harness.key, found?.sessionId);
+      const command = resumeCommand(harness.key, found?.sessionId, found?.source);
       if (!command) return;
       if (found?.sessionId) await api.harnessStart(task.id, harness.key, info.cwd, found.sessionId);
       setResumeNote(found?.sessionId
-        ? `${harness.label} conversation ${found.sessionId.slice(0, 8)}… (${found.source === "guess" ? "best match: the one that mentions this ticket most" : "this ticket's own"})`
+        ? found.source === "unused"
+          ? `${harness.label} conversation ${found.sessionId.slice(0, 8)}… was opened but never used, so there is nothing to resume: starting it fresh under the same id`
+          : `${harness.label} conversation ${found.sessionId.slice(0, 8)}… (${found.source === "guess" ? "best match: the one that mentions this ticket most" : "this ticket's own"})`
         : `No ${harness.label} conversation on record for this ticket: continuing the folder's most recent one`);
       await api.terminalWrite(task.id, launchKeystrokes(command));
     } catch (e: any) { setError(String(e?.message || e)); }

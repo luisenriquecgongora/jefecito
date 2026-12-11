@@ -459,7 +459,18 @@ async fn restore_candidates(hours: i64) -> Result<RestoreCandidates, ApiError> {
             return Ok(RestoreCandidates { ready: false, running: vec![], ended: vec![] });
         };
         let live = terminal::running();
-        let ended = sessions::recent(hours.clamp(1, 24 * 14))?.into_iter().filter(|s| !live.contains(&s.task_id)).collect();
+        let stores = sessions::Stores::from_home();
+        let ended = sessions::recent(hours.clamp(1, 24 * 14))?
+            .into_iter()
+            .filter(|s| !live.contains(&s.task_id))
+            .map(|mut s| {
+                if let Some(st) = &stores {
+                    let cwd = s.cwd.clone();
+                    sessions::mark_unused(st, &mut s, &cwd);
+                }
+                s
+            })
+            .collect();
         Ok(RestoreCandidates { ready: true, running, ended })
     })
     .await

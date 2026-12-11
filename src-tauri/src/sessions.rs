@@ -38,7 +38,8 @@ pub struct HarnessSession {
     pub cwd: String,
     pub started_at: String,
     pub updated_at: String,
-    /// launched (id chosen by Jefecito), found (matched after a recorded start) or guess.
+    /// launched (id chosen by Jefecito), found (matched after a recorded start), guess, or
+    /// unused (launched, but Claude never saved it: see mark_unused). `unused` is never stored.
     pub source: String,
 }
 
@@ -195,7 +196,9 @@ pub fn resolve(task_id: &str, harness: &str, cwd: &str) -> Result<Option<Harness
     let row = get_row(&conn, task_id, harness).map_err(|e| e.to_string())?;
     if let Some((s, _)) = &row {
         if !s.session_id.is_empty() {
-            return Ok(Some(s.clone()));
+            let mut s = s.clone();
+            mark_unused(&stores, &mut s, cwd);
+            return Ok(Some(s));
         }
     }
     if let Some((mut s, started_epoch)) = row {
@@ -218,6 +221,23 @@ pub fn resolve(task_id: &str, harness: &str, cwd: &str) -> Result<Option<Harness
         updated_at: String::new(),
         source: "guess".into(),
     }))
+}
+
+/// Claude Code writes a conversation file only once the first message is sent. A
+/// Claude session Jefecito launched (id chosen up front) whose window was closed
+/// before that has no file, and `claude --resume <id>` fails with "No conversation
+/// found". Such a session is marked `unused`, so the window starts it fresh with
+/// `claude --session-id <id>` instead, keeping the ticket's link to that id.
+pub fn mark_unused(stores: &Stores, s: &mut HarnessSession, fallback_cwd: &str) {
+    if s.harness != "claude" || s.source != "launched" || s.session_id.is_empty() {
+        return;
+    }
+    let cwd = if s.cwd.is_empty() { fallback_cwd } else { s.cwd.as_str() };
+    let saved = stores.claude_projects.join(claude_dir_name(cwd)).join(format!("{}.jsonl", s.session_id)).is_file()
+        || crate::transcripts::find_claude(&stores.claude_projects, &s.session_id).is_some();
+    if !saved {
+        s.source = "unused".into();
+    }
 }
 
 /// Looks for the session a harness created after `since` for this ticket.
@@ -383,6 +403,29 @@ mod tests {
         fs::create_dir_all(&s.codex_sessions).unwrap();
         fs::create_dir_all(&s.agy_conversations).unwrap();
         (root, s)
+    }
+
+    #[test]
+    fn a_claude_session_never_used_is_marked_unused() {
+        let (root, s) = temp_stores("unused");
+        let cwd = r"C:\repo\app";
+        let mk = |id: &str, harness: &str, source: &str| HarnessSession { task_id: "PLA-1".into(), harness: harness.into(), session_id: id.into(), cwd: cwd.into(), started_at: String::new(), updated_at: String::new(), source: source.into() };
+        let cdir = s.claude_projects.join(claude_dir_name(cwd));
+        fs::create_dir_all(&cdir).unwrap();
+        fs::write(cdir.join("used-id.jsonl"), b"{}").unwrap();
+        let other = s.claude_projects.join("C--elsewhere");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join("moved-id.jsonl"), b"{}").unwrap();
+
+        let mut never = mk("never-id", "claude", "launched");
+        mark_unused(&s, &mut never, cwd);
+        assert_eq!(never.source, "unused");
+        for (id, harness, source) in [("used-id", "claude", "launched"), ("moved-id", "claude", "launched"), ("never-id", "claude", "found"), ("never-id", "codex", "launched")] {
+            let mut x = mk(id, harness, source);
+            mark_unused(&s, &mut x, cwd);
+            assert_eq!(x.source, source, "{id} {harness} {source} keeps its source");
+        }
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

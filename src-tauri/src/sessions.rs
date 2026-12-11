@@ -463,6 +463,29 @@ mod tests {
     }
 
     #[test]
+    fn an_unused_claude_id_falls_back_to_the_tickets_conversation() {
+        let (root, s) = temp_stores("recover");
+        let cwd = r"C:\repo\app";
+        let mk = |id: &str, task: &str| HarnessSession { task_id: task.into(), harness: "claude".into(), session_id: id.into(), cwd: cwd.into(), started_at: String::new(), updated_at: String::new(), source: "launched".into() };
+        let cdir = s.claude_projects.join(claude_dir_name(cwd));
+        fs::create_dir_all(&cdir).unwrap();
+        fs::write(cdir.join("real-work.jsonl"), "PLA-1 ".repeat(5)).unwrap();
+
+        let mut invented = mk("invented-id", "PLA-1");
+        recover_unused(&s, &mut invented, cwd);
+        assert_eq!((invented.session_id.as_str(), invented.source.as_str()), ("real-work", "guess"));
+
+        let mut nothing_else = mk("invented-id", "PLA-9");
+        recover_unused(&s, &mut nothing_else, cwd);
+        assert_eq!((nothing_else.session_id.as_str(), nothing_else.source.as_str()), ("invented-id", "unused"), "no other conversation: start fresh under the same id");
+
+        let mut saved = mk("real-work", "PLA-1");
+        recover_unused(&s, &mut saved, cwd);
+        assert_eq!(saved.source, "launched", "a saved session is kept");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn claude_folder_names_match_claude_code() {
         assert_eq!(claude_dir_name(r"C:\Users\me\OracliomNew\Oracliom"), "C--Users-me-OracliomNew-Oracliom");
         assert_eq!(claude_dir_name("/home/me/my_repo"), "-home-me-my-repo");

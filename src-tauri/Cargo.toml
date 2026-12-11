@@ -1,6 +1,6 @@
 [package]
 name = "jefecito"
-version = "0.15.1"
+version = "0.15.2"
 description = "Jefecito - local dev command board"
 authors = ["Oracliom"]
 edition = "2021"

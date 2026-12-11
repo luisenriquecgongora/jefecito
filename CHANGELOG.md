@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.15.2](https://github.com/luisenriquecgongora/jefecito/compare/v0.15.1...v0.15.2) (2026-12-11)
+
+
+### Bug Fixes
+
+* **tauri:** stop inventing ids for seen Claude sessions ([f4686f7](https://github.com/luisenriquecgongora/jefecito/commit/f4686f730c026446a7ba846a6ed0d0ea75e5bc58))
+* **tauri:** stop inventing ids for seen Claude sessions ([dd4a067](https://github.com/luisenriquecgongora/jefecito/commit/dd4a067c11ac78db0ea9f267646a355c14119ea4))
+
 ## [0.15.1](https://github.com/luisenriquecgongora/jefecito/compare/v0.15.0...v0.15.1) (2026-12-11)
 
 

@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.14.0](https://github.com/luisenriquecgongora/jefecito/compare/v0.13.0...v0.14.0) (2026-12-11)
+
+
+### Features
+
+* **tauri:** ticket PRs, column age, board feed ([09319f0](https://github.com/luisenriquecgongora/jefecito/commit/09319f0fe15fa25ac57db8c549f40fd33d997b60))
+* **ui:** card signal helpers and Updates feed ([35c776e](https://github.com/luisenriquecgongora/jefecito/commit/35c776e0060fc062f00dfe1828beb6b1fbaaa81b))
+* **ui:** PR chip, stuck badge, Updates on board ([0f2acb8](https://github.com/luisenriquecgongora/jefecito/commit/0f2acb8e738d20b05c3121bb3c2c9972418cc530))
+* **ui:** PR/CI chip, stuck tickets and Updates feed ([4bac7c3](https://github.com/luisenriquecgongora/jefecito/commit/4bac7c3fcf309a80efdc595b2dff6206d5d4b4f2))
+
 ## [0.13.0](https://github.com/luisenriquecgongora/jefecito/compare/v0.12.0...v0.13.0) (2026-12-10)
 
 

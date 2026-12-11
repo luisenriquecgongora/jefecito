@@ -10,6 +10,7 @@ mod sessions;
 mod transcripts;
 mod usage;
 mod screens;
+mod boards;
 mod prs;
 mod workspace;
 
@@ -502,6 +503,16 @@ async fn save_task_screen_thumb(id: String, data: String) -> Result<bool, ApiErr
 }
 
 #[tauri::command]
+async fn read_task_board(task_id: String) -> Result<Option<String>, ApiError> {
+    run_blocking(move || boards::read_board(&task_id).map_err(Into::into)).await
+}
+
+#[tauri::command]
+async fn save_task_board(task_id: String, data: String) -> Result<usize, ApiError> {
+    run_blocking(move || boards::save_board(&task_id, &data).map_err(Into::into)).await
+}
+
+#[tauri::command]
 async fn ticket_prs(project_id: String, force: Option<bool>) -> Result<prs::TicketPrs, ApiError> {
     run_blocking(move || prs::ticket_prs(&project_id, force.unwrap_or(false)).map_err(Into::into)).await
 }
@@ -664,6 +675,8 @@ fn main() {
             ticket_prs,
             board_activity,
             save_task_screen_thumb,
+            read_task_board,
+            save_task_board,
             update_task_screen,
             delete_task_screen
         ])

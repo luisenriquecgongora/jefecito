@@ -100,6 +100,12 @@ fn upsert(conn: &Connection, s: &HarnessSession, started_epoch: i64) -> rusqlite
 /// Records that `harness` was started (or resumed) for a ticket. For Claude a new session id is
 /// chosen here and returned, to be passed as `--session-id`. `session_id` keeps a known id (resume).
 pub fn record_start(task_id: &str, harness: &str, cwd: &str, session_id: Option<String>) -> Result<HarnessSession, String> {
+    record(task_id, harness, cwd, session_id, true)
+}
+
+/// Saves a start. `launched` is true when Jefecito itself starts the harness, so for Claude
+/// it can choose the id; a harness only seen running keeps an empty id until `resolve` finds it.
+fn record(task_id: &str, harness: &str, cwd: &str, session_id: Option<String>, launched: bool) -> Result<HarnessSession, String> {
     if !HARNESS_KEYS.contains(&harness) {
         return Err(format!("unknown harness {harness}"));
     }
@@ -107,7 +113,7 @@ pub fn record_start(task_id: &str, harness: &str, cwd: &str, session_id: Option<
     ensure_table(&conn).map_err(|e| e.to_string())?;
     let (session_id, source) = match session_id.filter(|s| !s.trim().is_empty()) {
         Some(id) => (id, "launched"),
-        None if harness == "claude" => (uuid::Uuid::new_v4().to_string(), "launched"),
+        None if launched && harness == "claude" => (uuid::Uuid::new_v4().to_string(), "launched"),
         None => (String::new(), ""),
     };
     let ts = db::now();
@@ -125,7 +131,8 @@ pub fn record_start(task_id: &str, harness: &str, cwd: &str, session_id: Option<
 }
 
 /// Records a harness seen running in a ticket's terminal that Jefecito did not start
-/// (typed by hand). Ignored when a start was recorded in the last minute.
+/// (typed by hand). Ignored when a start was recorded in the last minute. No Claude id is
+/// invented here: Claude never received it, so `claude --resume <id>` would find nothing.
 pub fn record_seen(task_id: &str, harness: &str, cwd: &str) {
     let Ok(conn) = db::open() else { return };
     if ensure_table(&conn).is_err() {
@@ -136,7 +143,7 @@ pub fn record_seen(task_id: &str, harness: &str, cwd: &str) {
             return;
         }
     }
-    let _ = record_start(task_id, harness, cwd, None);
+    let _ = record(task_id, harness, cwd, None, false);
 }
 
 /// Every harness session on record for a ticket, most recent first.
@@ -198,6 +205,18 @@ pub fn resolve(task_id: &str, harness: &str, cwd: &str) -> Result<Option<Harness
         if !s.session_id.is_empty() {
             let mut s = s.clone();
             mark_unused(&stores, &mut s, cwd);
+            if s.source == "unused" {
+                let since = SystemTime::UNIX_EPOCH + Duration::from_secs(row.as_ref().map_or(0, |r| r.1).max(0) as u64);
+                let cwd_for_match = if s.cwd.is_empty() { cwd.to_string() } else { s.cwd.clone() };
+                if let Some(id) = find_after_start(&stores, harness, task_id, &cwd_for_match, since) {
+                    s.session_id = id;
+                    s.source = "found".into();
+                    s.updated_at = db::now();
+                    upsert(&conn, &s, row.as_ref().map_or(0, |r| r.1)).map_err(|e| e.to_string())?;
+                    return Ok(Some(s));
+                }
+                recover_unused(&stores, &mut s, cwd);
+            }
             return Ok(Some(s));
         }
     }
@@ -237,6 +256,21 @@ pub fn mark_unused(stores: &Stores, s: &mut HarnessSession, fallback_cwd: &str) 
         || crate::transcripts::find_claude(&stores.claude_projects, &s.session_id).is_some();
     if !saved {
         s.source = "unused".into();
+    }
+}
+
+/// Marks a never-saved Claude session `unused` (see mark_unused), then swaps in the ticket's
+/// real conversation when there is one: an id that has no file (for example one recorded
+/// for a session typed by hand) must not hide the work done in another conversation.
+pub fn recover_unused(stores: &Stores, s: &mut HarnessSession, fallback_cwd: &str) {
+    mark_unused(stores, s, fallback_cwd);
+    if s.source != "unused" {
+        return;
+    }
+    let cwd = if s.cwd.is_empty() { fallback_cwd.to_string() } else { s.cwd.clone() };
+    if let Some(id) = guess(stores, &s.harness, &s.task_id, &cwd) {
+        s.session_id = id;
+        s.source = "guess".into();
     }
 }
 

@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.15.1](https://github.com/luisenriquecgongora/jefecito/compare/v0.15.0...v0.15.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* resume Claude sessions that were never used ([d66c274](https://github.com/luisenriquecgongora/jefecito/commit/d66c27492e424f50b2c39d0ce0899db31ac74cb1))
+* **tauri:** mark Claude sessions never saved ([56b5838](https://github.com/luisenriquecgongora/jefecito/commit/56b5838c74a5238cb443d19a4b81529779ef738d))
+* **ui:** start unused Claude sessions fresh ([85ed5a7](https://github.com/luisenriquecgongora/jefecito/commit/85ed5a74e7f8ddc00dfcae32b30199b4b0086282))
+
 ## [0.15.0](https://github.com/luisenriquecgongora/jefecito/compare/v0.14.0...v0.15.0) (2026-12-11)
 
 

@@ -1,7 +1,7 @@
 ﻿import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
-import { BoardStats, CopyMode, DetailTab, GitCommit, PRIORITIES, Priority, Project, ProjectStatus, Task, TaskApproval, TaskEvent, TaskPlan } from "./types";
+import { BoardStats, CopyMode, DetailTab, GitCommit, PlanComment, PRIORITIES, Priority, Project, ProjectStatus, Task, TaskApproval, TaskEvent, TaskPlan } from "./types";
 import { TicketTracePanel } from "./TicketTracePanel";
 import { TabStrip } from "./TabStrip";
 import { escLeavesFullView } from "./tabStripState";
@@ -53,6 +53,8 @@ import {
 import { archiveAction, archivableIds, archivePrompt, collapseFinishedColumn, DONE_COLUMN_LIMIT, newestFinishedFirst } from "./doneColumn";
 import { renderMarkdown } from "./markdown";
 import { PlanMarkdown } from "./PlanMarkdown";
+import { PlanFullscreenModal } from "./PlanFullscreenModal";
+import { formatPlanCommentsPrompt, formatTerminalReviewLine, openPlanComments } from "./planComments";
 import { RestoreTerminalsDialog } from "./RestoreTerminalsDialog";
 import { AiUsagePanel } from "./AiUsagePanel";
 import { parseUsageScope, SessionUsage, summarizeUsage, USAGE_SCOPE_KEY, UsageScope } from "./aiUsage";
@@ -308,6 +310,7 @@ export default function App() {
   const [restoreOpen, setRestoreOpen] = useState(true);
   const [screenCount, setScreenCount] = useState(0);
   const [plan, setPlan] = useState<TaskPlan | null>(null);
+  const [planComments, setPlanComments] = useState<PlanComment[]>([]);
   const [planDraft, setPlanDraft] = useState<string | null>(null); // null = viewing, string = editing
   const [planSaving, setPlanSaving] = useState(false);
   const [planFull, setPlanFull] = useState(false); // full-window reading view of the plan
@@ -619,7 +622,7 @@ export default function App() {
         api.gitHistory(sid).then(gh => setGitHistory(gh)).catch(() => setGitHistory([]));
         loadPlan(sid);
       } else if (sid && !fullTasks.some(t => t.id === sid)) {
-        setSelectedId(null); setEvents([]); setGitHistory([]); setPlan(null); setPlanDraft(null);
+        setSelectedId(null); setEvents([]); setGitHistory([]); setPlan(null); setPlanComments([]); setPlanDraft(null);
       }
     } catch (e: any) { setErr(String(e?.message || e)); }
   }
@@ -727,7 +730,7 @@ export default function App() {
     setNoteDraft("");
     api.events(id).then(ev => setEvents(ev)).catch(() => setEvents([]));
     api.gitHistory(id).then(gh => setGitHistory(gh)).catch(() => setGitHistory([]));
-    if (id !== selectedId) { setPlan(null); setPlanDraft(null); setPlanFull(false); }
+    if (id !== selectedId) { setPlan(null); setPlanComments([]); setPlanDraft(null); setPlanFull(false); }
     loadPlan(id);
   }
 
@@ -736,6 +739,9 @@ export default function App() {
     api.getTaskPlan(id)
       .then(p => setPlan(cur => (id === selectedIdRef.current ? p : cur)))
       .catch(() => setPlan(null));
+    api.listPlanComments(id)
+      .then(list => setPlanComments(cur => (id === selectedIdRef.current ? list : cur)))
+      .catch(() => setPlanComments([]));
   }
 
   async function savePlan() {
@@ -2609,9 +2615,14 @@ export default function App() {
                 <div className="section-title" style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:6}}>
                   <span>Plan</span>
                   {planDraft === null ? (
-                    <span style={{display:"flex",gap:6}}>
+                    <span style={{display:"flex",gap:6,alignItems:"center"}}>
+                      {openPlanComments(planComments).length > 0 && (
+                        <button className="ghost" style={{padding:"2px 8px",fontSize:11}} title="Review inline comments in full screen" onClick={() => setPlanFull(true)}>
+                          💬 {openPlanComments(planComments).length}
+                        </button>
+                      )}
                       {planHtml && (
-                        <button className="ghost" style={{padding:"2px 8px",fontSize:11}} title="Open the plan in a full-window view (Esc to close)" onClick={() => setPlanFull(true)}>
+                        <button className="ghost" style={{padding:"2px 8px",fontSize:11}} title="Open the plan in full screen to highlight and comment (Esc to close)" onClick={() => setPlanFull(true)}>
                           ⛶ Full view
                         </button>
                       )}
@@ -2638,7 +2649,13 @@ export default function App() {
                   />
                 ) : planHtml ? (
                   <>
-                    <PlanMarkdown className="markdown-body" html={planHtml} onClick={onPlanClick} />
+                    <PlanMarkdown
+                      className="markdown-body"
+                      html={planHtml}
+                      onClick={onPlanClick}
+                      comments={planComments}
+                      onHighlightClick={() => setPlanFull(true)}
+                    />
                     <div className="muted" style={{fontSize:11, marginTop:8}}>
                       Updated {fmtDate(plan!.updatedAt)} by {plan!.updatedBy || "?"}/{plan!.updatedHarness || "?"}
                     </div>
@@ -2736,25 +2753,56 @@ export default function App() {
         )}
       </div>
 
-      {planFull && selected && planHtml && (
-        <div className="plan-fullscreen" role="dialog" aria-modal="true" aria-label={`Plan for ${selected.id}`}>
-          <div className="plan-fullscreen-head">
-            <div style={{minWidth:0}}>
-              <div className="mono muted" style={{fontSize:11}}>{selected.id} · Plan</div>
-              <div className="plan-fullscreen-title">{selected.title}</div>
-            </div>
-            <span style={{display:"flex",gap:6,flexShrink:0}}>
-              <button className="ghost" onClick={() => { setPlanFull(false); setDetailTab("plan"); setPlanDraft(plan?.content || ""); }}>Edit</button>
-              <button className="ghost" title="Close (Esc)" onClick={() => setPlanFull(false)} style={{fontSize:16,lineHeight:1,padding:"4px 10px"}}>×</button>
-            </span>
-          </div>
-          <div className="plan-fullscreen-body">
-            <PlanMarkdown className="markdown-body plan-fullscreen-doc" html={planHtml} onClick={onPlanClick} />
-            <div className="muted" style={{fontSize:11, marginTop:16}}>
-              Updated {fmtDate(plan!.updatedAt)} by {plan!.updatedBy || "?"}/{plan!.updatedHarness || "?"}
-            </div>
-          </div>
-        </div>
+      {planFull && selected && plan && planHtml && (
+        <PlanFullscreenModal
+          taskId={selected.id}
+          taskTitle={selected.title}
+          plan={plan}
+          planHtml={planHtml}
+          comments={planComments}
+          terminalRunning={runningTerminals.includes(selected.id)}
+          fmtDate={fmtDate}
+          onPlanClick={onPlanClick}
+          onEdit={() => { setPlanFull(false); setDetailTab("plan"); setPlanDraft(plan.content || ""); }}
+          onClose={() => setPlanFull(false)}
+          onAddComment={async (quote, prefix, suffix, section, body) => {
+            const created = await api.addPlanComment(selected.id, quote, prefix, suffix, section, body);
+            if (created) setPlanComments(prev => [...prev, created]);
+            return created;
+          }}
+          onToggleStatus={async (commentId, nextStatus) => {
+            const updated = await api.setPlanCommentStatus(commentId, nextStatus);
+            if (updated) setPlanComments(prev => prev.map(c => (c.id === commentId ? updated : c)));
+          }}
+          onDeleteComment={async (commentId) => {
+            const ok = await api.deletePlanComment(commentId);
+            if (ok) setPlanComments(prev => prev.filter(c => c.id !== commentId));
+          }}
+          onCopyPrompt={async () => {
+            const prompt = formatPlanCommentsPrompt(selected.id, planComments);
+            if (!prompt) return;
+            await navigator.clipboard.writeText(prompt);
+            showToast(`Copied review prompt for ${openPlanComments(planComments).length} plan comment(s)`);
+          }}
+          onSendToTerminal={async () => {
+            const open = openPlanComments(planComments);
+            if (open.length === 0) return;
+            const fullPrompt = formatPlanCommentsPrompt(selected.id, planComments);
+            try { await navigator.clipboard.writeText(fullPrompt); } catch { /* clipboard optional */ }
+            const isRunning = runningTerminals.includes(selected.id);
+            if (isRunning) {
+              const line = formatTerminalReviewLine(selected.id, open.length);
+              await api.terminalWrite(selected.id, line + "\r");
+              setPlanFull(false);
+              chooseTab("terminal", selected.id);
+              showToast(`Sent ${open.length} plan comment(s) to ${selected.id}'s terminal`);
+            } else {
+              setPlanFull(false);
+              chooseTab("terminal", selected.id);
+              showToast(`Copied review prompt (${open.length} comments) — start a harness in Terminal and paste`);
+            }
+          }}
+        />
       )}
 
       {paletteOpen && (

@@ -4,6 +4,7 @@ import {
   buildLatestUpdates,
   formatRelativeTime,
   formatTaskCopyText,
+  isCommitLinkedToTask,
   parseTaskNoteEntries,
 } from "../src/ticketUpdates.ts";
 import type { GitCommit, Project, ProjectStatus, Task, TaskApproval, TaskEvent } from "../src/types.ts";
@@ -277,4 +278,29 @@ test("usage limits and hand-offs show in the ticket's updates", () => {
   assert.equal(limit?.badgeTone, "danger");
   assert.equal(hand?.title, "Handed off");
   assert.match(hand?.body || "", /19 messages/);
+});
+
+test("branch base anchor commits are excluded from linked updates and continuation prompts", () => {
+  const baseCommit: GitCommit = {
+    hash: "0000000111111",
+    shortHash: "0000000",
+    author: "Main",
+    date: "2026-12-01T08:00:00Z",
+    subject: "chore: latest main commit",
+    refs: "main",
+    branch: SAMPLE_TASK.branch,
+    isBase: true,
+  };
+  assert.equal(isCommitLinkedToTask(baseCommit, SAMPLE_TASK), false);
+  const updates = buildLatestUpdates(SAMPLE_TASK, [], [baseCommit], [], STATUS_MAP);
+  assert.equal(updates.filter(u => u.category === "commit").length, 0);
+  const prompt = formatTaskCopyText(SAMPLE_TASK, "continuation", {
+    project: SAMPLE_PROJECT,
+    statusMap: STATUS_MAP,
+    events: [],
+    gitHistory: [baseCommit],
+    approvals: [],
+  });
+  assert.doesNotMatch(prompt, /chore: latest main commit/);
+  assert.match(prompt, /Linked commits: none detected/);
 });

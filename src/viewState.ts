@@ -20,8 +20,8 @@ function collectDescendants(tasks: Task[], id: string): Set<string> {
   return out;
 }
 
-export type NavScope = "inbox" | "now" | "epics" | "tasks" | "delivery" | "archive";
-export type TaskLayout = "board" | "list";
+export type NavScope = "inbox" | "now" | "epics" | "tasks" | "delivery" | "hq" | "archive";
+export type TaskLayout = "board" | "list" | "office";
 export type BoardGroupBy = "none" | "epic";
 export type EpicFilterValue = "all" | "__standalone__" | string;
 

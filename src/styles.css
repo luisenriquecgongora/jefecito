@@ -1572,3 +1572,31 @@ button.pr-chip:hover { filter: brightness(.95); text-decoration: underline; }
 :root[data-theme="dark"] .plan-highlight { background: rgba(234, 179, 8, 0.28); color: var(--text); border-bottom-color: #F59E0B; }
 :root[data-theme="dark"] .plan-highlight.active { background: rgba(234, 179, 8, 0.48); box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.45); }
 .theme-toggle-btn { font-size: 12px; padding: 5px 8px; }
+
+/* 3D Voxel Agent Office & HQ Tower */
+.content.office-mode { padding: 0; overflow: hidden; display: flex; flex-direction: column; }
+.office-shell { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--bg); }
+.office-hud-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--panel); }
+.office-check { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--muted); cursor: pointer; user-select: none; }
+.office-check input { width: auto; margin: 0; }
+.office-stage { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+.office-canvas-host { width: 100%; height: 100%; }
+.office-elevator { position: absolute; top: 12px; left: 12px; width: 186px; max-height: calc(100% - 64px); overflow: auto; display: flex; flex-direction: column; gap: 4px; padding: 8px; background: color-mix(in srgb, var(--panel) 92%, transparent); border: 1px solid var(--border); border-radius: 7px; backdrop-filter: blur(6px); box-shadow: 0 4px 16px rgba(0, 0, 0, 0.14); }
+.office-elevator-title { font-family: var(--mono); font-size: 10px; font-weight: 700; color: var(--muted); letter-spacing: 0.06em; padding: 0 4px 4px; border-bottom: 1px solid var(--border); }
+.office-floor-btn { display: flex; align-items: center; gap: 6px; padding: 5px 7px; font-size: 11.5px; border: 1px solid transparent; background: transparent; border-radius: 5px; text-align: left; }
+.office-floor-btn:hover { background: var(--surface-hover); border-color: var(--border); }
+.office-floor-btn.active { background: var(--surface-selected); border-color: var(--accent); font-weight: 600; }
+.office-floor-tag { font-size: 10px; padding: 1px 4px; border-radius: 3px; background: var(--panel-2); color: var(--accent); font-weight: 700; }
+.office-floor-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.office-floor-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+.office-tooltip { position: absolute; z-index: 20; width: 272px; pointer-events: none; padding: 9px 10px; background: var(--panel); border: 1px solid var(--border-strong); border-radius: 7px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24); display: grid; gap: 4px; }
+.office-tooltip-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; }
+.office-tooltip-title { font-size: 12.5px; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
+.office-tooltip-meta { display: flex; align-items: center; gap: 5px; font-size: 11px; color: var(--muted); }
+.office-tooltip-term { margin: 4px 0 0; padding: 5px 6px; background: #14161A; color: #CFD6DF; border-radius: 4px; font: 10px/1.35 var(--mono); white-space: pre-wrap; overflow: hidden; max-height: 54px; }
+.office-avatar-dot { width: 8px; height: 8px; border-radius: 2px; display: inline-block; flex-shrink: 0; }
+.office-legend { position: absolute; right: 12px; bottom: 10px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 5px 10px; background: color-mix(in srgb, var(--panel) 90%, transparent); border: 1px solid var(--border); border-radius: 999px; font-size: 10.5px; backdrop-filter: blur(6px); }
+.office-legend-item { display: inline-flex; align-items: center; gap: 4px; }
+.office-fallback { padding: 18px; overflow: auto; height: 100%; }
+.office-fallback-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+.office-fallback-floor { padding: 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); }

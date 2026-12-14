@@ -1701,9 +1701,20 @@ export default function App() {
                   showFactory={feat("git")}
                   onSelectProject={pid => { void switchProject(pid); }}
                   onOpenTicketTerminal={openTicketTerminal}
-                  onOpenTaskTab={(taskId, tab) => {
+                  onOpenTaskTab={async (taskId, tab) => {
+                    const here = allProjectTasks.find(t => t.id === taskId) || tasks.find(t => t.id === taskId);
+                    if (!here) {
+                      const fetched = await api.getTask(taskId).catch(() => null);
+                      if (fetched) {
+                        if (fetched.projectId && fetched.projectId !== activeProjectId) {
+                          await switchProject(fetched.projectId);
+                        } else {
+                          setAllProjectTasks(prev => (prev.some(x => x.id === fetched.id) ? prev : [...prev, fetched]));
+                        }
+                      }
+                    }
                     rememberTab(localStorage, taskId, tab);
-                    setSelectedId(taskId);
+                    await selectTask(taskId);
                     setDetailTab(tab);
                   }}
                   onPreviewScreens={(taskId, title) => {
@@ -2384,12 +2395,22 @@ export default function App() {
               <div style={{minWidth:0, flex:1}}>
                 <div className="mono muted" style={{fontSize:11, marginBottom:4}}>{selected.id}</div>
                 {editingHeaderTitle ? (
-                  <input
+                  <textarea
                     autoFocus
+                    rows={2}
+                    ref={el => {
+                      if (!el) return;
+                      el.style.height = "auto";
+                      el.style.height = `${Math.max(44, el.scrollHeight)}px`;
+                    }}
                     value={headerTitleDraft}
-                    onChange={e => setHeaderTitleDraft(e.target.value)}
+                    onChange={e => {
+                      setHeaderTitleDraft(e.target.value);
+                      e.currentTarget.style.height = "auto";
+                      e.currentTarget.style.height = `${Math.max(44, e.currentTarget.scrollHeight)}px`;
+                    }}
                     onBlur={() => {
-                      const next = headerTitleDraft.trim();
+                      const next = headerTitleDraft.replace(/\s+/g, " ").trim();
                       setEditingHeaderTitle(false);
                       if (next && next !== selected.title) {
                         updateLocalTask(selected.id, { title: next });
@@ -2397,19 +2418,21 @@ export default function App() {
                       }
                     }}
                     onKeyDown={e => {
-                      if (e.key === "Enter") {
+                      if (e.key === "Enter" && !e.shiftKey) {
+                        e.preventDefault();
                         e.currentTarget.blur();
                       } else if (e.key === "Escape") {
                         setEditingHeaderTitle(false);
                       }
                     }}
-                    style={{ width: "100%", fontSize: 15, fontWeight: 600, padding: "2px 6px" }}
+                    style={{ width: "100%", fontSize: 15, fontWeight: 600, lineHeight: 1.35, padding: "4px 7px", resize: "vertical", overflow: "hidden" }}
                     aria-label="Edit ticket title"
                   />
                 ) : (
                   <h2
                     onClick={() => { setHeaderTitleDraft(selected.title); setEditingHeaderTitle(true); }}
-                    title="Click to edit title"
+                    onDoubleClick={() => { setHeaderTitleDraft(selected.title); setEditingHeaderTitle(true); }}
+                    title="Click or double-click to edit title"
                     style={{margin:0, fontSize:16, lineHeight:1.3, wordBreak:"break-word", cursor:"text"}}
                   >{selected.title}</h2>
                 )}
@@ -2701,7 +2724,7 @@ export default function App() {
                   onOpen={selectTask}
                   onKind={kind => patch(selected.id, { kind })}
                 />
-                <div className="field"><label>Title</label><input value={selected.title} onChange={e => updateLocalTask(selected.id, { title: e.target.value })} onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }} onBlur={e => { const next = e.target.value.trim(); if (next) patch(selected.id, { title: next }); }} /></div>
+                <div className="field"><label>Title</label><textarea rows={2} value={selected.title} onChange={e => updateLocalTask(selected.id, { title: e.target.value })} onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); e.currentTarget.blur(); } }} onBlur={e => { const next = e.target.value.replace(/\s+/g, " ").trim(); if (next) { updateLocalTask(selected.id, { title: next }); patch(selected.id, { title: next }); } }} style={{ resize: "vertical", lineHeight: 1.35 }} /></div>
                 <div className="field"><label>Description</label><textarea rows={3} value={selected.description} onChange={e => updateLocalTask(selected.id, { description: e.target.value })} onBlur={e => patch(selected.id,{description:e.target.value})} /></div>
                 <div className="grid2">
                   <div className="field"><label>Repo path</label>

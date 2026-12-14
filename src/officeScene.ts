@@ -75,6 +75,7 @@ export class OfficeSceneController implements OfficeRenderer {
   private viewH = 560;
   private cam: IsoCamera = { originX: 400, originY: 280, scale: 26 };
   private targetCam: IsoCamera = { originX: 400, originY: 280, scale: 26 };
+  private framedScopes = new Set<string>();
   private dirty = true;
 
   private hoveredDeskId: string | null = null;
@@ -89,6 +90,9 @@ export class OfficeSceneController implements OfficeRenderer {
   private bubbleHits: Array<{ desk: OfficeDesk; floor: OfficeFloor; x: number; y: number; w: number; h: number }> = [];
   /** Cached screenshot thumbnails for dominant floating photo bubbles above characters' heads. */
   private screenImgCache = new Map<string, HTMLImageElement | "loading" | "error">();
+  /** Live world positions of characters so desk reassignments animate smoothly as walking instead of jumping. */
+  private agentPos = new Map<string, { x: number; z: number; walking: boolean; dirX: number; dirZ: number }>();
+  private hasWalkingAgents = false;
   /** Interactive pet/wave reaction timestamps (taskId -> performance.now() start ms). */
   private emotes = new Map<string, number>();
   private lastReportedDeskId: string | null = null;
@@ -194,7 +198,6 @@ export class OfficeSceneController implements OfficeRenderer {
 
   /** Attaches or updates per-floor Multi-Repo Factory Production Lines wings across single-floor & HQ Building views. */
   public setFactoryFloors(factories: Record<string, FactoryFloor>, showAllLinks = false) {
-    const hadAny = Object.keys(this.factoryFloors).length > 0;
     const hasAny = Object.keys(factories).length > 0;
     this.factoryFloors = factories;
     this.showAllLinks = showAllLinks;
@@ -205,9 +208,6 @@ export class OfficeSceneController implements OfficeRenderer {
       this.reportCrateHover(null);
     }
     this.dirty = true;
-    if (hadAny !== hasAny && this.visibleFloors.length > 0) {
-      this.resetCamera(this.floors, this.mode, this.activeProjectId);
-    }
   }
 
   /** Computes the world X center of a floor's Factory wing adjoining the right edge of its Office slab. */
@@ -319,14 +319,48 @@ export class OfficeSceneController implements OfficeRenderer {
         desks: [...f.desks].sort((a, b) => (a.x + a.z) - (b.x + b.z)),
       }));
     this.hasAnimatedAgents = this.visibleFloors.some(f => f.desks.some(d => d.occupied));
+
+    // Seed newly visible occupied desks and mark reassigned desks as smoothly walking!
+    const liveKeys = new Set<string>();
+    let anyWalking = false;
+    for (const fl of this.visibleFloors) {
+      for (const d of fl.desks) {
+        if (!d.occupied) continue;
+        const key = `${fl.projectId}:${d.taskId}`;
+        liveKeys.add(key);
+        const cur = this.agentPos.get(key);
+        if (!cur || modeChanged || projectChanged) {
+          this.agentPos.set(key, { x: d.x, z: d.z, walking: false, dirX: 0, dirZ: 0 });
+        } else {
+          const dist = Math.hypot(d.x - cur.x, d.z - cur.z);
+          if (dist > 0.06) {
+            cur.walking = true;
+            cur.dirX = (d.x - cur.x) / dist;
+            cur.dirZ = (d.z - cur.z) / dist;
+            anyWalking = true;
+          }
+        }
+      }
+    }
+    for (const k of this.agentPos.keys()) {
+      if (!liveKeys.has(k)) this.agentPos.delete(k);
+    }
+    this.hasWalkingAgents = anyWalking;
     this.dirty = true;
 
-    if (resetView || modeChanged || projectChanged) {
-      this.resetCamera(floors, mode, activeProjectId);
+    // Only auto-frame the very first time a board/mode is opened (never auto-zoom on refreshes or panel opens).
+    const scopeKey = mode === "tower" ? "tower" : `floor:${activeProjectId}`;
+    if (resetView || !this.framedScopes.has(scopeKey)) {
+      if (this.visibleFloors.length > 0) {
+        this.framedScopes.add(scopeKey);
+        this.resetCamera(floors, mode, activeProjectId);
+      }
     }
   }
 
   private handleResize() {
+    const prevW = this.viewW;
+    const prevH = this.viewH;
     const w = Math.max(1, this.container.clientWidth);
     const h = Math.max(1, this.container.clientHeight);
     this.viewW = w;
@@ -336,8 +370,14 @@ export class OfficeSceneController implements OfficeRenderer {
     this.canvas.height = Math.round(h * dpr);
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     this.ctx.imageSmoothingEnabled = false;
-    if (this.visibleFloors.length > 0) {
-      this.resetCamera(this.floors, this.mode, this.activeProjectId);
+    // Keep the user's current zoom untouched when the ticket panel opens/closes; only gently recenter viewport delta.
+    if (this.framedScopes.size > 0 && prevW > 0 && prevH > 0) {
+      const dx = (w - prevW) / 2;
+      const dy = (h - prevH) / 2;
+      this.cam.originX += dx;
+      this.cam.originY += dy;
+      this.targetCam.originX += dx;
+      this.targetCam.originY += dy;
     }
     this.dirty = true;
   }
@@ -542,148 +582,174 @@ export class OfficeSceneController implements OfficeRenderer {
     }
     drawBox(ctx, cam, dx, floorY + 0.44, dz + 0.68, 0.6, 0.1, 0.54, chair, outline);
 
-    // Occupied desk: diverse, task-adaptive, interactive pixel character
+    // Occupied desk: diverse, task-adaptive, interactive pixel character (walks smoothly between desks!)
     if (desk.occupied) {
       const av = desk.avatar;
       const persona = desk.persona;
       const p = t + hashPhase(desk.taskId);
       const kind = act.kind;
+      const posKey = `${floor.projectId}:${desk.taskId}`;
+      const pos = this.agentPos.get(posKey);
+      const ax = pos ? pos.x : dx;
+      const az = pos ? pos.z : dz;
+      const walking = Boolean(pos?.walking);
       const emoteStart = this.emotes.get(desk.taskId);
       const emoteAge = emoteStart ? (performance.now() - emoteStart) / 1000 : -1;
       const reacting = emoteAge >= 0 && emoteAge < 1.8;
       if (emoteStart && emoteAge >= 1.8) this.emotes.delete(desk.taskId);
 
-      const isTyping = kind === "shell" || kind === "build" || kind === "test" || kind === "edit" || kind === "working";
-      const isThinking = kind === "think" || kind === "search";
+      const isTyping = !walking && (kind === "shell" || kind === "build" || kind === "test" || kind === "edit" || kind === "working");
+      const isThinking = !walking && (kind === "think" || kind === "search");
       const reactJump = reacting ? Math.abs(Math.sin(emoteAge * 10)) * 0.24 : 0;
+      const walkStride = walking ? Math.sin(p * 14) : 0;
+      const walkBounce = walking ? 0.12 + Math.abs(walkStride) * 0.14 : 0;
       const bob =
-        reactJump + (
-          persona.species === "ghost" ? Math.sin(p * 3.2) * 0.12 + 0.14
-            : kind === "waiting" ? Math.abs(Math.sin(p * 6)) * 0.15
-              : isTyping ? Math.abs(Math.sin(p * 10)) * 0.055
-                : isThinking ? Math.sin(p * 3.5) * 0.04
-                  : kind === "plan" ? 0.08
-                    : kind === "limit" ? -0.06
-                      : Math.sin(p * 1.8) * 0.015
+        reactJump + walkBounce + (
+          walking ? 0
+            : persona.species === "ghost" ? Math.sin(p * 3.2) * 0.12 + 0.14
+              : kind === "waiting" ? Math.abs(Math.sin(p * 6)) * 0.15
+                : isTyping ? Math.abs(Math.sin(p * 10)) * 0.055
+                  : isThinking ? Math.sin(p * 3.5) * 0.04
+                    : kind === "plan" ? 0.08
+                      : kind === "limit" ? -0.06
+                        : Math.sin(p * 1.8) * 0.015
         );
 
       const armL =
-        reacting || kind === "waiting" ? 0.48 + Math.sin(p * 10) * 0.16
-          : isTyping ? 0.14 + Math.sin(p * 14) * 0.11
-            : isThinking ? 0.06
-              : 0;
-      const armR =
-        reacting || kind === "waiting" ? 0.48 + Math.cos(p * 10) * 0.16
-          : isTyping ? 0.14 + Math.cos(p * 14) * 0.11
-            : isThinking ? 0.3 + Math.sin(p * 3) * 0.04
-              : kind === "plan" ? 0.36
+        walking ? walkStride * 0.18
+          : reacting || kind === "waiting" ? 0.48 + Math.sin(p * 10) * 0.16
+            : isTyping ? 0.14 + Math.sin(p * 14) * 0.11
+              : isThinking ? 0.06
                 : 0;
+      const armR =
+        walking ? -walkStride * 0.18
+          : reacting || kind === "waiting" ? 0.48 + Math.cos(p * 10) * 0.16
+            : isTyping ? 0.14 + Math.cos(p * 14) * 0.11
+              : isThinking ? 0.3 + Math.sin(p * 3) * 0.04
+                : kind === "plan" ? 0.36
+                  : 0;
       const armReachZ = isTyping && !reacting ? -0.14 : 0;
       const baseY = floorY + 0.54 + bob;
       const sp = persona.species;
 
+      // Subtle trailing pixel dust puffs when walking between desks
+      if (walking && pos && detailed) {
+        const dustPt = isoProject(ax - pos.dirX * 0.36, floorY + 0.08, az + 0.62 - pos.dirZ * 0.36, cam);
+        ctx.save();
+        ctx.fillStyle = this.dark ? "rgba(148,163,184,0.42)" : "rgba(120,113,108,0.34)";
+        ctx.fillRect(dustPt.x - 3, dustPt.y - 2, 5, 4);
+        ctx.restore();
+      }
+
       if (sp === "ghost") {
         // Translucent floating debug spirit (no legs, wavy bottom tail, glowing eyes)
-        drawBox(ctx, cam, dx, baseY + 0.05, dz + 0.6, 0.58, 0.88, 0.46, persona.outfit, outline, 0.84);
-        drawBox(ctx, cam, dx - 0.18, baseY - 0.08, dz + 0.6, 0.16, 0.16, 0.18, persona.outfit, undefined, 0.72);
-        drawBox(ctx, cam, dx + 0.18, baseY - 0.08, dz + 0.6, 0.16, 0.16, 0.18, persona.outfit, undefined, 0.72);
-        drawBox(ctx, cam, dx - 0.34, baseY + 0.28 + armL * 0.6, dz + 0.52 + armReachZ, 0.14, 0.24, 0.14, persona.skin, undefined, 0.8);
-        drawBox(ctx, cam, dx + 0.34, baseY + 0.28 + armR * 0.6, dz + 0.52 + armReachZ, 0.14, 0.24, 0.14, persona.skin, undefined, 0.8);
+        drawBox(ctx, cam, ax, baseY + 0.05, az + 0.6, 0.58, 0.88, 0.46, persona.outfit, outline, 0.84);
+        drawBox(ctx, cam, ax - 0.18, baseY - 0.08, az + 0.6, 0.16, 0.16, 0.18, persona.outfit, undefined, 0.72);
+        drawBox(ctx, cam, ax + 0.18, baseY - 0.08, az + 0.6, 0.16, 0.16, 0.18, persona.outfit, undefined, 0.72);
+        drawBox(ctx, cam, ax - 0.34, baseY + 0.28 + armL * 0.6, az + 0.52 + armReachZ, 0.14, 0.24, 0.14, persona.skin, undefined, 0.8);
+        drawBox(ctx, cam, ax + 0.34, baseY + 0.28 + armR * 0.6, az + 0.52 + armReachZ, 0.14, 0.24, 0.14, persona.skin, undefined, 0.8);
         // Glowing eyes
-        drawBox(ctx, cam, dx - 0.12, baseY + 0.64, dz + 0.36, 0.09, 0.1, 0.05, "#0F172A");
-        drawBox(ctx, cam, dx + 0.12, baseY + 0.64, dz + 0.36, 0.09, 0.1, 0.05, "#0F172A");
+        drawBox(ctx, cam, ax - 0.12, baseY + 0.64, az + 0.36, 0.09, 0.1, 0.05, "#0F172A");
+        drawBox(ctx, cam, ax + 0.12, baseY + 0.64, az + 0.36, 0.09, 0.1, 0.05, "#0F172A");
       } else {
-        // Legs + Torso + Accent chest band
-        drawBox(ctx, cam, dx, floorY + 0.46, dz + 0.42, 0.48, 0.16, 0.36, sp === "robot" ? "#334155" : "#1E293B");
-        drawBox(ctx, cam, dx, baseY, dz + 0.62, 0.54, 0.58, 0.32, persona.outfit, outline);
-        drawBox(ctx, cam, dx, baseY + 0.22, dz + 0.61, 0.3, 0.12, 0.34, persona.accent);
+        // Legs (animated alternating stride when walking, seated lap when at desk) + Torso
+        const legCol = sp === "robot" ? "#334155" : "#1E293B";
+        if (walking) {
+          const swing = walkStride * 0.16;
+          drawBox(ctx, cam, ax - 0.14, floorY + 0.04 + Math.max(0, swing), az + 0.62 + swing, 0.18, 0.52, 0.2, legCol, outline);
+          drawBox(ctx, cam, ax + 0.14, floorY + 0.04 + Math.max(0, -swing), az + 0.62 - swing, 0.18, 0.52, 0.2, legCol, outline);
+        } else {
+          drawBox(ctx, cam, ax, floorY + 0.46, az + 0.42, 0.48, 0.16, 0.36, legCol);
+        }
+        drawBox(ctx, cam, ax, baseY, az + 0.62, 0.54, 0.58, 0.32, persona.outfit, outline);
+        drawBox(ctx, cam, ax, baseY + 0.22, az + 0.61, 0.3, 0.12, 0.34, persona.accent);
 
         // Swishing pixel tail for Cat and Fox!
         if (sp === "cat" || sp === "fox") {
-          const wag = Math.sin(p * (isTyping || reacting ? 9 : 3)) * 0.16;
-          drawBox(ctx, cam, dx + wag, baseY + 0.18, dz + 0.86, 0.14, 0.32, 0.18, persona.skin, outline);
+          const wag = Math.sin(p * (walking || isTyping || reacting ? 9 : 3)) * 0.16;
+          drawBox(ctx, cam, ax + wag, baseY + 0.18, az + 0.86, 0.14, 0.32, 0.18, persona.skin, outline);
           if (sp === "fox") {
-            drawBox(ctx, cam, dx + wag * 1.2, baseY + 0.44, dz + 0.9, 0.15, 0.12, 0.16, "#FFF7ED");
+            drawBox(ctx, cam, ax + wag * 1.2, baseY + 0.44, az + 0.9, 0.15, 0.12, 0.16, "#FFF7ED");
           }
         }
 
         // Left & right arms / paws / wings
         const armColor = sp === "cat" || sp === "fox" || sp === "owl" ? persona.skin : persona.outfit;
-        drawBox(ctx, cam, dx - 0.36, baseY + 0.14 + armL, dz + 0.52 + armReachZ, 0.16, 0.38, 0.16, armColor, outline);
-        drawBox(ctx, cam, dx + 0.36, baseY + 0.14 + armR, dz + 0.52 + armReachZ, 0.16, 0.38, 0.16, armColor, outline);
+        drawBox(ctx, cam, ax - 0.36, baseY + 0.14 + armL, az + 0.52 + armReachZ + (walking ? walkStride * 0.14 : 0), 0.16, 0.38, 0.16, armColor, outline);
+        drawBox(ctx, cam, ax + 0.36, baseY + 0.14 + armR, az + 0.52 + armReachZ - (walking ? walkStride * 0.14 : 0), 0.16, 0.38, 0.16, armColor, outline);
 
         // Plan-ready prop: worker holds up a bright pixel plan sheet
-        if (kind === "plan") {
-          drawBox(ctx, cam, dx + 0.46, baseY + 0.56, dz + 0.42, 0.34, 0.42, 0.05, "#F8FAFC", "#A855F7");
+        if (kind === "plan" && !walking) {
+          drawBox(ctx, cam, ax + 0.46, baseY + 0.56, az + 0.42, 0.34, 0.42, 0.05, "#F8FAFC", "#A855F7");
         }
 
         // Head
         const headY = baseY + 0.58;
-        drawBox(ctx, cam, dx, headY, dz + 0.62, 0.48, 0.44, 0.46, persona.skin, outline);
+        drawBox(ctx, cam, ax, headY, az + 0.62, 0.48, 0.44, 0.46, persona.skin, outline);
 
         if (sp === "cat" || sp === "fox") {
           // Pointy animal ears + cute snout/nose
-          drawBox(ctx, cam, dx - 0.17, headY + 0.42, dz + 0.62, 0.13, 0.18, 0.13, persona.hair, outline);
-          drawBox(ctx, cam, dx + 0.17, headY + 0.42, dz + 0.62, 0.13, 0.18, 0.13, persona.hair, outline);
-          drawBox(ctx, cam, dx, headY + 0.12, dz + 0.38, sp === "fox" ? 0.22 : 0.14, 0.11, 0.12, sp === "fox" ? "#FFF7ED" : "#FDA4AF");
+          drawBox(ctx, cam, ax - 0.17, headY + 0.42, az + 0.62, 0.13, 0.18, 0.13, persona.hair, outline);
+          drawBox(ctx, cam, ax + 0.17, headY + 0.42, az + 0.62, 0.13, 0.18, 0.13, persona.hair, outline);
+          drawBox(ctx, cam, ax, headY + 0.12, az + 0.38, sp === "fox" ? 0.22 : 0.14, 0.11, 0.12, sp === "fox" ? "#FFF7ED" : "#FDA4AF");
         } else if (sp === "owl") {
           // Owl ear tufts + big golden eyes + beak
-          drawBox(ctx, cam, dx - 0.2, headY + 0.42, dz + 0.62, 0.12, 0.14, 0.12, persona.hair, outline);
-          drawBox(ctx, cam, dx + 0.2, headY + 0.42, dz + 0.62, 0.12, 0.14, 0.12, persona.hair, outline);
-          drawBox(ctx, cam, dx - 0.12, headY + 0.22, dz + 0.38, 0.13, 0.13, 0.05, "#FDE047");
-          drawBox(ctx, cam, dx + 0.12, headY + 0.22, dz + 0.38, 0.13, 0.13, 0.05, "#FDE047");
-          drawBox(ctx, cam, dx, headY + 0.11, dz + 0.36, 0.1, 0.09, 0.09, "#F59E0B");
+          drawBox(ctx, cam, ax - 0.2, headY + 0.42, az + 0.62, 0.12, 0.14, 0.12, persona.hair, outline);
+          drawBox(ctx, cam, ax + 0.2, headY + 0.42, az + 0.62, 0.12, 0.14, 0.12, persona.hair, outline);
+          drawBox(ctx, cam, ax - 0.12, headY + 0.22, az + 0.38, 0.13, 0.13, 0.05, "#FDE047");
+          drawBox(ctx, cam, ax + 0.12, headY + 0.22, az + 0.38, 0.13, 0.13, 0.05, "#FDE047");
+          drawBox(ctx, cam, ax, headY + 0.11, az + 0.36, 0.1, 0.09, 0.09, "#F59E0B");
         } else if (sp === "robot") {
           // Glowing LED eye bar + pulsing antenna
-          drawBox(ctx, cam, dx, headY + 0.22, dz + 0.38, 0.38, 0.11, 0.06, isActiveWork ? screenAccent : "#38BDF8");
-          drawBox(ctx, cam, dx, headY + 0.44, dz + 0.62, 0.08, 0.2, 0.08, "#64748B");
-          drawBox(ctx, cam, dx, headY + 0.64, dz + 0.62, 0.16, 0.14, 0.16, isActiveWork ? screenAccent : "#99F6E4");
+          drawBox(ctx, cam, ax, headY + 0.22, az + 0.38, 0.38, 0.11, 0.06, isActiveWork ? screenAccent : "#38BDF8");
+          drawBox(ctx, cam, ax, headY + 0.44, az + 0.62, 0.08, 0.2, 0.08, "#64748B");
+          drawBox(ctx, cam, ax, headY + 0.64, az + 0.62, 0.16, 0.14, 0.16, isActiveWork ? screenAccent : "#99F6E4");
         } else if (sp === "wizard") {
           // Stepped pointy wizard hat with golden band!
-          drawBox(ctx, cam, dx, headY + 0.38, dz + 0.62, 0.68, 0.08, 0.66, "#312E81", outline);
-          drawBox(ctx, cam, dx, headY + 0.46, dz + 0.62, 0.44, 0.1, 0.44, "#FACC15");
-          drawBox(ctx, cam, dx, headY + 0.56, dz + 0.62, 0.36, 0.24, 0.36, "#4F46E5", outline);
-          drawBox(ctx, cam, dx, headY + 0.8, dz + 0.64, 0.2, 0.2, 0.2, "#6366F1", outline);
+          drawBox(ctx, cam, ax, headY + 0.38, az + 0.62, 0.68, 0.08, 0.66, "#312E81", outline);
+          drawBox(ctx, cam, ax, headY + 0.46, az + 0.62, 0.44, 0.1, 0.44, "#FACC15");
+          drawBox(ctx, cam, ax, headY + 0.56, az + 0.62, 0.36, 0.24, 0.36, "#4F46E5", outline);
+          drawBox(ctx, cam, ax, headY + 0.8, az + 0.64, 0.2, 0.2, 0.2, "#6366F1", outline);
         } else {
           // Diverse human hairstyles!
-          drawBox(ctx, cam, dx, headY + 0.36, dz + 0.62, 0.52, 0.14, 0.5, persona.hair, outline);
+          drawBox(ctx, cam, ax, headY + 0.36, az + 0.62, 0.52, 0.14, 0.5, persona.hair, outline);
           if (persona.hairStyle === "ponytail") {
-            drawBox(ctx, cam, dx, headY + 0.08, dz + 0.9, 0.22, 0.38, 0.18, persona.hair, outline);
+            drawBox(ctx, cam, ax, headY + 0.08, az + 0.9, 0.22, 0.38, 0.18, persona.hair, outline);
           } else if (persona.hairStyle === "bob") {
-            drawBox(ctx, cam, dx - 0.26, headY + 0.08, dz + 0.64, 0.1, 0.32, 0.44, persona.hair, outline);
-            drawBox(ctx, cam, dx + 0.26, headY + 0.08, dz + 0.64, 0.1, 0.32, 0.44, persona.hair, outline);
+            drawBox(ctx, cam, ax - 0.26, headY + 0.08, az + 0.64, 0.1, 0.32, 0.44, persona.hair, outline);
+            drawBox(ctx, cam, ax + 0.26, headY + 0.08, az + 0.64, 0.1, 0.32, 0.44, persona.hair, outline);
           } else if (persona.hairStyle === "afro") {
-            drawBox(ctx, cam, dx, headY + 0.36, dz + 0.64, 0.66, 0.3, 0.64, persona.hair, outline);
+            drawBox(ctx, cam, ax, headY + 0.36, az + 0.64, 0.66, 0.3, 0.64, persona.hair, outline);
           } else if (persona.hairStyle === "bun") {
-            drawBox(ctx, cam, dx, headY + 0.5, dz + 0.72, 0.22, 0.18, 0.22, persona.hair, outline);
+            drawBox(ctx, cam, ax, headY + 0.5, az + 0.72, 0.22, 0.18, 0.22, persona.hair, outline);
           } else if (persona.hairStyle === "curly") {
-            drawBox(ctx, cam, dx, headY + 0.42, dz + 0.62, 0.58, 0.2, 0.56, persona.hair, outline);
+            drawBox(ctx, cam, ax, headY + 0.42, az + 0.62, 0.58, 0.2, 0.56, persona.hair, outline);
           }
           if (persona.glasses) {
-            drawBox(ctx, cam, dx, headY + 0.22, dz + 0.38, 0.38, 0.08, 0.06, "#1E293B");
+            drawBox(ctx, cam, ax, headY + 0.22, az + 0.38, 0.38, 0.08, 0.06, "#1E293B");
           }
           // Harness signature accessory on human teammates
           if (av.accessory === "antenna") {
-            drawBox(ctx, cam, dx, headY + 0.52, dz + 0.62, 0.08, 0.2, 0.08, "#38BDF8");
-            drawBox(ctx, cam, dx, headY + 0.72, dz + 0.62, 0.14, 0.12, 0.14, isActiveWork ? screenAccent : "#E0F2FE");
+            drawBox(ctx, cam, ax, headY + 0.52, az + 0.62, 0.08, 0.2, 0.08, "#38BDF8");
+            drawBox(ctx, cam, ax, headY + 0.72, az + 0.62, 0.14, 0.12, 0.14, isActiveWork ? screenAccent : "#E0F2FE");
           } else if (av.accessory === "headphones") {
-            drawBox(ctx, cam, dx - 0.28, headY + 0.14, dz + 0.62, 0.08, 0.2, 0.18, av.accent);
-            drawBox(ctx, cam, dx + 0.28, headY + 0.14, dz + 0.62, 0.08, 0.2, 0.18, av.accent);
+            drawBox(ctx, cam, ax - 0.28, headY + 0.14, az + 0.62, 0.08, 0.2, 0.18, av.accent);
+            drawBox(ctx, cam, ax + 0.28, headY + 0.14, az + 0.62, 0.08, 0.2, 0.18, av.accent);
           } else if (av.accessory === "visor" && !persona.glasses) {
-            drawBox(ctx, cam, dx, headY + 0.26, dz + 0.4, 0.52, 0.1, 0.12, av.accent);
+            drawBox(ctx, cam, ax, headY + 0.26, az + 0.4, 0.52, 0.1, 0.12, av.accent);
           }
         }
       }
 
-      // Chair backrest behind seated avatar (skip for floating Ghost!)
-      if (sp !== "ghost") {
+      // Chair backrest stays anchored at the desk (skip for floating Ghost while seated)
+      if (sp !== "ghost" || walking) {
         drawBox(ctx, cam, dx, floorY + 0.54, dz + 0.9, 0.58, 0.56, 0.1, chair, outline);
       }
 
       // Interactive rising pixel emote when petted/waved at!
       if (reacting) {
         const rise = emoteAge * 0.8;
-        const ePt = isoProject(dx + 0.32, floorY + 2.1 + rise, dz + 0.35, cam);
+        const ePt = isoProject(ax + 0.32, floorY + 2.1 + rise, az + 0.35, cam);
         ctx.save();
         ctx.globalAlpha = Math.max(0, 1 - emoteAge / 1.8);
         ctx.font = `700 ${Math.max(12, Math.round(cam.scale * 0.52))}px sans-serif`;
@@ -692,17 +758,17 @@ export class OfficeSceneController implements OfficeRenderer {
         ctx.restore();
       }
 
-      // Floating live notification / dominant screenshot picture / action bubble (clickable!)
+      // Floating live notification / dominant screenshot picture / walking / action bubble (clickable!)
       const notif = desk.notification;
       const isNewScreen = notif?.kind === "screens";
       const screenIdForBubble = isNewScreen
         ? (notif?.screenId || desk.cardScreenId || null)
-        : (!notif && desk.cardScreenId ? desk.cardScreenId : null);
-      const bubbleAccent = notif ? notif.color : screenIdForBubble ? "#06B6D4" : screenAccent;
-      const showBubble = Boolean(notif) || Boolean(screenIdForBubble) || (kind !== "idle" && kind !== "empty");
+        : (!notif && !walking && desk.cardScreenId ? desk.cardScreenId : null);
+      const bubbleAccent = notif ? notif.color : walking ? "#38BDF8" : screenIdForBubble ? "#06B6D4" : screenAccent;
+      const showBubble = walking || Boolean(notif) || Boolean(screenIdForBubble) || (kind !== "idle" && kind !== "empty");
       if (showBubble) {
-        const pulseY = floorY + 2.24 + Math.sin(p * (notif?.kind === "approval" || kind === "waiting" || kind === "limit" ? 6 : 3.5)) * 0.1;
-        const bPt = isoProject(dx, pulseY, dz + 0.35, cam);
+        const pulseY = floorY + 2.24 + walkBounce + Math.sin(p * (notif?.kind === "approval" || kind === "waiting" || kind === "limit" ? 6 : 3.5)) * 0.1;
+        const bPt = isoProject(ax, pulseY, az + 0.35, cam);
         if (detailed && screenIdForBubble) {
           // Dominant Polaroid-style floating screenshot frame right above the character's head!
           const img = this.getScreenImage(screenIdForBubble);
@@ -713,8 +779,8 @@ export class OfficeSceneController implements OfficeRenderer {
           const headerH = isNewScreen ? 14 : 0;
           const fw = imgW + pad * 2;
           const fh = imgH + pad * 2 + headerH;
-          const fx = Math.round(bPt.x - fw / 2);
-          const fy = Math.round(bPt.y - fh - 4);
+          const fx = Math.max(8, Math.min(this.viewW - fw - 8, Math.round(bPt.x - fw / 2)));
+          const fy = Math.max(8, Math.min(this.viewH - fh - 14, Math.round(bPt.y - fh - 4)));
 
           ctx.save();
           // Subtle drop shadow so the screenshot pops right above the character's head
@@ -779,16 +845,16 @@ export class OfficeSceneController implements OfficeRenderer {
 
           this.bubbleHits.push({ desk, floor, x: fx - 3, y: fy - 3, w: fw + 6, h: fh + 10 });
         } else if (detailed) {
-          const dots = !notif && (isTyping || isThinking) ? ".".repeat((Math.floor(p * 3) % 3) + 1) : "";
-          const label = notif ? notif.badge : `${act.badge}${dots}`;
+          const dots = !notif && (walking || isTyping || isThinking) ? ".".repeat((Math.floor(p * 3) % 3) + 1) : "";
+          const label = notif ? notif.badge : walking ? `🚶 Moving${dots}` : `${act.badge}${dots}`;
           ctx.save();
           const fontSize = Math.max(9, Math.min(12, Math.round(cam.scale * 0.38)));
           ctx.font = `600 ${fontSize}px monospace`;
           const padX = 7;
           const tw = ctx.measureText(label).width + padX * 2 + 8;
           const bh = fontSize + 8;
-          const bx = Math.round(bPt.x - tw / 2);
-          const by = Math.round(bPt.y - bh);
+          const bx = Math.max(8, Math.min(this.viewW - tw - 8, Math.round(bPt.x - tw / 2)));
+          const by = Math.max(8, Math.min(this.viewH - bh - 12, Math.round(bPt.y - bh)));
 
           // Crisp retro speech pill with colored accent border & pointer triangle
           ctx.fillStyle = this.dark ? "rgba(18, 22, 30, 0.95)" : "rgba(255, 253, 250, 0.97)";
@@ -968,18 +1034,49 @@ export class OfficeSceneController implements OfficeRenderer {
     this.dirty = false;
   }
 
+  /** Advances walking workers smoothly toward their newly assigned desks. */
+  private stepAgents(dt: number) {
+    if (!this.hasWalkingAgents) return;
+    const speed = 3.2; // world units per second
+    const maxStep = speed * dt;
+    let stillWalking = false;
+    for (const fl of this.visibleFloors) {
+      for (const d of fl.desks) {
+        if (!d.occupied) continue;
+        const pos = this.agentPos.get(`${fl.projectId}:${d.taskId}`);
+        if (!pos || !pos.walking) continue;
+        const dx = d.x - pos.x;
+        const dz = d.z - pos.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist <= maxStep + 0.04) {
+          pos.x = d.x;
+          pos.z = d.z;
+          pos.walking = false;
+        } else {
+          pos.dirX = dx / dist;
+          pos.dirZ = dz / dist;
+          pos.x += pos.dirX * maxStep;
+          pos.z += pos.dirZ * maxStep;
+          stillWalking = true;
+        }
+      }
+    }
+    this.hasWalkingAgents = stillWalking;
+  }
+
   private loop = (nowMs: number) => {
     if (this.disposed) return;
     this.rafId = requestAnimationFrame(this.loop);
     if (document.hidden) return;
 
     const hasFactoryAnim = this.visibleFloors.some(f => Boolean(this.factoryFloors[f.projectId]));
-    const moving = this.isCameraMoving() || this.emotes.size > 0;
+    const moving = this.isCameraMoving() || this.emotes.size > 0 || this.hasWalkingAgents;
     if (this.dirty || moving) {
-      // Full 60 FPS responsiveness while panning, zooming, or hovering
+      // Full 60 FPS responsiveness while panning, zooming, hovering, or walking between desks
       const dt = Math.min(0.1, (nowMs - this.lastFrameMs) / 1000 || 0.016);
       this.lastFrameMs = nowMs;
-      if (this.hasAnimatedAgents || hasFactoryAnim) this.animTime += dt;
+      if (this.hasAnimatedAgents || hasFactoryAnim || this.hasWalkingAgents) this.animTime += dt;
+      this.stepAgents(dt);
       this.render();
       return;
     }
@@ -1003,6 +1100,10 @@ export class OfficeSceneController implements OfficeRenderer {
   private hitTestCrate(x: number, y: number): CrateHit | null {
     for (let i = this.crateHits.length - 1; i >= 0; i--) {
       const h = this.crateHits[i];
+      if (h.labelRect) {
+        const r = h.labelRect;
+        if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) return h;
+      }
       if (Math.hypot(x - h.x, y - h.y) <= h.r) return h;
     }
     return null;

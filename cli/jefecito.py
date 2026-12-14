@@ -154,6 +154,10 @@ def init(conn):
         conn.execute("ALTER TABLE tasks ADD COLUMN parent_id TEXT")
     if "position" not in tcols:
         conn.execute("ALTER TABLE tasks ADD COLUMN position INTEGER NOT NULL DEFAULT 0")
+    if "preferred_harness" not in tcols:
+        conn.execute("ALTER TABLE tasks ADD COLUMN preferred_harness TEXT NOT NULL DEFAULT ''")
+    if "preferred_model" not in tcols:
+        conn.execute("ALTER TABLE tasks ADD COLUMN preferred_model TEXT NOT NULL DEFAULT ''")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_id)")
     conn.executescript("""
     CREATE TABLE IF NOT EXISTS deployments (
@@ -334,9 +338,11 @@ def cmd_add(args):
     repo = args.repo or ""
     if repo:
         conn.execute("INSERT OR IGNORE INTO project_paths(project_id,path,created_at) VALUES(?,?,?)", (pid, repo, ts))
-    conn.execute("""INSERT INTO tasks(id,project_id,title,description,status,priority,kind,repo_path,branch,owner,source_harness,session_id,acceptance,notes,claimed_by,lease_expires_at,created_at,updated_at,started_at,completed_at)
-                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'',NULL,?,?,?,?)""",
-                 (tid,pid,args.title,args.description or "",status,priority,args.kind,repo,args.branch or "",args.owner or "",args.harness,args.session or "",args.acceptance or "",args.notes or "",ts,ts, ts if status=="in_progress" else None, ts if any(x["key"]==status and x["is_done"] for x in project_statuses(conn,pid)) else None))
+    assign_h = (getattr(args, "assign_harness", None) or "").strip()
+    assign_m = (getattr(args, "assign_model", None) or "").strip()
+    conn.execute("""INSERT INTO tasks(id,project_id,title,description,status,priority,kind,repo_path,branch,owner,source_harness,preferred_harness,preferred_model,session_id,acceptance,notes,claimed_by,lease_expires_at,created_at,updated_at,started_at,completed_at)
+                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'',NULL,?,?,?,?)""",
+                 (tid,pid,args.title,args.description or "",status,priority,args.kind,repo,args.branch or "",args.owner or "",args.harness,assign_h,assign_m,args.session or "",args.acceptance or "",args.notes or "",ts,ts, ts if status=="in_progress" else None, ts if any(x["key"]==status and x["is_done"] for x in project_statuses(conn,pid)) else None))
     if parent:
         conn.execute("UPDATE tasks SET parent_id=?, position=? WHERE id=?", (parent, next_child_position(conn, parent), tid))
     log_event(conn, tid, "created", None, status, args.actor, args.harness, f"parent: {parent}" if parent else "")
@@ -1029,7 +1035,7 @@ def main():
         sp.add_argument("--actor", default=os.environ.get("JEFECITO_ACTOR","agent"))
         sp.add_argument("--harness", default=os.environ.get("JEFECITO_HARNESS","cli"))
         sp.add_argument("--session", default=os.environ.get("JEFECITO_SESSION",""))
-    a=sub.add_parser("add"); a.add_argument("title"); a.add_argument("--description"); a.add_argument("--status", default="backlog"); a.add_argument("--priority", default="normal", help="urgent, high, normal or low (P0-P3 also work)"); a.add_argument("--kind", default="task"); a.add_argument("--project"); a.add_argument("--repo"); a.add_argument("--branch"); a.add_argument("--owner"); a.add_argument("--acceptance"); a.add_argument("--notes"); a.add_argument("--parent", help="create as a child of this ticket (epic)"); common(a); a.set_defaults(fn=cmd_add)
+    a=sub.add_parser("add"); a.add_argument("title"); a.add_argument("--description"); a.add_argument("--status", default="backlog"); a.add_argument("--priority", default="normal", help="urgent, high, normal or low (P0-P3 also work)"); a.add_argument("--kind", default="task"); a.add_argument("--project"); a.add_argument("--repo"); a.add_argument("--branch"); a.add_argument("--owner"); a.add_argument("--acceptance"); a.add_argument("--notes"); a.add_argument("--parent", help="create as a child of this ticket (epic)"); a.add_argument("--assign-harness", help="target harness for this ticket (e.g. local, agy, claude, codex, opencode, grok)"); a.add_argument("--assign-model", help="optional local model for local/ollama harness (e.g. qwen2.5-coder:3b)"); common(a); a.set_defaults(fn=cmd_add)
     l=sub.add_parser("list"); l.add_argument("--status"); l.add_argument("--project"); l.add_argument("--repo"); l.add_argument("-q"); l.add_argument("--parent", help="only direct children of this ticket"); l.add_argument("--format", choices=["json","text"], default="text"); l.set_defaults(fn=cmd_list)
     n=sub.add_parser("next"); n.add_argument("--project"); n.add_argument("--repo"); n.add_argument("--epic", help="only tickets under this epic"); n.add_argument("--format", choices=["json","text"], default="text"); n.set_defaults(fn=cmd_next)
     mv=sub.add_parser("move", help="set or clear a ticket's parent epic"); mv.add_argument("id"); mv.add_argument("--parent", required=True, help="parent ticket ID, or 'none' to clear"); mv.add_argument("--direct-db", action="store_true"); common(mv); mv.set_defaults(fn=cmd_move)

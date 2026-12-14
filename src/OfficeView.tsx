@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { CSSProperties, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
 import type { HoverCrateInfo } from "./factoryScene";
 import { buildFactoryFloor, FactoryFloor } from "./factoryState";
@@ -302,13 +302,6 @@ export default function OfficeView({
     }
   }, [floors, factoryFloorsByProject, showAllLinks, mode, activeProjectId, theme, dayPhase, selectedTaskId]);
 
-  const framedRef = useRef(false);
-  useEffect(() => {
-    if (!ctrlRef.current || floors.length === 0 || framedRef.current) return;
-    framedRef.current = true;
-    ctrlRef.current.resetCamera(floors, mode, activeProjectId);
-  }, [floors, mode, activeProjectId]);
-
   const totals = useMemo(() => {
     const scopeFloors = mode === "tower" ? floors : activeFloor ? [activeFloor] : [];
     return scopeFloors.reduce(
@@ -323,6 +316,24 @@ export default function OfficeView({
       { occupied: 0, reserved: 0, working: 0, waiting: 0, plan: 0, limit: 0 },
     );
   }, [floors, activeFloor, mode]);
+
+  /** Keeps worker and crate hover cards strictly inside the 3D stage, flipping upward when near the bottom. */
+  const tooltipStyle = (x: number, y: number): CSSProperties => {
+    const stageW = officeHostRef.current?.clientWidth || 800;
+    const stageH = officeHostRef.current?.clientHeight || 520;
+    const cardW = 280;
+    const pad = 12;
+    const left = x + 16 + cardW <= stageW - pad
+      ? Math.max(pad, x + 16)
+      : Math.max(pad, Math.min(stageW - cardW - pad, x - cardW - 16));
+    const lowerHalf = y > stageH * 0.5;
+    if (lowerHalf) {
+      const bottom = Math.max(pad, Math.min(stageH - 120, stageH - y - 14));
+      return { left, bottom, maxHeight: Math.max(120, stageH - bottom - pad) };
+    }
+    const top = Math.max(pad, Math.min(stageH - 120, y - 18));
+    return { left, top, maxHeight: Math.max(120, stageH - top - pad) };
+  };
 
   return (
     <div className="office-shell">
@@ -397,19 +408,28 @@ export default function OfficeView({
           </>
         )}
 
-        <button
-          type="button"
-          className="ghost"
-          style={{ padding: "3px 8px", fontSize: 11 }}
-          onClick={() => {
-            const next: PersonaStyleMode = personaMode === "mixed" ? "humans" : "mixed";
-            setPersonaMode(next);
-            try { localStorage.setItem(PERSONA_MODE_KEY, next); } catch { /* ignore */ }
-          }}
-          title="Switch between task-adaptive characters (diverse humans, cats, foxes, owls, robots, ghosts, wizards) or diverse humans only"
-        >
-          {personaMode === "mixed" ? "🐱 Mixed cast" : "🧑‍💻 Humans only"}
-        </button>
+        <div className="seg-toggle" role="group" aria-label="3D character cast style" title="Switch between task-adaptive characters (diverse humans, cats, foxes, owls, robots, ghosts, wizards) or diverse humans only">
+          <button
+            type="button"
+            className={personaMode === "mixed" ? "active" : ""}
+            onClick={() => {
+              setPersonaMode("mixed");
+              try { localStorage.setItem(PERSONA_MODE_KEY, "mixed"); } catch { /* ignore */ }
+            }}
+          >
+            🐱 Mixed
+          </button>
+          <button
+            type="button"
+            className={personaMode === "humans" ? "active" : ""}
+            onClick={() => {
+              setPersonaMode("humans");
+              try { localStorage.setItem(PERSONA_MODE_KEY, "humans"); } catch { /* ignore */ }
+            }}
+          >
+            🧑‍💻 Humans
+          </button>
+        </div>
         <label className="office-check">
           <input type="checkbox" checked={includeReserved} onChange={e => setIncludeReserved(e.target.checked)} />
           In-Progress ({totals.reserved})
@@ -479,10 +499,8 @@ export default function OfficeView({
         {hover && (
           <div
             className="office-tooltip office-tooltip-interactive"
-            style={{
-              left: Math.min((officeHostRef.current?.clientWidth || 800) - 295, Math.max(12, hover.x + 16)),
-              top: Math.max(12, hover.y - 18),
-            }}
+            style={tooltipStyle(hover.x, hover.y)}
+            onWheel={e => e.stopPropagation()}
           >
             <div className="office-tooltip-head">
               <span className="mono" style={{ fontWeight: 700 }}>{hover.desk.taskId}</span>
@@ -542,11 +560,9 @@ export default function OfficeView({
         {/* Live Factory crate hover card (right on the same unified 3D floor!) */}
         {!hover && crateHover && (
           <div
-            className="office-tooltip"
-            style={{
-              left: Math.min((officeHostRef.current?.clientWidth || 800) - 295, Math.max(12, crateHover.x + 16)),
-              top: Math.max(12, crateHover.y - 18),
-            }}
+            className="office-tooltip office-tooltip-interactive"
+            style={tooltipStyle(crateHover.x, crateHover.y)}
+            onWheel={e => e.stopPropagation()}
           >
             <div className="office-tooltip-head">
               <span className="mono" style={{ fontWeight: 700, color: crateHover.crate.color }}>{crateHover.crate.taskId}</span>

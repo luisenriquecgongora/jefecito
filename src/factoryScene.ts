@@ -24,6 +24,7 @@ export interface CrateHit {
   x: number;
   y: number;
   r: number;
+  labelRect?: { x: number; y: number; w: number; h: number };
 }
 
 export interface RenderFactoryZoneParams {
@@ -170,50 +171,79 @@ function drawCloudPad(
   ctx.stroke();
   ctx.restore();
 
-  // Fluffy 3D voxel cloud sculpture floating gently in mid-air
-  const floatBob = Math.sin(t * 1.35 + st.index * 1.1 + line.lineIndex * 0.7) * 0.08;
+  // True puffy 3D Cloud shape hovering smoothly over the local stage (no floating square!)
+  const floatBob = Math.sin(t * 1.35 + st.index * 1.1 + line.lineIndex * 0.7) * 0.09;
   const cy = cloudY + floatBob;
+  const cPt = isoProject(sx, cy, line.z, cam);
+  const s = cam.scale;
+
   const puffShadow = st.isCloudOnly
-    ? (dark ? "#0284C7" : "#7DD3FC")
-    : (dark ? "#64748B" : "#CBD5E1");
+    ? (dark ? "#0369A1" : "#38BDF8")
+    : (dark ? "#475569" : "#94A3B8");
   const puffMid = st.isCloudOnly
-    ? (dark ? "#38BDF8" : "#BAE6FD")
-    : (dark ? "#CBD5E1" : "#F8FAFC");
+    ? (dark ? "#0EA5E9" : "#BAE6FD")
+    : (dark ? "#CBD5E1" : "#F1F5F9");
   const puffTop = st.isCloudOnly
-    ? (dark ? "#7DD3FC" : "#E0F2FE")
-    : (dark ? "#E2E8F0" : "#FFFFFF");
-  const outline = dark ? "rgba(186,230,253,0.5)" : "rgba(14,165,233,0.38)";
+    ? (dark ? "#7DD3FC" : "#F0F9FF")
+    : (dark ? "#F1F5F9" : "#FFFFFF");
+  const rimCol = st.isCloudOnly
+    ? (dark ? "#38BDF8" : "#0284C7")
+    : (dark ? "rgba(186,230,253,0.75)" : "rgba(14,165,233,0.48)");
 
-  // Lower sculpted cloud under-belly puffs (back-to-front)
-  drawBox(ctx, cam, sx - 0.65, cy - 0.34, line.z - 0.35, 1.1, 0.28, 1.0, puffShadow, undefined, 0.72);
-  drawBox(ctx, cam, sx + 0.55, cy - 0.34, line.z - 0.2, 1.15, 0.26, 1.05, puffShadow, undefined, 0.72);
-  drawBox(ctx, cam, sx - 0.1, cy - 0.38, line.z + 0.35, 1.35, 0.3, 1.0, puffShadow, undefined, 0.75);
+  // Fluffy overlapping elliptical cloud lobes relative to the projected cloud center
+  const lobes: Array<[number, number, number, number]> = [
+    [-1.12, 0.08, 0.74, 0.44],  // far-left puff
+    [-0.56, -0.22, 0.82, 0.56], // upper-left billow
+    [0.08, -0.32, 0.94, 0.62],  // tall center crown billow
+    [0.74, -0.14, 0.78, 0.50],  // upper-right billow
+    [1.16, 0.12, 0.68, 0.42],   // far-right puff
+    [-0.36, 0.24, 0.88, 0.40],  // front-left cushion
+    [0.44, 0.24, 0.88, 0.40],   // front-right cushion
+  ];
 
-  // Billowing middle voxel cloud lobes sticking out on all 4 sides for an unmistakable 3D cloud shape
-  drawBox(ctx, cam, sx - 1.05, cy - 0.16, line.z - 0.12, 0.95, 0.34, 1.15, puffMid, outline, 0.88);
-  drawBox(ctx, cam, sx + 1.02, cy - 0.14, line.z + 0.08, 0.95, 0.34, 1.12, puffMid, outline, 0.88);
-  drawBox(ctx, cam, sx - 0.18, cy - 0.18, line.z - 0.85, 1.45, 0.32, 0.75, puffMid, outline, 0.86);
-  drawBox(ctx, cam, sx + 0.12, cy - 0.16, line.z + 0.82, 1.48, 0.34, 0.78, puffMid, outline, 0.9);
-
-  // Bright sunlit cloud dome + landing pad deck
-  drawBox(ctx, cam, sx, cy - 0.06, line.z, 2.28, 0.22, 1.88, puffTop, outline, 0.95);
-  // Extra tiny decorative top-corner cloud puff & drifting wisp
-  if (cam.scale >= 11) {
-    drawBox(ctx, cam, sx - 0.92, cy + 0.1, line.z - 0.62, 0.52, 0.24, 0.52, puffTop, outline, 0.9);
-    drawBox(ctx, cam, sx + 0.88, cy + 0.08, line.z - 0.58, 0.44, 0.2, 0.44, puffTop, outline, 0.88);
+  ctx.save();
+  // 1. Soft 3D cloud underside shadow belly
+  ctx.fillStyle = puffShadow;
+  ctx.globalAlpha = dark ? 0.82 : 0.62;
+  for (const [ox, oy, rx, ry] of lobes) {
+    ctx.beginPath();
+    ctx.ellipse(cPt.x + ox * s, cPt.y + (oy + 0.24) * s, rx * s, ry * s, 0, 0, Math.PI * 2);
+    ctx.fill();
   }
 
-  // Crisp ☁ Cloud emblem anchored at the front edge of the 3D cloud
-  if (cam.scale >= 9) {
-    const iconPt = isoProject(sx + 0.78, cy + 0.06, line.z + 0.82, cam);
-    ctx.save();
-    ctx.font = `700 ${Math.max(10, Math.min(15, Math.round(cam.scale * 0.48)))}px sans-serif`;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillStyle = st.isCloudOnly ? "#0284C7" : (dark ? "#38BDF8" : "#0EA5E9");
-    ctx.fillText("☁", iconPt.x, iconPt.y);
-    ctx.restore();
+  // 2. Crisp sky-blue outer silhouette contour (drawn slightly larger behind the white puffs)
+  ctx.fillStyle = rimCol;
+  ctx.globalAlpha = 0.92;
+  const pad = Math.max(1.5, s * 0.075);
+  for (const [ox, oy, rx, ry] of lobes) {
+    ctx.beginPath();
+    ctx.ellipse(cPt.x + ox * s, cPt.y + oy * s, rx * s + pad, ry * s + pad, 0, 0, Math.PI * 2);
+    ctx.fill();
   }
+
+  // 3. Seamless mid-tone fluffy cloud body (no internal seam lines)
+  ctx.fillStyle = puffMid;
+  ctx.globalAlpha = 0.98;
+  for (const [ox, oy, rx, ry] of lobes) {
+    ctx.beginPath();
+    ctx.ellipse(cPt.x + ox * s, cPt.y + oy * s, rx * s, ry * s, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // 4. Sunlit plush top billows so the cloud feels rounded & 3D
+  ctx.fillStyle = puffTop;
+  ctx.globalAlpha = 0.96;
+  for (const [ox, oy, rx, ry] of [
+    [-0.56, -0.24, 0.68, 0.42],
+    [0.08, -0.34, 0.78, 0.48],
+    [0.72, -0.16, 0.64, 0.38],
+    [-0.08, 0.04, 1.05, 0.34],
+  ] as const) {
+    ctx.beginPath();
+    ctx.ellipse(cPt.x + ox * s, cPt.y + oy * s, rx * s, ry * s, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
 
   if ((hasUnpushed || hasPull) && cam.scale >= 12) {
     const midX = (beamTop.x + beamBot.x) / 2;
@@ -262,7 +292,7 @@ function drawCrate(
   drawBox(ctx, cam, cx + beltSlide, cy + 0.62 + bob, crate.z, 0.22, 0.03, 0.78, "#FEF3C7");
 
   const centerPt = isoProject(cx + beltSlide, cy + 0.38 + bob, crate.z, cam);
-  crateHits.push({ crate, projectId, x: centerPt.x, y: centerPt.y, r: Math.max(12, cam.scale * 0.55) });
+  const hitEntry: CrateHit = { crate, projectId, x: centerPt.x, y: centerPt.y, r: Math.max(15, cam.scale * 0.72) };
 
   if (cam.scale >= 12 || isSelected) {
     const shortId = crate.taskId.length > 10 ? crate.taskId.slice(-6) : crate.taskId;
@@ -272,17 +302,22 @@ function drawCrate(
     const label = isSelected ? `▶ ${shortId}` : shortId;
     const tw = ctx.measureText(label).width + 8;
     const ty = centerPt.y - Math.max(12, cam.scale * 0.6);
+    const lx = centerPt.x - tw / 2;
+    const ly = ty - fs / 2 - 2;
+    const lh = fs + 4;
     ctx.fillStyle = isSelected ? "#EA6A35" : isHovered || isSibling ? crate.color : (dark ? "rgba(15,23,42,0.9)" : "rgba(255,253,250,0.94)");
     ctx.strokeStyle = isSelected ? "#FFFFFF" : crate.color;
     ctx.lineWidth = isHovered || isSibling ? 2 : 1;
-    ctx.fillRect(centerPt.x - tw / 2, ty - fs / 2 - 2, tw, fs + 4);
-    ctx.strokeRect(centerPt.x - tw / 2, ty - fs / 2 - 2, tw, fs + 4);
+    ctx.fillRect(lx, ly, tw, lh);
+    ctx.strokeRect(lx, ly, tw, lh);
     ctx.fillStyle = isHovered || isSibling ? "#FFFFFF" : (dark ? "#F8FAFC" : "#1F2328");
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText(label, centerPt.x, ty + 0.5);
     ctx.restore();
+    hitEntry.labelRect = { x: lx - 3, y: ly - 3, w: tw + 6, h: lh + 6 };
   }
+  crateHits.push(hitEntry);
 }
 
 /**

@@ -19,6 +19,123 @@ use tauri::{AppHandle, Emitter};
 
 use crate::{logger, ptyd};
 
+/// Active DEC private modes seen in a shell's output stream (alt screen, mouse reporting,
+/// bracketed paste, application cursor keys). Kept apart from the 512 KB byte ring so a
+/// reattached terminal still knows how to route mouse wheel and paste events after heavy TUI output.
+#[derive(Default, Debug, Clone, PartialEq, Eq)]
+pub struct TerminalModes {
+    pub alt_screen: bool,
+    pub app_cursor: bool,
+    pub mouse_protocol: Option<u16>,
+    pub mouse_encoding: Option<u16>,
+    pub send_focus: bool,
+    pub bracketed_paste: bool,
+    carry: String,
+}
+
+impl TerminalModes {
+    pub fn feed(&mut self, chunk: &str) {
+        let owned;
+        let bytes = if self.carry.is_empty() {
+            chunk.as_bytes()
+        } else {
+            owned = format!("{}{}", self.carry, chunk);
+            self.carry.clear();
+            owned.as_bytes()
+        };
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] != 0x1b {
+                i += 1;
+                continue;
+            }
+            if i + 1 == bytes.len() {
+                self.carry.push('\x1b');
+                break;
+            }
+            if bytes[i + 1] == b'c' {
+                // RIS (full terminal reset) clears every private mode.
+                *self = TerminalModes::default();
+                i += 2;
+                continue;
+            }
+            if bytes[i + 1] != b'[' {
+                i += 1;
+                continue;
+            }
+            if i + 2 == bytes.len() {
+                self.carry.push_str("\x1b[");
+                break;
+            }
+            if bytes[i + 2] != b'?' {
+                i += 2;
+                continue;
+            }
+            let mut j = i + 3;
+            while j < bytes.len() && (bytes[j].is_ascii_digit() || bytes[j] == b';') {
+                j += 1;
+            }
+            if j == bytes.len() {
+                if j - i <= 64 {
+                    if let Ok(s) = std::str::from_utf8(&bytes[i..j]) {
+                        self.carry.push_str(s);
+                    }
+                }
+                break;
+            }
+            if bytes[j] == b'h' || bytes[j] == b'l' {
+                let enable = bytes[j] == b'h';
+                if let Ok(params) = std::str::from_utf8(&bytes[i + 3..j]) {
+                    for part in params.split(';') {
+                        if let Ok(code) = part.parse::<u16>() {
+                            self.apply_dec_private(code, enable);
+                        }
+                    }
+                }
+                i = j + 1;
+            } else {
+                i = j;
+            }
+        }
+    }
+
+    fn apply_dec_private(&mut self, code: u16, enable: bool) {
+        match code {
+            1 => self.app_cursor = enable,
+            47 | 1047 | 1049 => self.alt_screen = enable,
+            9 | 1000 | 1002 | 1003 => self.mouse_protocol = if enable { Some(code) } else { None },
+            1004 => self.send_focus = enable,
+            1006 | 1016 => self.mouse_encoding = if enable { Some(code) } else { None },
+            2004 => self.bracketed_paste = enable,
+            _ => {}
+        }
+    }
+
+    /// VT prefix that puts a fresh xterm.js instance back into the active modes.
+    pub fn restore_sequence(&self) -> String {
+        let mut out = String::new();
+        if self.alt_screen {
+            out.push_str("\x1b[?1049h");
+        }
+        if self.app_cursor {
+            out.push_str("\x1b[?1h");
+        }
+        if let Some(m) = self.mouse_protocol {
+            out.push_str(&format!("\x1b[?{m}h"));
+        }
+        if let Some(e) = self.mouse_encoding {
+            out.push_str(&format!("\x1b[?{e}h"));
+        }
+        if self.send_focus {
+            out.push_str("\x1b[?1004h");
+        }
+        if self.bracketed_paste {
+            out.push_str("\x1b[?2004h");
+        }
+        out
+    }
+}
+
 /// Recent output plus the count of every byte sent since the shell started.
 /// `total` lets the window drop events it already has from a snapshot.
 #[derive(Default)]
@@ -27,13 +144,17 @@ pub struct Scrollback {
     pub(crate) total: u64,
     /// When output last arrived; a quiet terminal may be waiting for the user.
     pub(crate) last_output: Option<std::time::Instant>,
+    /// Active DEC private modes, preserved even after the front of `data` is trimmed.
+    pub(crate) modes: TerminalModes,
 }
 
 impl Scrollback {
     /// Recent output received from elsewhere, ending at stream offset `total`, last added `quiet` ago.
     pub fn restored(data: String, total: u64, quiet: Option<std::time::Duration>) -> Self {
         let last_output = quiet.and_then(|q| std::time::Instant::now().checked_sub(q));
-        Scrollback { data, total, last_output }
+        let mut modes = TerminalModes::default();
+        modes.feed(&data);
+        Scrollback { data, total, last_output, modes }
     }
 
     /// Appends a chunk and returns the stream offset where it starts.
@@ -41,6 +162,7 @@ impl Scrollback {
         let offset = self.total;
         self.total += chunk.len() as u64;
         self.last_output = Some(std::time::Instant::now());
+        self.modes.feed(chunk);
         self.data.push_str(chunk);
         if self.data.len() > limit {
             let mut cut = self.data.len() - limit;
@@ -50,6 +172,21 @@ impl Scrollback {
             self.data.drain(..cut);
         }
         offset
+    }
+
+    /// Output to replay into a newly attached terminal window: when the ring has trimmed older
+    /// startup bytes, prepends the active DEC private modes (alt screen, mouse capture, paste)
+    /// so TUIs like OpenCode keep receiving mouse wheel events after tab switches or Own window.
+    pub fn snapshot_data(&self) -> String {
+        if self.total <= self.data.len() as u64 {
+            return self.data.clone();
+        }
+        let prefix = self.modes.restore_sequence();
+        if prefix.is_empty() {
+            self.data.clone()
+        } else {
+            format!("{prefix}{}", self.data)
+        }
     }
 }
 
@@ -696,6 +833,41 @@ mod tests {
         let mut sb = Scrollback::default();
         sb.push("aé", 2); // 'é' is two bytes: cutting one byte would split it
         assert_eq!(sb.data, "é");
+    }
+
+    #[test]
+    fn scrollback_preserves_tui_modes_after_ring_trim() {
+        let mut sb = Scrollback::default();
+        // Startup sequences emitted once by OpenCode (alt screen + ANY/SGR mouse + bracketed paste).
+        sb.push("\x1b[?1049h\x1b[?2004h\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h", 64);
+        assert_eq!(sb.snapshot_data(), sb.data, "untrimmed snapshot already contains startup modes");
+
+        // Push enough redraw output to evict every startup byte from the ring.
+        sb.push(&"X".repeat(120), 64);
+        assert!(!sb.data.contains("?1006h"), "raw ring evicted startup sequences");
+        let snap = sb.snapshot_data();
+        assert!(snap.starts_with("\x1b[?1049h\x1b[?1003h\x1b[?1006h\x1b[?2004h"), "snap was {snap:?}");
+        assert!(snap.ends_with(&"X".repeat(64)));
+
+        // Sequences split across chunks and combined params (e.g. ?1000;1006l) clear the modes cleanly.
+        sb.push("\x1b[?100", 64);
+        sb.push("3;1006;1049;2004l", 64);
+        assert_eq!(sb.modes.restore_sequence(), "");
+        assert_eq!(sb.snapshot_data(), sb.data, "no stale mode prefix after the TUI exits");
+    }
+
+    #[test]
+    fn terminal_modes_handle_split_chunks_and_full_reset() {
+        let mut m = TerminalModes::default();
+        m.feed("\x1b");
+        m.feed("[?1;1049;1000");
+        m.feed(";1006h");
+        assert!(m.alt_screen && m.app_cursor);
+        assert_eq!(m.mouse_protocol, Some(1000));
+        assert_eq!(m.mouse_encoding, Some(1006));
+        assert_eq!(m.restore_sequence(), "\x1b[?1049h\x1b[?1h\x1b[?1000h\x1b[?1006h");
+        m.feed("noise\x1bc"); // RIS full reset
+        assert_eq!(m.restore_sequence(), "");
     }
 
     #[test]

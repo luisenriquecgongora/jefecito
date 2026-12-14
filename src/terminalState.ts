@@ -326,12 +326,28 @@ export function handoffPrompt(base: string, file: string, fromLabel: string): st
   ].filter(Boolean).join("\n\n");
 }
 
-/** Keys that ask a harness to exit, in order: Ctrl+C twice (Claude, Codex, Antigravity), then a quit command. */
+/** Keys that ask a harness to exit, in order: Ctrl+C twice, then a quit command. */
 export const EXIT_KEYS: { keys: string; waitMs: number }[] = [
   { keys: "\x03", waitMs: 400 },
-  { keys: "\x03", waitMs: 2500 },
+  { keys: "\x03", waitMs: 3500 },
   { keys: "/quit\r", waitMs: 3000 },
 ];
+
+/**
+ * Exit sequence tuned per harness. Antigravity (`agy`) exits on Ctrl+C twice or Ctrl+D,
+ * whereas typing `/quit\r` can leak into PowerShell as an unknown command if `agy` exits
+ * while its helper process is still tearing down.
+ */
+export function exitKeysForHarness(harness: string): { keys: string; waitMs: number }[] {
+  if (harness.toLowerCase().includes("antigravity")) {
+    return [
+      { keys: "\x03", waitMs: 500 },
+      { keys: "\x03", waitMs: 4000 },
+      { keys: "\x04", waitMs: 1500 },
+    ];
+  }
+  return EXIT_KEYS;
+}
 
 /**
  * Makes sure the ticket's shell prompt, not a harness, gets the next command.
@@ -346,7 +362,8 @@ export async function freeShell(
 ): Promise<string | null> {
   const first = await runningHarness();
   if (!first) return null;
-  for (const step of EXIT_KEYS) {
+  for (const step of exitKeysForHarness(first)) {
+    if (!(await runningHarness())) return first;
     await send(step.keys);
     // Poll in short slices so a quick exit does not wait the whole step.
     for (let waited = 0; waited < step.waitMs; waited += 250) {

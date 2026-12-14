@@ -193,9 +193,12 @@ test("an idle shell gets no extra keys", async () => {
 });
 
 test("a harness that will not exit blocks the launch", async () => {
-  const sent: string[] = [];
-  await assert.rejects(freeShell(async () => "Antigravity", async k => { sent.push(k); }, async () => {}), /still running .* nothing was sent/);
-  assert.deepEqual(sent, ["\x03", "\x03", "/quit\r"]);
+  const agySent: string[] = [];
+  await assert.rejects(freeShell(async () => "Antigravity", async k => { agySent.push(k); }, async () => {}), /still running .* nothing was sent/);
+  assert.deepEqual(agySent, ["\x03", "\x03", "\x04"], "Antigravity uses Ctrl+D instead of leaking /quit into PowerShell");
+  const claudeSent: string[] = [];
+  await assert.rejects(freeShell(async () => "Claude", async k => { claudeSent.push(k); }, async () => {}), /still running .* nothing was sent/);
+  assert.deepEqual(claudeSent, ["\x03", "\x03", "/quit\r"]);
 });
 
 test("a stopped terminal folds to one bar until its output is asked for", () => {

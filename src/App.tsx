@@ -62,6 +62,7 @@ import { cardChips, chipForTab, ensureBaseline, markSeen, readSeen } from "./tic
 import { buildLatestUpdates, COPY_MODE_INFO, copyModeTooltip, formatRelativeTime, formatTaskCopyText, isCommitLinkedToTask } from "./ticketUpdates";
 import { ColumnMigrationItem, computeColumnMigrations, moveWorkflowStatus, normalizeWorkflowStatuses } from "./workflowMigration";
 import { addPendingImage, buildNewTaskInput, EMPTY_STORED_DRAFT, hasDraftText, imageFiles, NEW_TASK_CREATE_MORE_KEY, NEW_TASK_DRAFT_KEY, parseStoredDraft, PendingImage } from "./newTask";
+import { applyTheme, nextTheme, parseThemePreference, resolveTheme, THEME_KEY, THEME_OPTIONS, ThemePreference } from "./theme";
 
 function modeLabel(m: AppMode): string {
   return APP_MODES.find(x => x.key === m)?.label || m;
@@ -205,6 +206,20 @@ export default function App() {
     mapping: Record<string, string>;
   } | null>(null);
   const [gitHistory, setGitHistory] = useState<GitCommit[]>([]);
+  const [themePref, setThemePref] = useState<ThemePreference>(() => parseThemePreference(readLocal(THEME_KEY)));
+  const [systemDark, setSystemDark] = useState(() => typeof window.matchMedia === "function" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+  const resolvedTheme = resolveTheme(themePref, systemDark);
+  useEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = () => setSystemDark(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+  useEffect(() => {
+    writeLocal(THEME_KEY, themePref);
+    applyTheme(resolvedTheme);
+  }, [themePref, resolvedTheme]);
   const [showHistoryDetail, setShowHistoryDetail] = useState(false);
   const [detailTab, setDetailTab] = useState<DetailTab>("details");
   // Each ticket opens on the tab last chosen on it (Details if none), not on whatever the previous ticket showed.
@@ -1102,6 +1117,7 @@ export default function App() {
     { name: "Project paths / location", hint: "folder ref", run: () => setShowProjectPaths(true) },
     { name: "Board settings: Configure columns & workflow", hint: "settings/columns", run: openBoardSettings },
     ...APP_MODES.map(m => ({ name: `App mode: ${m.label}`, hint: m.hint, run: () => setAppMode(m.key) })),
+    ...THEME_OPTIONS.map(t => ({ name: `Theme: ${t.label}`, hint: t.hint, run: () => setThemePref(t.key) })),
     { name: "Open logs folder", hint: "jefecito.log / diagnostics", run: () => api.openLogsFolder() },
     { name: "View: Inbox", hint: "gates/blocked/triage", run: () => setScope("inbox") },
     { name: "View: Now", hint: "in-motion", run: () => setScope("now") },
@@ -1241,6 +1257,15 @@ export default function App() {
             ))}
           </select>
         )}
+        <button
+          type="button"
+          className="ghost theme-toggle-btn"
+          onClick={() => setThemePref(nextTheme(resolvedTheme))}
+          title={resolvedTheme === "dark" ? "Switch to light theme (Ctrl+K for System)" : "Switch to dark theme (Ctrl+K for System)"}
+          aria-label={resolvedTheme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+        >
+          {resolvedTheme === "dark" ? "☀ Light" : "☾ Dark"}
+        </button>
         <button className="ghost" onClick={() => openBoardSettings()} title="Configure board columns & workflow">⚙ Settings</button>
         {devChrome && <button className="ghost" onClick={() => setShowProjectPaths(true)}>Paths</button>}
         <button className="ghost" onClick={() => openBulkAdd()} title="Mass add or import tickets from list, Markdown, CSV, or JSON">+ Bulk</button>
@@ -2320,7 +2345,7 @@ export default function App() {
                 onClick={() => chooseTab("git")}
               >
                 <span title="Git &amp; Log">Git</span>
-                <span className="detail-tab-badge">{linkedCommitCount || gitHistory.length}</span>
+                <span className="detail-tab-badge">{linkedCommitCount}</span>
               </button>)}
               {feat("terminal") && (<button
                 type="button"
@@ -2637,7 +2662,7 @@ export default function App() {
 
             {detailTab === "board" && (
               <Suspense fallback={<div className="board-loading muted">Opening the board…</div>}>
-                <BoardPanel key={selected.id} taskId={selected.id} onScreensChanged={() => api.listTaskScreens(selected.id).then(l => setScreenCount(l.length)).catch(() => {})} />
+                <BoardPanel key={selected.id} taskId={selected.id} theme={resolvedTheme} onScreensChanged={() => api.listTaskScreens(selected.id).then(l => setScreenCount(l.length)).catch(() => {})} />
               </Suspense>
             )}
 
@@ -2650,11 +2675,12 @@ export default function App() {
                     <button className="ghost" style={{padding:"2px 6px",fontSize:11}} onClick={()=>setShowHistoryDetail(v=>!v)}>{showHistoryDetail?"Compact":"Full detail"}</button>
                   </div>
                   <div className="muted" style={{fontSize:11, marginBottom:6}}>Task branch: <span className="mono">{selected.branch || "(none)"}</span> · Repo: <span className="mono">{selected.repoPath || "(no repo path)"}</span></div>
-                  {gitHistory.length === 0 ? <div className="muted" style={{fontSize:11, marginBottom:8}}>No git history found. Set a valid repo path and branch; Jefecito reads local git log.</div> : (
+                  {gitHistory.length === 0 ? <div className="muted" style={{fontSize:11, marginBottom:8}}>No branch or commits for this ticket yet.</div> : (
                     <div style={{display:"grid", gap:6, marginBottom:8}}>
-                      <div style={{display:"flex", gap:6, flexWrap:"wrap"}}>{Array.from(new Set(gitHistory.map(c => c.branch))).map(b => <span key={b} className="pill mono">{b}</span>)}</div>
+                      <div style={{display:"flex", gap:6, flexWrap:"wrap"}}>{Array.from(new Set(gitHistory.map(c => c.branch).filter(Boolean))).map(b => <span key={b} className="pill mono">{b}</span>)}</div>
                       <div style={{display:"grid", gap:4, maxHeight: showHistoryDetail ? 420 : 220, overflow:"auto", paddingRight:2}}>
                         {(showHistoryDetail ? gitHistory : gitHistory.slice(0,12)).map(c => {
+                          const isBase = !!c.isBase;
                           const isLinked = isCommitLinkedToTask(c, selected);
                           return (
                             <div
@@ -2667,20 +2693,22 @@ export default function App() {
                                 padding:"6px 8px",
                                 borderBottom:"1px solid var(--border)",
                                 borderRadius: 4,
-                                background: isLinked ? "#FAF5EE" : "transparent",
-                                borderLeft: isLinked ? "3px solid var(--accent)" : "none",
+                                background: isLinked ? "var(--surface-tint)" : "transparent",
+                                borderLeft: isLinked ? "3px solid var(--accent)" : isBase ? "3px solid var(--border)" : "none",
+                                opacity: isBase ? 0.8 : 1,
                               }}
                             >
                               <div style={{display:"flex", flexDirection:"column", alignItems:"center", gap:2, minWidth:54}}>
-                                <span className="mono" style={{fontSize:10, color:"var(--accent)", fontWeight: isLinked ? 700 : 500}}>{c.shortHash || c.short_hash}</span>
+                                <span className="mono" style={{fontSize:10, color: isBase ? "var(--muted)" : "var(--accent)", fontWeight: isLinked ? 700 : 500}}>{c.shortHash || c.short_hash}</span>
                                 <span style={{width:1, flex:1, background:"var(--border)", minHeight:10}} />
                               </div>
                               <div style={{minWidth:0}}>
                                 <div style={{fontSize:12, fontWeight:500, lineHeight:1.3}}>
                                   {isLinked && <span className="badge p1" style={{marginRight:6, fontWeight:600, fontSize:9}}>LINKED</span>}
+                                  {isBase && <span className="badge" style={{marginRight:6, fontWeight:600, fontSize:9}}>BRANCH BASE</span>}
                                   {c.subject}
                                 </div>
-                                <div className="muted" style={{fontSize:10, marginTop:2}}><span className="mono">{c.branch}</span>{c.refs ? ` · ${c.refs}` : ""} · {c.author} · {fmtDate(c.date)}</div>
+                                <div className="muted" style={{fontSize:10, marginTop:2}}>{c.branch ? <span className="mono">{c.branch}</span> : null}{c.refs ? `${c.branch ? " · " : ""}${c.refs}` : ""} · {c.author} · {fmtDate(c.date)}</div>
                               </div>
                             </div>
                           );

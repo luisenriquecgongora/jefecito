@@ -30,7 +30,7 @@ function blobToDataUrl(blob: Blob): Promise<string> {
   });
 }
 
-export default function BoardPanel({ taskId, onScreensChanged }: { taskId: string; onScreensChanged?: () => void }) {
+export default function BoardPanel({ taskId, theme = "light", onScreensChanged }: { taskId: string; theme?: "light" | "dark"; onScreensChanged?: () => void }) {
   const [initial, setInitial] = useState<ExcalidrawInitialDataState | null | undefined>(undefined);
   const [loadError, setLoadError] = useState("");
   const [save, setSave] = useState<SaveState>({ kind: "idle" });
@@ -141,7 +141,7 @@ export default function BoardPanel({ taskId, onScreensChanged }: { taskId: strin
             initialData={initial}
             excalidrawAPI={a => { apiRef.current = a; }}
             onChange={onChange}
-            theme="light"
+            theme={theme}
             UIOptions={{ canvasActions: { loadScene: false, saveToActiveFile: false, toggleTheme: false } }}
           >
             <MainMenu>

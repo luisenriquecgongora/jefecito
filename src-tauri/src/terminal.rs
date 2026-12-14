@@ -255,16 +255,88 @@ pub fn pick_shell(override_shell: Option<String>, windows: bool, has_pwsh: bool,
     vec![unix_shell.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "/bin/bash".into())]
 }
 
-/// Environment that tells a harness which ticket this terminal belongs to.
+const CLI_PY: &str = include_str!("../../cli/jefecito.py");
+
+/// Writes the bundled `jefecito` Python CLI and platform shim into `dir` if missing or outdated.
+pub fn ensure_cli_bin_in(dir: &Path) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    let py = dir.join("jefecito.py");
+    if std::fs::read_to_string(&py).ok().as_deref() != Some(CLI_PY) {
+        std::fs::write(&py, CLI_PY)?;
+    }
+    #[cfg(windows)]
+    {
+        let shim = dir.join("jefecito.cmd");
+        let body = "@echo off\r\npython \"%~dp0jefecito.py\" %*\r\n";
+        if std::fs::read_to_string(&shim).ok().as_deref() != Some(body) {
+            std::fs::write(&shim, body)?;
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let shim = dir.join("jefecito");
+        let body = "#!/usr/bin/env sh\nexec python3 \"$(dirname \"$0\")/jefecito.py\" \"$@\"\n";
+        if std::fs::read_to_string(&shim).ok().as_deref() != Some(body) {
+            std::fs::write(&shim, body)?;
+        }
+        let _ = std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755));
+    }
+    Ok(dir.to_path_buf())
+}
+
+/// Ensures the `jefecito` CLI shim exists in `<db_dir>/bin` so every ticket terminal can invoke `jefecito`.
+pub fn ensure_cli_bin() -> Option<PathBuf> {
+    let db = crate::db::db_path();
+    let dir = db.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from(".")).join("bin");
+    ensure_cli_bin_in(&dir).ok()
+}
+
+/// Prepends `dir` to a PATH value unless it is already present.
+pub fn prepend_path(dir: &Path, existing: Option<&std::ffi::OsStr>) -> String {
+    let existing_paths: Vec<PathBuf> = existing.map(std::env::split_paths).map(|it| it.collect()).unwrap_or_default();
+    let already = existing_paths.iter().any(|p| {
+        if cfg!(windows) {
+            p.to_string_lossy().eq_ignore_ascii_case(&dir.to_string_lossy())
+        } else {
+            p == dir
+        }
+    });
+    if already {
+        return existing.map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    }
+    let mut merged = Vec::with_capacity(existing_paths.len() + 1);
+    merged.push(dir.to_path_buf());
+    merged.extend(existing_paths);
+    std::env::join_paths(&merged)
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| {
+            let sep = if cfg!(windows) { ";" } else { ":" };
+            match existing.filter(|s| !s.is_empty()) {
+                Some(prev) => format!("{}{sep}{}", dir.display(), prev.to_string_lossy()),
+                None => dir.display().to_string(),
+            }
+        })
+}
+
+/// Environment that tells a harness which ticket this terminal belongs to, and puts `jefecito` on PATH.
 pub fn ticket_env(task_id: &str, project_id: &str, branch: &str, repo: &str) -> Vec<(String, String)> {
-    vec![
+    let mut env = vec![
         ("TERM".into(), "xterm-256color".into()),
         ("COLORTERM".into(), "truecolor".into()),
         ("JEFECITO_TASK_ID".into(), task_id.into()),
         ("JEFECITO_PROJECT_ID".into(), project_id.into()),
         ("JEFECITO_BRANCH".into(), branch.into()),
         ("JEFECITO_REPO".into(), repo.into()),
-    ]
+    ];
+    if let Some(bin_dir) = ensure_cli_bin() {
+        let (path_key, existing) = std::env::vars_os()
+            .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+            .map(|(k, v)| (k.to_string_lossy().into_owned(), Some(v)))
+            .unwrap_or_else(|| ("PATH".into(), None));
+        env.push((path_key, prepend_path(&bin_dir, existing.as_deref())));
+    }
+    env
 }
 
 /// Label of the window that shows a ticket's terminal on its own: `terminal-<ticket id>`.
@@ -606,9 +678,11 @@ pub fn tail_lines(raw: &str, n: usize) -> Vec<String> {
 const QUIET_SECS: u64 = 3;
 
 /// Phrases harnesses show when they stop for the user's answer (lower case).
+/// Static TUI footer hints like "esc to cancel" are intentionally omitted because
+/// Antigravity CLI and Claude display them while thinking, which would false-trigger `waiting`.
 const WAITING_HINTS: &[&str] = &[
     "do you want to", "would you like", "(y/n)", "[y/n]", "y/n?", "(yes/no)", "allow ", "approve",
-    "permission", "press enter", "proceed?", "continue?", "confirm", "1. yes", "esc to cancel",
+    "permission", "press enter", "proceed?", "continue?", "confirm", "1. yes",
     "waiting for your", "select an option", "choose an option",
 ];
 
@@ -934,6 +1008,30 @@ mod tests {
             "Antigravity's own wording"
         );
         assert_eq!(attention(&[], 60), "idle");
+        assert_eq!(
+            attention(&l(&["Thinking...", "esc to cancel · auto · Gemini 4 Neon"]), 10),
+            "idle",
+            "static TUI footer esc-to-cancel does not false-trigger waiting"
+        );
+    }
+
+    #[test]
+    fn cli_bin_and_prepend_path_expose_jefecito() {
+        let dir = std::env::temp_dir().join(format!("jefecito-clishim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let out = ensure_cli_bin_in(&dir).unwrap();
+        assert_eq!(out, dir);
+        assert!(dir.join("jefecito.py").is_file());
+        if cfg!(windows) {
+            assert!(dir.join("jefecito.cmd").is_file());
+        } else {
+            assert!(dir.join("jefecito").is_file());
+        }
+        let first = prepend_path(&dir, Some(std::ffi::OsStr::new("C:\\Windows\\System32")));
+        assert!(first.starts_with(&dir.to_string_lossy().into_owned()));
+        let second = prepend_path(&dir, Some(std::ffi::OsStr::new(&first)));
+        assert_eq!(second, first, "prepend_path is idempotent");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

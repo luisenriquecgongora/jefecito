@@ -1,0 +1,109 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { avatarForHarness, buildOfficeTower, FLOOR_HEIGHT } from "../src/officeState.ts";
+import { computeFitCamera, hitTestDesks, hitTestFloors, isoProject } from "../src/officeIso.ts";
+import type { Project, Task } from "../src/types.ts";
+import type { TerminalTail } from "../src/terminalState.ts";
+
+const makeProject = (id: string, name: string): Project => ({
+  id,
+  name,
+  description: "",
+  ticketPrefix: "JEF",
+  createdAt: "2026-12-01T00:00:00Z",
+  updatedAt: "2026-12-01T00:00:00Z",
+  paths: [],
+  statuses: [
+    { key: "backlog", label: "Backlog", color: "#9AA3AD", description: "", position: 0, isDone: false, isCancelled: false, wipLimit: 0 },
+    { key: "in_progress", label: "Doing", color: "#C2410C", description: "", position: 1, isDone: false, isCancelled: false, wipLimit: 0 },
+    { key: "done", label: "Done", color: "#2F7A4F", description: "", position: 2, isDone: true, isCancelled: false, wipLimit: 0 },
+  ],
+});
+
+const makeTask = (id: string, projectId: string, status: string, title = id): Task => ({
+  id,
+  projectId,
+  title,
+  description: "",
+  status,
+  priority: "normal",
+  kind: "task",
+  repoPath: "",
+  branch: "",
+  owner: "",
+  sourceHarness: "cli",
+  sessionId: "",
+  acceptance: "",
+  notes: "",
+  claimedBy: "",
+  createdAt: "2026-12-01T00:00:00Z",
+  updatedAt: "2026-12-01T00:00:00Z",
+});
+
+test("avatarForHarness maps each known harness to its distinct character style", () => {
+  assert.equal(avatarForHarness("Claude").key, "claude");
+  assert.equal(avatarForHarness("Codex").key, "codex");
+  assert.equal(avatarForHarness("Antigravity").key, "antigravity");
+  assert.equal(avatarForHarness("OpenCode").key, "opencode");
+  assert.equal(avatarForHarness("Grok").key, "grok");
+  assert.equal(avatarForHarness(null).key, "shell");
+});
+
+test("buildOfficeTower stacks one floor per board, orders desks by urgency, and flags floor alerts", () => {
+  const projects = [makeProject("P1", "Jefecito"), makeProject("P2", "Tornamesa")];
+  const tasks = [
+    makeTask("JEF-1", "P1", "in_progress", "Working ticket"),
+    makeTask("JEF-2", "P1", "in_progress", "Waiting ticket"),
+    makeTask("JEF-3", "P1", "in_progress", "Reserved desk ticket"),
+    makeTask("JEF-4", "P1", "backlog", "Backlog hidden"),
+    makeTask("TOR-1", "P2", "in_progress", "Limit ticket"),
+  ];
+  const tails: Record<string, TerminalTail> = {
+    "JEF-1": { lines: ["compiling..."], state: "working", quietSecs: 0, harness: "Claude" },
+    "JEF-2": { lines: ["Approve? [y/N]"], state: "waiting", quietSecs: 12, harness: "OpenCode" },
+    "TOR-1": { lines: ["Usage limit reached"], state: "limit", quietSecs: 20, harness: "Antigravity" },
+  };
+
+  const tower = buildOfficeTower(projects, tasks, tails, ["JEF-1", "JEF-2", "TOR-1"], true);
+  assert.equal(tower.length, 2);
+  assert.equal(tower[0].floorLabel, "F1");
+  assert.equal(tower[0].y, 0);
+  assert.equal(tower[1].floorLabel, "F2");
+  assert.equal(tower[1].y, FLOOR_HEIGHT);
+  assert.equal(tower[0].width, tower[1].width, "tower floors share a uniform footprint");
+
+  // Floor 1: waiting sorts before working, which sorts before reserved; backlog is omitted.
+  assert.deepEqual(tower[0].desks.map(d => d.taskId), ["JEF-2", "JEF-1", "JEF-3"]);
+  assert.equal(tower[0].counts.occupied, 2);
+  assert.equal(tower[0].counts.reserved, 1);
+  assert.equal(tower[0].alert, "waiting");
+
+  // Floor 2: limit alert bubbles up.
+  assert.equal(tower[1].alert, "limit");
+  assert.equal(tower[1].desks[0].avatar.key, "antigravity");
+
+  // With includeReserved=false, only occupied desks appear.
+  const occupiedOnly = buildOfficeTower(projects, tasks, tails, ["JEF-1", "JEF-2", "TOR-1"], false);
+  assert.deepEqual(occupiedOnly[0].desks.map(d => d.taskId), ["JEF-2", "JEF-1"]);
+});
+
+test("isometric projection and hit testing pick desks and tower floors accurately", () => {
+  const projects = [makeProject("P1", "Jefecito"), makeProject("P2", "Tornamesa")];
+  const tasks = [makeTask("JEF-1", "P1", "in_progress"), makeTask("TOR-1", "P2", "in_progress")];
+  const tails: Record<string, TerminalTail> = {
+    "JEF-1": { lines: [], state: "working", quietSecs: 0, harness: "Claude" },
+    "TOR-1": { lines: [], state: "waiting", quietSecs: 5, harness: "Antigravity" },
+  };
+  const tower = buildOfficeTower(projects, tasks, tails, ["JEF-1", "TOR-1"], false);
+  const cam = computeFitCamera(1000, 700, tower);
+  assert.ok(cam.scale >= 11 && cam.scale <= 44);
+
+  const desk = tower[1].desks[0];
+  const pt = isoProject(desk.x, tower[1].y + 0.9, desk.z, cam);
+  const hit = hitTestDesks(pt.x, pt.y, tower, cam);
+  assert.equal(hit?.desk.taskId, "TOR-1");
+
+  const floorPt = isoProject(0, tower[0].y, 0, cam);
+  const floorHit = hitTestFloors(floorPt.x, floorPt.y, [tower[0]], cam);
+  assert.equal(floorHit?.projectId, "P1");
+});

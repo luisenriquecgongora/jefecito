@@ -32,6 +32,8 @@ export interface OfficeRenderer {
   dispose(): void;
 }
 
+const SHADE_CACHE = new Map<string, readonly [string, string, string]>();
+
 function shadeHex(hex: string, factor: number): string {
   const clean = hex.replace("#", "");
   if (clean.length !== 6) return hex;
@@ -39,6 +41,19 @@ function shadeHex(hex: string, factor: number): string {
   const g = Math.max(0, Math.min(255, Math.round(parseInt(clean.slice(2, 4), 16) * factor)));
   const b = Math.max(0, Math.min(255, Math.round(parseInt(clean.slice(4, 6), 16) * factor)));
   return `rgb(${r},${g},${b})`;
+}
+
+/** Cached [leftFace, rightFace, topFace] shaded colors — avoids per-frame hex parsing. */
+function shadeTriplet(hex: string): readonly [string, string, string] {
+  const cached = SHADE_CACHE.get(hex);
+  if (cached) return cached;
+  const triplet: readonly [string, string, string] = [
+    shadeHex(hex, 0.84),
+    shadeHex(hex, 0.68),
+    shadeHex(hex, 1.06),
+  ];
+  SHADE_CACHE.set(hex, triplet);
+  return triplet;
 }
 
 function hashPhase(s: string): number {
@@ -92,12 +107,13 @@ function drawBox(
   const bFront = isoProject(x1, y0, z1, cam);
   const bLeft = isoProject(x0, y0, z1, cam);
 
+  const [leftCol, rightCol, topCol] = shadeTriplet(baseHex);
   // Left-front face (+Z facing)
-  fillPoly(ctx, [tLeft, tFront, bFront, bLeft], shadeHex(baseHex, 0.84), outline);
+  fillPoly(ctx, [tLeft, tFront, bFront, bLeft], leftCol, outline);
   // Right-front face (+X facing)
-  fillPoly(ctx, [tFront, tRight, bRight, bFront], shadeHex(baseHex, 0.68), outline);
+  fillPoly(ctx, [tFront, tRight, bRight, bFront], rightCol, outline);
   // Top face (+Y facing)
-  fillPoly(ctx, [tBack, tRight, tFront, tLeft], shadeHex(baseHex, 1.06), outline);
+  fillPoly(ctx, [tBack, tRight, tFront, tLeft], topCol, outline);
 }
 
 /**
@@ -114,15 +130,22 @@ export class OfficeSceneController implements OfficeRenderer {
 
   private floors: OfficeFloor[] = [];
   private visibleFloors: OfficeFloor[] = [];
+  private hasAnimatedAgents = false;
   private mode: OfficeMode = "floor";
   private activeProjectId = "";
   private dark = false;
 
+  private viewW = 800;
+  private viewH = 560;
   private cam: IsoCamera = { originX: 400, originY: 280, scale: 26 };
   private targetCam: IsoCamera = { originX: 400, originY: 280, scale: 26 };
+  private dirty = true;
 
   private hoveredDeskId: string | null = null;
   private hoveredFloorId: string | null = null;
+  private lastReportedDeskId: string | null = null;
+  private lastReportedX = -1;
+  private lastReportedY = -1;
   private pointerDown = false;
   private dragMoved = false;
   private lastX = 0;
@@ -158,11 +181,12 @@ export class OfficeSceneController implements OfficeRenderer {
 
   public setTheme(theme: ResolvedTheme) {
     this.dark = theme === "dark";
+    this.dirty = true;
   }
 
   public resetCamera(floors: readonly OfficeFloor[], mode: OfficeMode, activeProjectId?: string) {
-    const w = Math.max(1, this.container.clientWidth);
-    const h = Math.max(1, this.container.clientHeight);
+    const w = Math.max(1, this.viewW);
+    const h = Math.max(1, this.viewH);
     const targetFloors =
       mode === "tower"
         ? floors
@@ -171,11 +195,12 @@ export class OfficeSceneController implements OfficeRenderer {
             return match ? [{ ...match, y: 0 }] : [];
           })();
     this.targetCam = computeFitCamera(w, h, targetFloors);
+    this.dirty = true;
   }
 
   public focusFloor(floorIndex: number) {
-    const w = Math.max(1, this.container.clientWidth);
-    const h = Math.max(1, this.container.clientHeight);
+    const w = Math.max(1, this.viewW);
+    const h = Math.max(1, this.viewH);
     const scale = Math.max(22, Math.min(36, this.targetCam.scale));
     const yCenter = floorIndex * FLOOR_HEIGHT + 1.1;
     this.targetCam = {
@@ -183,6 +208,7 @@ export class OfficeSceneController implements OfficeRenderer {
       originY: h / 2 + yCenter * 0.92 * scale,
       scale,
     };
+    this.dirty = true;
   }
 
   public sync(floors: readonly OfficeFloor[], mode: OfficeMode, activeProjectId: string, resetView: boolean) {
@@ -191,13 +217,23 @@ export class OfficeSceneController implements OfficeRenderer {
     this.floors = [...floors];
     this.mode = mode;
     this.activeProjectId = activeProjectId;
-    this.visibleFloors =
+    const rawVisible =
       mode === "tower"
         ? [...floors]
         : (() => {
             const match = floors.find(f => f.projectId === activeProjectId) || floors[0];
             return match ? [{ ...match, y: 0 }] : [];
           })();
+
+    // Pre-sort floors bottom-to-top and desks back-to-front once on sync (not per frame).
+    this.visibleFloors = rawVisible
+      .sort((a, b) => a.y - b.y)
+      .map(f => ({
+        ...f,
+        desks: [...f.desks].sort((a, b) => (a.x + a.z) - (b.x + b.z)),
+      }));
+    this.hasAnimatedAgents = this.visibleFloors.some(f => f.desks.some(d => d.occupied));
+    this.dirty = true;
 
     if (resetView || modeChanged || projectChanged) {
       this.resetCamera(floors, mode, activeProjectId);
@@ -207,6 +243,8 @@ export class OfficeSceneController implements OfficeRenderer {
   private handleResize() {
     const w = Math.max(1, this.container.clientWidth);
     const h = Math.max(1, this.container.clientHeight);
+    this.viewW = w;
+    this.viewH = h;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     this.canvas.width = Math.round(w * dpr);
     this.canvas.height = Math.round(h * dpr);
@@ -215,6 +253,7 @@ export class OfficeSceneController implements OfficeRenderer {
     if (this.visibleFloors.length > 0) {
       this.targetCam = computeFitCamera(w, h, this.visibleFloors);
     }
+    this.dirty = true;
   }
 
   private drawFloor(floor: OfficeFloor, t: number) {
@@ -232,53 +271,58 @@ export class OfficeSceneController implements OfficeRenderer {
     const outline = this.dark ? "rgba(0,0,0,0.35)" : "rgba(31,35,40,0.16)";
 
     // Base floor slab
+    const detailed = cam.scale >= 14;
     drawBox(ctx, cam, 0, y - 0.36, 0, w, 0.36, d, isHoveredFloor ? (this.dark ? "#2B3447" : "#EFE7DA") : slabColor, outline);
 
-    // Subtle isometric pixel tile grid on the floor surface
+    // Subtle isometric pixel tile grid on the floor surface (skipped when zoomed way out)
     const hw = w / 2;
     const hd = d / 2;
-    ctx.strokeStyle = tileStroke;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    for (let gx = -Math.floor(hw) + 1; gx < hw; gx += 1.5) {
-      const p0 = isoProject(gx, y, -hd, cam);
-      const p1 = isoProject(gx, y, hd, cam);
-      ctx.moveTo(p0.x, p0.y);
-      ctx.lineTo(p1.x, p1.y);
+    if (detailed) {
+      ctx.strokeStyle = tileStroke;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let gx = -Math.floor(hw) + 1; gx < hw; gx += 1.5) {
+        const p0 = isoProject(gx, y, -hd, cam);
+        const p1 = isoProject(gx, y, hd, cam);
+        ctx.moveTo(p0.x, p0.y);
+        ctx.lineTo(p1.x, p1.y);
+      }
+      for (let gz = -Math.floor(hd) + 1; gz < hd; gz += 1.5) {
+        const p0 = isoProject(-hw, y, gz, cam);
+        const p1 = isoProject(hw, y, gz, cam);
+        ctx.moveTo(p0.x, p0.y);
+        ctx.lineTo(p1.x, p1.y);
+      }
+      ctx.stroke();
     }
-    for (let gz = -Math.floor(hd) + 1; gz < hd; gz += 1.5) {
-      const p0 = isoProject(-hw, y, gz, cam);
-      const p1 = isoProject(hw, y, gz, cam);
-      ctx.moveTo(p0.x, p0.y);
-      ctx.lineTo(p1.x, p1.y);
-    }
-    ctx.stroke();
 
     // L-shaped cutaway back walls (-Z and -X)
     const wallH = 2.4;
     drawBox(ctx, cam, 0, y, -hd + 0.14, w, wallH, 0.24, wallColor, outline);
     drawBox(ctx, cam, -hw + 0.14, y, 0, 0.24, wallH, d, wallColor, outline);
 
-    // Back-wall whiteboard with tiny pixel sticky notes
-    const wbW = 2.4;
-    drawBox(ctx, cam, -1.2, y + 0.95, -hd + 0.3, wbW, 1.15, 0.08, this.dark ? "#CBD5E1" : "#FFFFFF", outline);
-    for (const [ox, col] of [[-0.7, "#FDE047"], [-0.15, "#93C5FD"], [0.4, "#86EFAC"], [0.85, "#FDA4AF"]] as const) {
-      drawBox(ctx, cam, -1.2 + ox, y + 1.52, -hd + 0.36, 0.35, 0.3, 0.04, col);
+    // Decorative props (only drawn when zoomed in enough to see them)
+    if (detailed) {
+      // Back-wall whiteboard with tiny pixel sticky notes
+      const wbW = 2.4;
+      drawBox(ctx, cam, -1.2, y + 0.95, -hd + 0.3, wbW, 1.15, 0.08, this.dark ? "#CBD5E1" : "#FFFFFF", outline);
+      for (const [ox, col] of [[-0.7, "#FDE047"], [-0.15, "#93C5FD"], [0.4, "#86EFAC"], [0.85, "#FDA4AF"]] as const) {
+        drawBox(ctx, cam, -1.2 + ox, y + 1.52, -hd + 0.36, 0.35, 0.3, 0.04, col);
+      }
+
+      // Back-right potted voxel plant
+      drawBox(ctx, cam, hw - 1.0, y, -hd + 0.9, 0.52, 0.48, 0.52, "#B45309", outline);
+      drawBox(ctx, cam, hw - 1.0, y + 0.48, -hd + 0.9, 0.72, 0.58, 0.72, "#16A34A", outline);
+      drawBox(ctx, cam, hw - 1.0, y + 1.06, -hd + 0.9, 0.42, 0.36, 0.42, "#22C55E", outline);
+
+      // Left-wall coffee counter + brewer
+      drawBox(ctx, cam, -hw + 0.65, y, -hd + 2.0, 0.65, 0.8, 1.5, trimColor, outline);
+      drawBox(ctx, cam, -hw + 0.65, y + 0.8, -hd + 1.65, 0.38, 0.45, 0.42, "#334155", outline);
     }
 
-    // Back-right potted voxel plant
-    drawBox(ctx, cam, hw - 1.0, y, -hd + 0.9, 0.52, 0.48, 0.52, "#B45309", outline);
-    drawBox(ctx, cam, hw - 1.0, y + 0.48, -hd + 0.9, 0.72, 0.58, 0.72, "#16A34A", outline);
-    drawBox(ctx, cam, hw - 1.0, y + 1.06, -hd + 0.9, 0.42, 0.36, 0.42, "#22C55E", outline);
-
-    // Left-wall coffee counter + brewer
-    drawBox(ctx, cam, -hw + 0.65, y, -hd + 2.0, 0.65, 0.8, 1.5, trimColor, outline);
-    drawBox(ctx, cam, -hw + 0.65, y + 0.8, -hd + 1.65, 0.38, 0.45, 0.42, "#334155", outline);
-
-    // Sort desks back-to-front (ascending x + z) for proper painter occlusion
-    const orderedDesks = [...floor.desks].sort((a, b) => (a.x + a.z) - (b.x + b.z));
-    for (const desk of orderedDesks) {
-      this.drawDesk(desk, y, t);
+    // Desks are pre-sorted back-to-front in sync()
+    for (const desk of floor.desks) {
+      this.drawDesk(desk, y, t, detailed);
     }
 
     // Front-edge floor alert strip (glows with highest urgency state on this floor)
@@ -315,7 +359,7 @@ export class OfficeSceneController implements OfficeRenderer {
     ctx.restore();
   }
 
-  private drawDesk(desk: OfficeDesk, floorY: number, t: number) {
+  private drawDesk(desk: OfficeDesk, floorY: number, t: number, detailed: boolean) {
     const ctx = this.ctx;
     const cam = this.cam;
     const dx = desk.x;
@@ -336,30 +380,32 @@ export class OfficeSceneController implements OfficeRenderer {
     const deskLeg = this.dark ? "#334155" : "#64748B";
     const chair = this.dark ? "#374151" : "#475569";
 
-    // Desk legs + tabletop
-    drawBox(ctx, cam, dx - 0.78, floorY, dz - 0.5, 0.1, 0.7, 0.1, deskLeg);
-    drawBox(ctx, cam, dx + 0.78, floorY, dz - 0.5, 0.1, 0.7, 0.1, deskLeg);
-    drawBox(ctx, cam, dx - 0.78, floorY, dz + 0.2, 0.1, 0.7, 0.1, deskLeg);
-    drawBox(ctx, cam, dx + 0.78, floorY, dz + 0.2, 0.1, 0.7, 0.1, deskLeg);
+    // Desk legs + tabletop (legs skipped at very low zoom for crisp speed)
+    if (detailed) {
+      drawBox(ctx, cam, dx - 0.78, floorY, dz - 0.5, 0.1, 0.7, 0.1, deskLeg);
+      drawBox(ctx, cam, dx + 0.78, floorY, dz - 0.5, 0.1, 0.7, 0.1, deskLeg);
+      drawBox(ctx, cam, dx - 0.78, floorY, dz + 0.2, 0.1, 0.7, 0.1, deskLeg);
+      drawBox(ctx, cam, dx + 0.78, floorY, dz + 0.2, 0.1, 0.7, 0.1, deskLeg);
+    }
     drawBox(ctx, cam, dx, floorY + 0.7, dz - 0.15, 1.8, 0.12, 0.92, deskTop, outline);
 
     // Monitor + pixel status glow
-    drawBox(ctx, cam, dx, floorY + 0.82, dz - 0.42, 0.22, 0.18, 0.12, "#1E293B");
+    if (detailed) drawBox(ctx, cam, dx, floorY + 0.82, dz - 0.42, 0.22, 0.18, 0.12, "#1E293B");
     drawBox(ctx, cam, dx, floorY + 0.98, dz - 0.42, 0.92, 0.56, 0.1, "#0F172A", outline);
     const screenColor = desk.occupied ? stateColorHex(desk.state) : "#1E293B";
     drawBox(ctx, cam, dx, floorY + 1.04, dz - 0.36, 0.78, 0.42, 0.04, screenColor);
 
     // Signature dual monitor for OpenCode
-    if (desk.occupied && desk.avatar.accessory === "dual-screen") {
+    if (detailed && desk.occupied && desk.avatar.accessory === "dual-screen") {
       drawBox(ctx, cam, dx + 0.64, floorY + 0.96, dz - 0.3, 0.52, 0.44, 0.08, "#0F172A", outline);
       drawBox(ctx, cam, dx + 0.64, floorY + 1.01, dz - 0.25, 0.42, 0.34, 0.04, screenColor);
     }
 
-    // Keyboard
-    drawBox(ctx, cam, dx, floorY + 0.82, dz + 0.04, 0.64, 0.05, 0.22, "#334155");
-
-    // Chair
-    drawBox(ctx, cam, dx, floorY, dz + 0.68, 0.14, 0.44, 0.14, "#1E293B");
+    // Keyboard & chair
+    if (detailed) {
+      drawBox(ctx, cam, dx, floorY + 0.82, dz + 0.04, 0.64, 0.05, 0.22, "#334155");
+      drawBox(ctx, cam, dx, floorY, dz + 0.68, 0.14, 0.44, 0.14, "#1E293B");
+    }
     drawBox(ctx, cam, dx, floorY + 0.44, dz + 0.68, 0.6, 0.1, 0.54, chair, outline);
 
     // Occupied desk: blocky animated pixel character
@@ -438,37 +484,82 @@ export class OfficeSceneController implements OfficeRenderer {
     }
   }
 
+  private isCameraMoving(): boolean {
+    return (
+      Math.abs(this.targetCam.originX - this.cam.originX) > 0.25 ||
+      Math.abs(this.targetCam.originY - this.cam.originY) > 0.25 ||
+      Math.abs(this.targetCam.scale - this.cam.scale) > 0.03
+    );
+  }
+
   private render() {
-    const w = this.container.clientWidth;
-    const h = this.container.clientHeight;
+    const w = this.viewW;
+    const h = this.viewH;
     if (w <= 0 || h <= 0) return;
 
-    // Smooth camera lerp
-    this.cam.originX += (this.targetCam.originX - this.cam.originX) * 0.22;
-    this.cam.originY += (this.targetCam.originY - this.cam.originY) * 0.22;
-    this.cam.scale += (this.targetCam.scale - this.cam.scale) * 0.22;
+    // Smooth camera lerp with clean settle snap
+    if (this.isCameraMoving()) {
+      this.cam.originX += (this.targetCam.originX - this.cam.originX) * 0.28;
+      this.cam.originY += (this.targetCam.originY - this.cam.originY) * 0.28;
+      this.cam.scale += (this.targetCam.scale - this.cam.scale) * 0.28;
+    } else {
+      this.cam.originX = this.targetCam.originX;
+      this.cam.originY = this.targetCam.originY;
+      this.cam.scale = this.targetCam.scale;
+    }
 
     this.ctx.fillStyle = this.dark ? "#11141B" : "#EFECE5";
     this.ctx.fillRect(0, 0, w, h);
 
-    // Draw floors bottom-to-top so upper floors naturally overlap lower ones
-    const ordered = [...this.visibleFloors].sort((a, b) => a.y - b.y);
-    for (const floor of ordered) {
+    // Draw floors bottom-to-top, culling floors completely outside the vertical viewport
+    for (const floor of this.visibleFloors) {
+      const topPt = isoProject(-floor.width / 2, floor.y + FLOOR_HEIGHT, -floor.depth / 2, this.cam);
+      const botPt = isoProject(floor.width / 2, floor.y - 0.5, floor.depth / 2, this.cam);
+      if (botPt.y < -80 || topPt.y > h + 80) continue;
       this.drawFloor(floor, this.animTime);
     }
+    this.dirty = false;
   }
 
   private loop = (nowMs: number) => {
     if (this.disposed) return;
     this.rafId = requestAnimationFrame(this.loop);
     if (document.hidden) return;
-    // Capped at ~12 FPS (80ms) for crisp retro pixel cadence and < 1% CPU usage.
-    if (nowMs - this.lastFrameMs < 80) return;
-    const dt = Math.min(0.15, (nowMs - this.lastFrameMs) / 1000 || 0.08);
+
+    const moving = this.isCameraMoving();
+    if (this.dirty || moving) {
+      // Full 60 FPS responsiveness while panning, zooming, or hovering
+      const dt = Math.min(0.1, (nowMs - this.lastFrameMs) / 1000 || 0.016);
+      this.lastFrameMs = nowMs;
+      if (this.hasAnimatedAgents) this.animTime += dt;
+      this.render();
+      return;
+    }
+
+    // Idle animation: ~15 FPS only when animated agents are present (0 FPS when empty!)
+    if (!this.hasAnimatedAgents || nowMs - this.lastFrameMs < 65) return;
+    const dt = Math.min(0.12, (nowMs - this.lastFrameMs) / 1000 || 0.065);
     this.lastFrameMs = nowMs;
     this.animTime += dt;
     this.render();
   };
+
+  private reportHover(info: HoverDeskInfo | null) {
+    const nextId = info?.desk.taskId ?? null;
+    if (nextId === null && this.lastReportedDeskId === null) return;
+    if (
+      nextId !== null &&
+      nextId === this.lastReportedDeskId &&
+      Math.abs((info?.x ?? 0) - this.lastReportedX) < 6 &&
+      Math.abs((info?.y ?? 0) - this.lastReportedY) < 6
+    ) {
+      return;
+    }
+    this.lastReportedDeskId = nextId;
+    this.lastReportedX = info?.x ?? -1;
+    this.lastReportedY = info?.y ?? -1;
+    this.callbacks.onHoverDesk(info);
+  }
 
   private localCoords(e: PointerEvent) {
     const rect = this.canvas.getBoundingClientRect();
@@ -495,17 +586,21 @@ export class OfficeSceneController implements OfficeRenderer {
       this.cam.originX += dx;
       this.cam.originY += dy;
       this.hoveredDeskId = null;
-      this.callbacks.onHoverDesk(null);
+      this.reportHover(null);
+      this.dirty = true;
       return;
     }
 
     const pt = this.localCoords(e);
     const deskHit = hitTestDesks(pt.x, pt.y, this.visibleFloors, this.cam);
     if (deskHit) {
-      this.hoveredDeskId = deskHit.desk.taskId;
-      this.hoveredFloorId = deskHit.floor.projectId;
+      if (this.hoveredDeskId !== deskHit.desk.taskId || this.hoveredFloorId !== deskHit.floor.projectId) {
+        this.hoveredDeskId = deskHit.desk.taskId;
+        this.hoveredFloorId = deskHit.floor.projectId;
+        this.dirty = true;
+      }
       this.canvas.style.cursor = "pointer";
-      this.callbacks.onHoverDesk({
+      this.reportHover({
         desk: deskHit.desk,
         floorName: deskHit.floor.name,
         floorLabel: deskHit.floor.floorLabel,
@@ -515,14 +610,24 @@ export class OfficeSceneController implements OfficeRenderer {
       return;
     }
 
-    this.hoveredDeskId = null;
-    this.callbacks.onHoverDesk(null);
+    if (this.hoveredDeskId !== null) {
+      this.hoveredDeskId = null;
+      this.dirty = true;
+    }
+    this.reportHover(null);
     if (this.mode === "tower") {
       const floorHit = hitTestFloors(pt.x, pt.y, this.visibleFloors, this.cam);
-      this.hoveredFloorId = floorHit?.projectId || null;
+      const nextFloorId = floorHit?.projectId || null;
+      if (this.hoveredFloorId !== nextFloorId) {
+        this.hoveredFloorId = nextFloorId;
+        this.dirty = true;
+      }
       this.canvas.style.cursor = floorHit ? "pointer" : "grab";
     } else {
-      this.hoveredFloorId = null;
+      if (this.hoveredFloorId !== null) {
+        this.hoveredFloorId = null;
+        this.dirty = true;
+      }
       this.canvas.style.cursor = "grab";
     }
   };
@@ -547,6 +652,7 @@ export class OfficeSceneController implements OfficeRenderer {
     e.preventDefault();
     const factor = e.deltaY > 0 ? 0.9 : 1.11;
     this.targetCam.scale = Math.max(9, Math.min(60, this.targetCam.scale * factor));
+    this.dirty = true;
   };
 
   private bindEvents() {

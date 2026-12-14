@@ -1242,6 +1242,17 @@ export default function App() {
         })}
 
         <button className="add-tab-btn" title="Create new project..." onClick={()=>setShowProjectForm(true)}>+</button>
+        <div className="project-tabs-actions" onClick={e => e.stopPropagation()}>
+          <button
+            type="button"
+            className="ghost theme-toggle-btn"
+            onClick={() => setThemePref(nextTheme(resolvedTheme))}
+            title={resolvedTheme === "dark" ? "Switch to light theme (Ctrl+K for System)" : "Switch to dark theme (Ctrl+K for System)"}
+            aria-label={resolvedTheme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+          >
+            {resolvedTheme === "dark" ? "☀ Light" : "☾ Dark"}
+          </button>
+        </div>
       </div>
 
       <div className="topbar" onClick={e => e.stopPropagation()}>
@@ -1269,15 +1280,6 @@ export default function App() {
             ))}
           </select>
         )}
-        <button
-          type="button"
-          className="ghost theme-toggle-btn"
-          onClick={() => setThemePref(nextTheme(resolvedTheme))}
-          title={resolvedTheme === "dark" ? "Switch to light theme (Ctrl+K for System)" : "Switch to dark theme (Ctrl+K for System)"}
-          aria-label={resolvedTheme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
-        >
-          {resolvedTheme === "dark" ? "☀ Light" : "☾ Dark"}
-        </button>
         <button className="ghost" onClick={() => openBoardSettings()} title="Configure board columns & workflow">⚙ Settings</button>
         {devChrome && <button className="ghost" onClick={() => setShowProjectPaths(true)}>Paths</button>}
         <button className="ghost" onClick={() => openBulkAdd()} title="Mass add or import tickets from list, Markdown, CSV, or JSON">+ Bulk</button>
@@ -1552,7 +1554,7 @@ export default function App() {
                   terminalTails={terminalTails}
                   runningTerminals={runningTerminals}
                   theme={resolvedTheme}
-                  initialMode={scope === "hq" ? "tower" : "floor"}
+                  initialMode="floor"
                   onSelectProject={pid => { void switchProject(pid); }}
                   onOpenTicketTerminal={openTicketTerminal}
                 />

@@ -7,6 +7,7 @@
   --surface-hover: #FBF8F3;
   --surface-selected: #FFF7F2;
   --surface-tint: #FAF5EE;
+  --tab-strip: #F1EEE8;
   --tab-bg: #E8E4DC;
   --tab-hover: #EFECE6;
   --text: #1F2328;
@@ -32,6 +33,7 @@
   --surface-hover: #252A33;
   --surface-selected: #2B211C;
   --surface-tint: #261F1B;
+  --tab-strip: #0E1014;
   --tab-bg: #181B20;
   --tab-hover: #232830;
   --text: #E6EAF0;
@@ -154,7 +156,7 @@ input:focus, select:focus, textarea:focus, button:focus { outline: 2px solid var
   align-items: flex-end;
   gap: 3px;
   padding: 6px 12px 0;
-  background: #F1EEE8;
+  background: var(--tab-strip);
   border-bottom: 1px solid var(--border);
   overflow-x: auto;
   user-select: none;
@@ -276,9 +278,21 @@ input:focus, select:focus, textarea:focus, button:focus { outline: 2px solid var
   transition: all 0.15s;
 }
 .add-tab-btn:hover {
-  background: #E2DDD5;
+  background: var(--tab-hover);
   border-color: var(--border);
   color: var(--text);
+}
+.project-tabs-actions {
+  margin-left: auto;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 0 3px 10px;
+  position: sticky;
+  right: 0;
+  background: var(--tab-strip);
+  z-index: 3;
 }
 
 /* Floating Context Menu */
@@ -1571,7 +1585,7 @@ button.pr-chip:hover { filter: brightness(.95); text-decoration: underline; }
 :root[data-theme="dark"] .palette { box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55); }
 :root[data-theme="dark"] .plan-highlight { background: rgba(234, 179, 8, 0.28); color: var(--text); border-bottom-color: #F59E0B; }
 :root[data-theme="dark"] .plan-highlight.active { background: rgba(234, 179, 8, 0.48); box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.45); }
-.theme-toggle-btn { font-size: 12px; padding: 5px 8px; }
+.theme-toggle-btn { font-size: 11px; height: 26px; padding: 0 9px; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 
 /* 3D Voxel Agent Office & HQ Tower */
 .content.office-mode { padding: 0; overflow: hidden; display: flex; flex-direction: column; }

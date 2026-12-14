@@ -166,6 +166,8 @@ export interface OfficeDesk {
   branch: string;
   /** True when a PTY terminal is running for this ticket; false for reserved In-Progress desks. */
   occupied: boolean;
+  /** True when the ticket is closed (Done) and unarchived: worker rests at their desk with a gold star. */
+  done?: boolean;
   harness: string | null;
   avatar: HarnessAvatarStyle;
   persona: DeskPersona;
@@ -196,6 +198,7 @@ export interface OfficeFloor {
   counts: {
     occupied: number;
     reserved: number;
+    done: number;
     working: number;
     waiting: number;
     plan: number;
@@ -210,16 +213,11 @@ export const FLOOR_HEIGHT = 4.6;
 export const DESK_SPACING_X = 3.2;
 export const DESK_SPACING_Z = 3.4;
 
-function statePriority(d: { occupied: boolean; state: TerminalState | "empty" }): number {
-  if (!d.occupied) return 9;
-  switch (d.state) {
-    case "limit": return 0;
-    case "waiting": return 1;
-    case "plan": return 2;
-    case "working": return 3;
-    case "idle": return 4;
-    default: return 8;
-  }
+function isDoneUnarchived(task: Task, project?: Project): boolean {
+  if (task.archivedAt) return false;
+  const st = project?.statuses?.find(s => s.key === task.status);
+  if (st?.isDone) return true;
+  return (task.status || "").toLowerCase() === "done";
 }
 
 function isActiveInMotion(task: Task, project?: Project): boolean {
@@ -232,9 +230,9 @@ function isActiveInMotion(task: Task, project?: Project): boolean {
 }
 
 /**
- * Computes deterministic 3D desk positions for one board floor.
- * Occupied desks (running terminals) sort first by urgency; optional reserved desks
- * represent In-Progress tickets without an open terminal yet.
+ * Computes deterministic, PERMANENT 3D desk positions for one board floor.
+ * Sorted strictly by stable taskId so workers keep their assigned desk instead of
+ * constantly shuffling seats whenever transient terminal states flicker (working <-> idle).
  */
 export function buildFloor(
   project: Project,
@@ -248,17 +246,29 @@ export function buildFloor(
 ): OfficeFloor {
   const runningSet = new Set([...runningIds, ...Object.keys(tails)]);
   const projectTasks = tasks.filter(t => t.projectId === project.id);
+  // Keep up to the 6 most recently finished (unarchived) Done tickets resting proudly at their desks.
+  const recentDoneIds = new Set(
+    projectTasks
+      .filter(t => isDoneUnarchived(t, project))
+      .sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""))
+      .slice(0, 6)
+      .map(t => t.id),
+  );
   const items: Array<Omit<OfficeDesk, "col" | "row" | "x" | "z">> = [];
 
   for (const t of projectTasks) {
     const tail = tails[t.id];
     const occupied = Boolean(tail) || runningSet.has(t.id);
-    if (!occupied && !(includeReserved && isActiveInMotion(t, project))) continue;
-    const harness = tail?.harness || t.preferredHarness || null;
+    const done = !occupied && recentDoneIds.has(t.id);
+    if (!occupied && !done && !(includeReserved && isActiveInMotion(t, project))) continue;
+    if (done && !includeReserved) continue;
+    const harness = tail?.harness || t.preferredHarness || t.sourceHarness || null;
     const rawState: TerminalState | "empty" = occupied ? (tail?.state || "idle") : "empty";
     const lines = tail?.lines || [];
     const quietSecs = tail?.quietSecs ?? 0;
-    const activity = inferDeskActivity(rawState, lines, tail?.activity, occupied, quietSecs);
+    const activity = done
+      ? { kind: "idle" as const, badge: "⭐ Done · Resting", detail: "Ticket closed — archive to send to lounge", color: "#EAB308" }
+      : inferDeskActivity(rawState, lines, tail?.activity, occupied, quietSecs);
     const notification = resolveDeskNotification(t, signals?.[t.id]);
     const avatar = avatarForHarness(harness);
     const persona = resolveDeskPersona(t.id, t.title, t.kind, harness, avatar.shirt, avatar.accent, personaMode);
@@ -269,6 +279,7 @@ export function buildFloor(
       status: t.status,
       branch: t.branch || "",
       occupied,
+      done,
       harness,
       avatar,
       persona,
@@ -281,7 +292,7 @@ export function buildFloor(
     });
   }
 
-  items.sort((a, b) => statePriority(a) - statePriority(b) || a.taskId.localeCompare(b.taskId));
+  items.sort((a, b) => a.taskId.localeCompare(b.taskId));
 
   const cols = Math.max(2, Math.min(5, Math.ceil(Math.sqrt(Math.max(items.length, 4)))));
   const rows = Math.max(2, Math.ceil(Math.max(items.length, 1) / cols));
@@ -296,8 +307,12 @@ export function buildFloor(
     return { ...item, col, row, x, z };
   });
 
-  const counts = { occupied: 0, reserved: 0, working: 0, waiting: 0, plan: 0, limit: 0, idle: 0 };
+  const counts = { occupied: 0, reserved: 0, done: 0, working: 0, waiting: 0, plan: 0, limit: 0, idle: 0 };
   for (const d of desks) {
+    if (d.done) {
+      counts.done += 1;
+      continue;
+    }
     if (!d.occupied) {
       counts.reserved += 1;
       continue;

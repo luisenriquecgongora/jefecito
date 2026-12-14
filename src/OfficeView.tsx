@@ -294,8 +294,8 @@ export default function OfficeView({
     prevThemeRef.current = themeKey;
     if (themeChanged) ctrl.setTheme(theme, dayPhase);
     ctrl.setSelectedTask(selectedTaskId);
-    ctrl.setFactoryFloors(factoryFloorsByProject, showAllLinks);
     ctrl.sync(floors, mode, activeProjectId, false);
+    ctrl.setFactoryFloors(factoryFloorsByProject, showAllLinks);
     if (pendingFocusFactoryRef.current && factoryFloorsByProject[activeProjectId] && mode === "floor") {
       pendingFocusFactoryRef.current = false;
       ctrl.focusFactory();
@@ -509,13 +509,13 @@ export default function OfficeView({
             <div className="office-tooltip-title">{hover.desk.title}</div>
             <div className="office-tooltip-meta">
               <span className="office-avatar-dot" style={{ background: hover.desk.avatar.shirt }} />
-              <span>{hover.desk.occupied ? `${hover.desk.persona.emoji} ${hover.desk.persona.label} (${hover.desk.harness || "Shell"})` : "Unassigned desk"}</span>
+              <span>{hover.desk.occupied || hover.desk.done ? `${hover.desk.persona.emoji} ${hover.desk.persona.label} (${hover.desk.harness || "Shell"})` : "Unassigned desk"}</span>
               <span>·</span>
               <span style={{ color: (hover.desk.notification?.color || hover.desk.activity.color || stateColorHex(hover.desk.state)), fontWeight: 600 }}>
-                {hover.desk.notification ? hover.desk.notification.badge : (hover.desk.occupied ? hover.desk.activity.badge : stateDisplayLabel(hover.desk.state))}
+                {hover.desk.notification ? hover.desk.notification.badge : (hover.desk.occupied || hover.desk.done ? hover.desk.activity.badge : stateDisplayLabel(hover.desk.state))}
               </span>
             </div>
-            {hover.desk.occupied && (
+            {(hover.desk.occupied || hover.desk.done) && (
               <div style={{ display: "flex", gap: 6, marginTop: 4 }}>
                 <button
                   type="button"

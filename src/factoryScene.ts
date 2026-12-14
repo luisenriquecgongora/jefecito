@@ -96,21 +96,23 @@ function drawConveyorBelt(
   }
   ctx.restore();
 
-  // Station processing bays + rolling machine gantry arches along the belt
+  // Station processing bays + rolling machine gantry arches only for branches this repo actually has
   for (const st of groundStations) {
+    if (st.key !== "workbench" && line.localStages.length > 0 && !line.localStages.includes(st.key)) continue;
     const sx = offsetX + st.x;
+    const isLineFinal = st.key === line.localStages[line.localStages.length - 1] || st.isFinalLocal;
     const padCol = st.key === "workbench"
       ? (dark ? "#312E81" : "#C7D2FE")
-      : st.isFinalLocal
+      : isLineFinal
         ? (dark ? "#14532D" : "#BBF7D0")
         : (dark ? "#1E3A5F" : "#BAE6FD");
     drawBox(ctx, cam, sx, floorY + 0.26, line.z, 2.2, 0.08, 1.9, padCol, outline);
 
-    // Compact rolling-machine archway pillars on dev / main bays
+    // Compact rolling-machine archway pillars on dev / main / master bays
     if (st.key !== "workbench" && cam.scale >= 12) {
       drawBox(ctx, cam, sx - 0.85, floorY + 0.24, line.z - 0.88, 0.16, 1.05, 0.16, dark ? "#475569" : "#64748B", outline);
       drawBox(ctx, cam, sx - 0.85, floorY + 0.24, line.z + 0.88, 0.16, 1.05, 0.16, dark ? "#475569" : "#64748B", outline);
-      drawBox(ctx, cam, sx - 0.85, floorY + 1.24, line.z, 0.22, 0.18, 1.92, st.isFinalLocal ? "#22C55E" : "#38BDF8", outline);
+      drawBox(ctx, cam, sx - 0.85, floorY + 1.24, line.z, 0.22, 0.18, 1.92, isLineFinal ? "#22C55E" : "#38BDF8", outline);
     }
   }
 
@@ -141,6 +143,7 @@ function drawCloudPad(
   floorY: number,
   t: number,
   dark: boolean,
+  isFinalLineCloud = false,
 ) {
   if (!st.hasCloud) return;
   const sx = offsetX + st.x;
@@ -177,16 +180,17 @@ function drawCloudPad(
   const cPt = isoProject(sx, cy, line.z, cam);
   const s = cam.scale;
 
-  const puffShadow = st.isCloudOnly
+  const isProdCloud = st.isCloudOnly || isFinalLineCloud;
+  const puffShadow = isProdCloud
     ? (dark ? "#0369A1" : "#38BDF8")
     : (dark ? "#475569" : "#94A3B8");
-  const puffMid = st.isCloudOnly
+  const puffMid = isProdCloud
     ? (dark ? "#0EA5E9" : "#BAE6FD")
     : (dark ? "#CBD5E1" : "#F1F5F9");
-  const puffTop = st.isCloudOnly
+  const puffTop = isProdCloud
     ? (dark ? "#7DD3FC" : "#F0F9FF")
     : (dark ? "#F1F5F9" : "#FFFFFF");
-  const rimCol = st.isCloudOnly
+  const rimCol = isProdCloud
     ? (dark ? "#38BDF8" : "#0284C7")
     : (dark ? "rgba(186,230,253,0.75)" : "rgba(14,165,233,0.48)");
 
@@ -439,16 +443,20 @@ export function renderFactoryZone(params: RenderFactoryZoneParams) {
     drawCrate(ctx, cam, projectId, c, offsetX, floorY, t, dark, hoveredCrateId, hoveredTaskId, selectedTaskId, crateHits);
   }
 
-  // 4. Vertical sync beams, 3D fluffy Cloud platforms & Cloud-to-Cloud sky lanes
+  // 4. Vertical sync beams, 3D fluffy Cloud platforms & Cloud-to-Cloud sky lanes (only for branches each repo actually has!)
   const cloudStations = factory.stations.filter(s => s.hasCloud);
   for (const line of factory.lines) {
-    for (const st of cloudStations) {
-      drawCloudPad(ctx, cam, line, st, offsetX, floorY, t, dark);
+    const lineClouds = line.remoteStages.length > 0
+      ? cloudStations.filter(st => st.isCloudOnly || line.remoteStages.includes(st.key))
+      : cloudStations;
+    for (let i = 0; i < lineClouds.length; i++) {
+      const st = lineClouds[i];
+      drawCloudPad(ctx, cam, line, st, offsetX, floorY, t, dark, i === lineClouds.length - 1);
     }
-    // Animated cloud-to-cloud arcs & flying items moving from cloud -> next cloud (e.g. origin/dev -> origin/main -> prod)
-    for (let i = 0; i < cloudStations.length - 1; i++) {
-      const a = cloudStations[i];
-      const b = cloudStations[i + 1];
+    // Animated cloud-to-cloud arcs & flying items moving from cloud -> next cloud on this repo's real remotes
+    for (let i = 0; i < lineClouds.length - 1; i++) {
+      const a = lineClouds[i];
+      const b = lineClouds[i + 1];
       const ax = offsetX + a.x;
       const bx = offsetX + b.x;
       const cy = floorY + CLOUD_ELEVATION + 0.32;

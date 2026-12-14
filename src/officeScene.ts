@@ -5,7 +5,7 @@ import {
   renderInterFloorCloudFlows,
   TowerFactoryNode,
 } from "./factoryScene";
-import type { FactoryCrate, FactoryFloor } from "./factoryState";
+import { ticketColor, type FactoryCrate, type FactoryFloor } from "./factoryState";
 import { drawBox, fillPoly } from "./isoDraw";
 import {
   computeFitCamera,
@@ -90,8 +90,37 @@ export class OfficeSceneController implements OfficeRenderer {
   private bubbleHits: Array<{ desk: OfficeDesk; floor: OfficeFloor; x: number; y: number; w: number; h: number }> = [];
   /** Cached screenshot thumbnails for dominant floating photo bubbles above characters' heads. */
   private screenImgCache = new Map<string, HTMLImageElement | "loading" | "error">();
-  /** Live world positions of characters so desk reassignments animate smoothly as walking instead of jumping. */
-  private agentPos = new Map<string, { x: number; z: number; walking: boolean; dirX: number; dirZ: number }>();
+  /** Live world positions & meaningful walk routes (enter/leave/factory box delivery) — zero random desk shuffling. */
+  private agentPos = new Map<string, {
+    x: number;
+    z: number;
+    walking: boolean;
+    dirX: number;
+    dirZ: number;
+    waypoints: Array<{ x: number; z: number; carrying: string | null; label: string }>;
+    carrying: string | null;
+    walkLabel: string;
+    lastDesk: OfficeDesk;
+  }>();
+  /** Workers walking out to the Kitchen/Arcade Lounge or Exit doorway after being archived or stopped. */
+  private leavingAgents: Array<{
+    projectId: string;
+    desk: OfficeDesk;
+    x: number;
+    z: number;
+    targetX: number;
+    targetZ: number;
+    dirX: number;
+    dirZ: number;
+    label: string;
+    dwellSecs: number;
+    alpha: number;
+  }> = [];
+  /** Tracks floors already seeded so initial load doesn't trigger fake arrival walks. */
+  private seededFloors = new Set<string>();
+  /** Tracks previous Factory crate locations per ticket so real stage/line moves trigger a box-carrying walk. */
+  private prevCrateState = new Map<string, { sig: string; x: number; z: number }>();
+  private seededFactories = new Set<string>();
   private hasWalkingAgents = false;
   /** Interactive pet/wave reaction timestamps (taskId -> performance.now() start ms). */
   private emotes = new Map<string, number>();
@@ -206,6 +235,62 @@ export class OfficeSceneController implements OfficeRenderer {
       this.hoveredCrateTaskId = null;
       this.crateHits = [];
       this.reportCrateHover(null);
+      this.dirty = true;
+      return;
+    }
+
+    // Detect real Factory progress (new box delivered or crate moved station-to-station / line-to-line)
+    // and dispatch the responsible worker to physically carry the box over to the Factory belt!
+    for (const fl of this.visibleFloors) {
+      const fac = factories[fl.projectId];
+      if (!fac) continue;
+      const offsetX = this.factoryOffsetFor(fl, fac);
+      const byTask = new Map<string, FactoryCrate[]>();
+      for (const c of fac.crates) {
+        if (c.layer !== "ground") continue;
+        const arr = byTask.get(c.taskId) || [];
+        arr.push(c);
+        byTask.set(c.taskId, arr);
+      }
+
+      const alreadySeeded = this.seededFactories.has(fl.projectId);
+      for (const [taskId, crates] of byTask.entries()) {
+        const sorted = [...crates].sort((a, b) => b.stationIndex - a.stationIndex || a.lineIndex - b.lineIndex);
+        const lead = sorted[0];
+        const sig = sorted.map(c => `${c.repo}@${c.stationIndex}`).join("|");
+        const worldX = offsetX + lead.x;
+        const worldZ = lead.z;
+        const stateKey = `${fl.projectId}:${taskId}`;
+        const prev = this.prevCrateState.get(stateKey);
+        this.prevCrateState.set(stateKey, { sig, x: worldX, z: worldZ });
+
+        if (!alreadySeeded || (prev && prev.sig === sig)) continue;
+        const agent = this.agentPos.get(stateKey);
+        if (!agent) continue;
+        const boxCol = ticketColor(taskId);
+        const desk = fl.desks.find(d => d.taskId === taskId);
+        if (!desk) continue;
+
+        if (prev && Math.hypot(worldX - prev.x, worldZ - prev.z) > 0.35) {
+          // Box moved station-to-station or line-to-line: worker walks to old station, carries box to new station, returns to desk!
+          agent.waypoints = [
+            { x: prev.x, z: prev.z, carrying: null, label: "🚶 To belt" },
+            { x: worldX, z: worldZ, carrying: boxCol, label: "📦 Moving box" },
+            { x: desk.x, z: desk.z, carrying: null, label: "🚶 Returning" },
+          ];
+        } else {
+          // Fresh work landed on a Factory belt: worker carries a feature box from desk -> belt, then returns!
+          agent.waypoints = [
+            { x: worldX, z: worldZ, carrying: boxCol, label: "📦 Delivering" },
+            { x: desk.x, z: desk.z, carrying: null, label: "🚶 Returning" },
+          ];
+        }
+        agent.walking = true;
+        agent.carrying = agent.waypoints[0].carrying;
+        agent.walkLabel = agent.waypoints[0].label;
+        this.hasWalkingAgents = true;
+      }
+      this.seededFactories.add(fl.projectId);
     }
     this.dirty = true;
   }
@@ -318,32 +403,108 @@ export class OfficeSceneController implements OfficeRenderer {
         ...f,
         desks: [...f.desks].sort((a, b) => (a.x + a.z) - (b.x + b.z)),
       }));
-    this.hasAnimatedAgents = this.visibleFloors.some(f => f.desks.some(d => d.occupied));
+    this.hasAnimatedAgents = this.visibleFloors.some(f => f.desks.some(d => d.occupied || d.done));
 
-    // Seed newly visible occupied desks and mark reassigned desks as smoothly walking!
+    // Meaningful walks only:
+    // - First paint of a floor seats everyone immediately (zero startup stampede)
+    // - Newly started workers walk in from the floor doorway to their permanent desk
+    // - Closed (Done) unarchived workers rest proudly at their desk with a golden star
+    // - Archived / stopped workers stroll to the Kitchen/Arcade Lounge or Exit doorway for a break
     const liveKeys = new Set<string>();
-    let anyWalking = false;
+    const floorById = new Map(this.visibleFloors.map(f => [f.projectId, f]));
+    let anyWalking = this.leavingAgents.length > 0;
     for (const fl of this.visibleFloors) {
+      const floorSeeded = this.seededFloors.has(fl.projectId) && !modeChanged && !projectChanged;
+      const doorX = -fl.width / 2 + 1.15;
+      const doorZ = fl.depth / 2 - 0.9;
       for (const d of fl.desks) {
-        if (!d.occupied) continue;
+        if (!d.occupied && !d.done) continue;
         const key = `${fl.projectId}:${d.taskId}`;
         liveKeys.add(key);
         const cur = this.agentPos.get(key);
         if (!cur || modeChanged || projectChanged) {
-          this.agentPos.set(key, { x: d.x, z: d.z, walking: false, dirX: 0, dirZ: 0 });
-        } else {
-          const dist = Math.hypot(d.x - cur.x, d.z - cur.z);
-          if (dist > 0.06) {
-            cur.walking = true;
-            cur.dirX = (d.x - cur.x) / dist;
-            cur.dirZ = (d.z - cur.z) / dist;
+          if (floorSeeded && d.occupied) {
+            // Newly entered worker: stroll in from the doorway to their assigned desk!
+            this.agentPos.set(key, {
+              x: doorX,
+              z: doorZ,
+              walking: true,
+              dirX: 1,
+              dirZ: 0,
+              waypoints: [{ x: d.x, z: d.z, carrying: null, label: "🚪 Arriving" }],
+              carrying: null,
+              walkLabel: "🚪 Arriving",
+              lastDesk: d,
+            });
             anyWalking = true;
+          } else {
+            this.agentPos.set(key, {
+              x: d.x,
+              z: d.z,
+              walking: false,
+              dirX: 0,
+              dirZ: 0,
+              waypoints: [],
+              carrying: null,
+              walkLabel: "",
+              lastDesk: d,
+            });
+          }
+        } else {
+          cur.lastDesk = d;
+          if (cur.waypoints.length > 0) {
+            // Keep the final return waypoint locked onto their permanent desk coordinates.
+            const last = cur.waypoints[cur.waypoints.length - 1];
+            if (!last.carrying) {
+              last.x = d.x;
+              last.z = d.z;
+            }
+            anyWalking = true;
+          } else {
+            const dist = Math.hypot(d.x - cur.x, d.z - cur.z);
+            if (dist > 0.08) {
+              cur.waypoints = [{ x: d.x, z: d.z, carrying: null, label: "🚶 Moving" }];
+              cur.walking = true;
+              cur.walkLabel = "🚶 Moving";
+              anyWalking = true;
+            }
           }
         }
       }
+      this.seededFloors.add(fl.projectId);
     }
-    for (const k of this.agentPos.keys()) {
-      if (!liveKeys.has(k)) this.agentPos.delete(k);
+
+    // Any worker who just archived or left walks to the Kitchen/Coffee Lounge, Mini Arcade, or Exit!
+    for (const [k, prev] of this.agentPos.entries()) {
+      if (liveKeys.has(k)) continue;
+      const pid = k.split(":")[0];
+      const fl = floorById.get(pid);
+      if (fl && !modeChanged && !projectChanged) {
+        const spots = [
+          { x: -fl.width / 2 + 1.45, z: -fl.depth / 2 + 2.0, label: "☕ Coffee break!", dwell: 2.2 },
+          { x: -fl.width / 2 + 1.45, z: -fl.depth / 2 + 4.1, label: "🎮 Arcade break!", dwell: 2.2 },
+          { x: -fl.width / 2 + 1.15, z: fl.depth / 2 - 0.9, label: "👋 Off duty!", dwell: 0.5 },
+        ];
+        const pick = spots[Math.floor(hashPhase(prev.lastDesk.taskId) * 10) % spots.length];
+        const dist = Math.hypot(pick.x - prev.x, pick.z - prev.z);
+        if (dist > 0.2) {
+          this.leavingAgents.push({
+            projectId: pid,
+            desk: prev.lastDesk,
+            x: prev.x,
+            z: prev.z,
+            targetX: pick.x,
+            targetZ: pick.z,
+            dirX: (pick.x - prev.x) / dist,
+            dirZ: (pick.z - prev.z) / dist,
+            label: pick.label,
+            dwellSecs: pick.dwell,
+            alpha: 1,
+          });
+          anyWalking = true;
+        }
+      }
+      this.agentPos.delete(k);
     }
     this.hasWalkingAgents = anyWalking;
     this.dirty = true;
@@ -441,7 +602,8 @@ export class OfficeSceneController implements OfficeRenderer {
       drawBox(ctx, cam, hw - 1.0, y + 0.48, -hd + 0.9, 0.72, 0.58, 0.72, "#16A34A", outline);
       drawBox(ctx, cam, hw - 1.0, y + 1.06, -hd + 0.9, 0.42, 0.36, 0.42, "#22C55E", outline);
 
-      // Left-wall coffee counter + brewer + ambient steam puff
+      // Left-wall Kitchen / Coffee Lounge + cozy rug + Mini Pixel Arcade cabinet!
+      drawBox(ctx, cam, -hw + 1.35, y + 0.01, -hd + 3.1, 1.85, 0.03, 3.3, this.dark ? "#312E81" : "#E0E7FF", outline, 0.72);
       drawBox(ctx, cam, -hw + 0.65, y, -hd + 2.0, 0.65, 0.8, 1.5, trimColor, outline);
       drawBox(ctx, cam, -hw + 0.65, y + 0.8, -hd + 1.65, 0.38, 0.45, 0.42, "#334155", outline);
       const steamFrac = (t * 0.7) % 1;
@@ -450,11 +612,51 @@ export class OfficeSceneController implements OfficeRenderer {
       ctx.fillStyle = this.dark ? `rgba(226,232,240,${(1 - steamFrac) * 0.38})` : `rgba(148,163,184,${(1 - steamFrac) * 0.45})`;
       ctx.fillRect(sPt.x - 2, sPt.y - 2, 4, 4);
       ctx.restore();
+
+      // Mini retro Arcade / Playground cabinet beside the kitchen counter
+      drawBox(ctx, cam, -hw + 0.65, y, -hd + 4.05, 0.62, 1.38, 0.72, "#1E1B4B", outline);
+      drawBox(ctx, cam, -hw + 0.96, y + 0.76, -hd + 4.05, 0.06, 0.42, 0.52, Math.floor(t * 2) % 2 === 0 ? "#22D3EE" : "#F472B6");
+      drawBox(ctx, cam, -hw + 0.96, y + 0.56, -hd + 4.05, 0.16, 0.08, 0.54, "#F59E0B");
+
+      // Front-left office entrance/exit doorway mat (where workers arrive & depart)
+      drawBox(ctx, cam, -hw + 1.15, y + 0.01, hd - 0.9, 1.25, 0.04, 0.85, this.dark ? "#334155" : "#C4B5A0", outline);
     }
 
     // Desks are pre-sorted back-to-front in sync()
     for (const desk of floor.desks) {
       this.drawDesk(desk, floor, y, t, detailed);
+    }
+
+    // Workers currently strolling to the Kitchen/Arcade Lounge or Exit after archiving/finishing
+    for (const leaver of this.leavingAgents) {
+      if (leaver.projectId !== floor.projectId) continue;
+      const p = t + hashPhase(leaver.desk.taskId);
+      const atSpot = Math.hypot(leaver.targetX - leaver.x, leaver.targetZ - leaver.z) <= 0.15;
+      const stride = atSpot ? 0 : Math.sin(p * 14);
+      const ly = y + 0.56 + (atSpot ? Math.abs(Math.sin(p * 5)) * 0.08 : Math.abs(stride) * 0.12);
+      const pers = leaver.desk.persona;
+      const a = Math.max(0.15, leaver.alpha);
+      drawBox(ctx, cam, leaver.x - 0.14, y + 0.04 + Math.max(0, stride * 0.14), leaver.z + 0.62 + stride * 0.14, 0.18, 0.5, 0.2, "#1E293B", undefined, a);
+      drawBox(ctx, cam, leaver.x + 0.14, y + 0.04 + Math.max(0, -stride * 0.14), leaver.z + 0.62 - stride * 0.14, 0.18, 0.5, 0.2, "#1E293B", undefined, a);
+      drawBox(ctx, cam, leaver.x, ly, leaver.z + 0.62, 0.52, 0.56, 0.3, pers.outfit, outline, a);
+      drawBox(ctx, cam, leaver.x, ly + 0.56, leaver.z + 0.62, 0.46, 0.42, 0.44, pers.skin, outline, a);
+      if (detailed) {
+        const bPt = isoProject(leaver.x, ly + 1.45, leaver.z + 0.4, cam);
+        ctx.save();
+        ctx.globalAlpha = a;
+        ctx.font = "600 9px monospace";
+        const tag = leaver.label;
+        const tw = ctx.measureText(tag).width + 10;
+        ctx.fillStyle = this.dark ? "rgba(18,22,30,0.92)" : "rgba(255,253,250,0.95)";
+        ctx.strokeStyle = atSpot ? "#FACC15" : "#94A3B8";
+        ctx.fillRect(bPt.x - tw / 2, bPt.y - 14, tw, 15);
+        ctx.strokeRect(bPt.x - tw / 2, bPt.y - 14, tw, 15);
+        ctx.fillStyle = this.dark ? "#E2E8F0" : "#1F2328";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(tag, bPt.x, bPt.y - 6.5);
+        ctx.restore();
+      }
     }
 
     // Front-edge floor alert strip (glows with highest urgency state on this floor)
@@ -536,8 +738,9 @@ export class OfficeSceneController implements OfficeRenderer {
     if (detailed) drawBox(ctx, cam, dx, floorY + 0.82, dz - 0.42, 0.22, 0.18, 0.12, "#1E293B");
     drawBox(ctx, cam, dx, floorY + 0.98, dz - 0.42, 0.92, 0.56, 0.1, "#0F172A", outline);
     const act = desk.activity;
+    const isRestingDone = Boolean(desk.done && !desk.occupied);
     const isActiveWork = desk.occupied && act.kind !== "idle" && act.kind !== "empty";
-    const screenAccent = desk.occupied ? (act.color || stateColorHex(desk.state)) : "#1E293B";
+    const screenAccent = isRestingDone ? "#22C55E" : desk.occupied ? (act.color || stateColorHex(desk.state)) : "#1E293B";
     drawBox(ctx, cam, dx, floorY + 1.04, dz - 0.36, 0.78, 0.42, 0.04, isActiveWork ? "#0B1220" : screenAccent);
     if (detailed && isActiveWork) {
       // Animated scrolling pixel code/command bars on the monitor screen
@@ -582,8 +785,8 @@ export class OfficeSceneController implements OfficeRenderer {
     }
     drawBox(ctx, cam, dx, floorY + 0.44, dz + 0.68, 0.6, 0.1, 0.54, chair, outline);
 
-    // Occupied desk: diverse, task-adaptive, interactive pixel character (walks smoothly between desks!)
-    if (desk.occupied) {
+    // Occupied OR Done-resting desk: diverse, task-adaptive, interactive pixel character
+    if (desk.occupied || isRestingDone) {
       const av = desk.avatar;
       const persona = desk.persona;
       const p = t + hashPhase(desk.taskId);
@@ -591,7 +794,7 @@ export class OfficeSceneController implements OfficeRenderer {
       const posKey = `${floor.projectId}:${desk.taskId}`;
       const pos = this.agentPos.get(posKey);
       const ax = pos ? pos.x : dx;
-      const az = pos ? pos.z : dz;
+      const az = (pos ? pos.z : dz) + (isRestingDone && !pos?.walking ? 0.1 : 0);
       const walking = Boolean(pos?.walking);
       const emoteStart = this.emotes.get(desk.taskId);
       const emoteAge = emoteStart ? (performance.now() - emoteStart) / 1000 : -1;
@@ -673,10 +876,19 @@ export class OfficeSceneController implements OfficeRenderer {
           }
         }
 
-        // Left & right arms / paws / wings
+        // Left & right arms / paws / wings (held forward when carrying a Factory feature box!)
+        const carryingBox = walking ? pos?.carrying || null : null;
         const armColor = sp === "cat" || sp === "fox" || sp === "owl" ? persona.skin : persona.outfit;
-        drawBox(ctx, cam, ax - 0.36, baseY + 0.14 + armL, az + 0.52 + armReachZ + (walking ? walkStride * 0.14 : 0), 0.16, 0.38, 0.16, armColor, outline);
-        drawBox(ctx, cam, ax + 0.36, baseY + 0.14 + armR, az + 0.52 + armReachZ - (walking ? walkStride * 0.14 : 0), 0.16, 0.38, 0.16, armColor, outline);
+        const carryReachZ = carryingBox ? -0.22 : armReachZ + (walking ? walkStride * 0.14 : 0);
+        const carryReachZR = carryingBox ? -0.22 : armReachZ - (walking ? walkStride * 0.14 : 0);
+        drawBox(ctx, cam, ax - 0.36, baseY + 0.14 + (carryingBox ? 0.12 : armL), az + 0.52 + carryReachZ, 0.16, 0.38, 0.16, armColor, outline);
+        drawBox(ctx, cam, ax + 0.36, baseY + 0.14 + (carryingBox ? 0.12 : armR), az + 0.52 + carryReachZR, 0.16, 0.38, 0.16, armColor, outline);
+
+        // Glowing pixel feature box carried by the worker to/across the Factory production line!
+        if (carryingBox) {
+          drawBox(ctx, cam, ax, baseY + 0.24, az + 0.16, 0.56, 0.46, 0.56, carryingBox, "#FFFFFF");
+          drawBox(ctx, cam, ax, baseY + 0.7, az + 0.16, 0.16, 0.03, 0.56, "#FEF3C7");
+        }
 
         // Plan-ready prop: worker holds up a bright pixel plan sheet
         if (kind === "plan" && !walking) {
@@ -758,14 +970,32 @@ export class OfficeSceneController implements OfficeRenderer {
         ctx.restore();
       }
 
+      // Golden floating ⭐ Star right above the head of a resting Done worker!
+      if (isRestingDone && !walking) {
+        const starY = floorY + 2.26 + Math.sin(p * 2.6) * 0.08;
+        const sPt = isoProject(ax, starY, az + 0.42, cam);
+        ctx.save();
+        ctx.font = `700 ${Math.max(13, Math.min(20, Math.round(cam.scale * 0.62)))}px sans-serif`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        // Soft golden glow behind the star
+        ctx.fillStyle = "rgba(250, 204, 21, 0.28)";
+        ctx.beginPath();
+        ctx.arc(sPt.x, sPt.y, Math.max(9, cam.scale * 0.42), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "#FACC15";
+        ctx.fillText("⭐", sPt.x, sPt.y + 1);
+        ctx.restore();
+      }
+
       // Floating live notification / dominant screenshot picture / walking / action bubble (clickable!)
       const notif = desk.notification;
       const isNewScreen = notif?.kind === "screens";
       const screenIdForBubble = isNewScreen
         ? (notif?.screenId || desk.cardScreenId || null)
-        : (!notif && !walking && desk.cardScreenId ? desk.cardScreenId : null);
+        : (!notif && !walking && !isRestingDone && desk.cardScreenId ? desk.cardScreenId : null);
       const bubbleAccent = notif ? notif.color : walking ? "#38BDF8" : screenIdForBubble ? "#06B6D4" : screenAccent;
-      const showBubble = walking || Boolean(notif) || Boolean(screenIdForBubble) || (kind !== "idle" && kind !== "empty");
+      const showBubble = !isRestingDone && (walking || Boolean(notif) || Boolean(screenIdForBubble) || (kind !== "idle" && kind !== "empty"));
       if (showBubble) {
         const pulseY = floorY + 2.24 + walkBounce + Math.sin(p * (notif?.kind === "approval" || kind === "waiting" || kind === "limit" ? 6 : 3.5)) * 0.1;
         const bPt = isoProject(ax, pulseY, az + 0.35, cam);
@@ -846,7 +1076,7 @@ export class OfficeSceneController implements OfficeRenderer {
           this.bubbleHits.push({ desk, floor, x: fx - 3, y: fy - 3, w: fw + 6, h: fh + 10 });
         } else if (detailed) {
           const dots = !notif && (walking || isTyping || isThinking) ? ".".repeat((Math.floor(p * 3) % 3) + 1) : "";
-          const label = notif ? notif.badge : walking ? `🚶 Moving${dots}` : `${act.badge}${dots}`;
+          const label = notif ? notif.badge : walking ? `${pos?.walkLabel || "🚶 Moving"}${dots}` : `${act.badge}${dots}`;
           ctx.save();
           const fontSize = Math.max(9, Math.min(12, Math.round(cam.scale * 0.38)));
           ctx.font = `600 ${fontSize}px monospace`;
@@ -1034,24 +1264,45 @@ export class OfficeSceneController implements OfficeRenderer {
     this.dirty = false;
   }
 
-  /** Advances walking workers smoothly toward their newly assigned desks. */
+  /** Advances workers along meaningful multi-stop routes (arriving, leaving, or carrying boxes to/across Factory lines). */
   private stepAgents(dt: number) {
     if (!this.hasWalkingAgents) return;
-    const speed = 3.2; // world units per second
+    const speed = 3.4; // world units per second
     const maxStep = speed * dt;
     let stillWalking = false;
+
     for (const fl of this.visibleFloors) {
       for (const d of fl.desks) {
         if (!d.occupied) continue;
         const pos = this.agentPos.get(`${fl.projectId}:${d.taskId}`);
         if (!pos || !pos.walking) continue;
-        const dx = d.x - pos.x;
-        const dz = d.z - pos.z;
-        const dist = Math.hypot(dx, dz);
-        if (dist <= maxStep + 0.04) {
+        const target = pos.waypoints[0];
+        if (!target) {
           pos.x = d.x;
           pos.z = d.z;
           pos.walking = false;
+          pos.carrying = null;
+          pos.walkLabel = "";
+          continue;
+        }
+        pos.carrying = target.carrying;
+        pos.walkLabel = target.label;
+        const dx = target.x - pos.x;
+        const dz = target.z - pos.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist <= maxStep + 0.05) {
+          pos.x = target.x;
+          pos.z = target.z;
+          pos.waypoints.shift();
+          if (pos.waypoints.length === 0) {
+            pos.walking = false;
+            pos.carrying = null;
+            pos.walkLabel = "";
+          } else {
+            pos.carrying = pos.waypoints[0].carrying;
+            pos.walkLabel = pos.waypoints[0].label;
+            stillWalking = true;
+          }
         } else {
           pos.dirX = dx / dist;
           pos.dirZ = dz / dist;
@@ -1061,6 +1312,35 @@ export class OfficeSceneController implements OfficeRenderer {
         }
       }
     }
+
+    // Advance workers strolling to the Kitchen/Arcade Lounge or Exit doorway, let them linger, then retire cleanly.
+    if (this.leavingAgents.length > 0) {
+      const remaining = [];
+      for (const l of this.leavingAgents) {
+        const dx = l.targetX - l.x;
+        const dz = l.targetZ - l.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist <= maxStep + 0.08) {
+          l.x = l.targetX;
+          l.z = l.targetZ;
+          l.dwellSecs -= dt;
+          if (l.dwellSecs <= 0) continue; // break finished, retire cleanly (0 FPS!)
+          l.alpha = Math.min(1, l.dwellSecs / 0.7);
+          remaining.push(l);
+          stillWalking = true;
+          continue;
+        }
+        l.dirX = dx / dist;
+        l.dirZ = dz / dist;
+        l.x += l.dirX * maxStep;
+        l.z += l.dirZ * maxStep;
+        l.alpha = 1;
+        remaining.push(l);
+        stillWalking = true;
+      }
+      this.leavingAgents = remaining;
+    }
+
     this.hasWalkingAgents = stillWalking;
   }
 

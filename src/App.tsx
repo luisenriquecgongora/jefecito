@@ -23,7 +23,7 @@ import { BOARD_FEATURES, BOARD_PRESETS, BoardFeature, featureEnabled, findPreset
 import { visibleSubtasks } from "./cardClamp";
 import { closeAction } from "./closeTicket";
 import { APP_MODE_KEY, APP_MODES, AppMode, MODE_CHOICES, modeCopy, needsModeChoice, parseAppMode, showsDevChrome, suggestedMode, withAppMode } from "./appMode";
-import { attentionSummary, filterByLiveState, hiddenLiveIds, liveStatus, terminalsToStop, presetPrompt, PREVIEW_LINE_CHOICES, rememberHarness, sameTails, TerminalState, TerminalTail, withRunning } from "./terminalState";
+import { attentionSummary, filterByLiveState, HARNESS_LAUNCHERS, hiddenLiveIds, liveStatus, terminalsToStop, presetPrompt, PREVIEW_LINE_CHOICES, rememberHarness, sameTails, TerminalState, TerminalTail, withRunning } from "./terminalState";
 import { ScreensPanel } from "./ScreensPanel";
 // The drawing board pulls in Excalidraw (~1 MB); load it only when a Board tab opens.
 const BoardPanel = lazy(() => {
@@ -147,6 +147,8 @@ export default function App() {
   const [events, setEvents] = useState<TaskEvent[]>([]);
   const [scope, setScope] = useState<NavScope>("tasks");
   const [layout, setLayout] = useState<TaskLayout>("board");
+  const [officeStartMode, setOfficeStartMode] = useState<"floor" | "factory" | "tower">("floor");
+  const [officeModeVersion, setOfficeModeVersion] = useState(0);
   const [groupBy, setGroupBy] = useState<BoardGroupBy>("none");
   const [epicFilter, setEpicFilter] = useState<EpicFilterValue>("all");
   /** Which kinds of ticket the board shows (epics, tasks, subtasks), saved per board. */
@@ -188,6 +190,9 @@ export default function App() {
   const [newPriority, setNewPriority] = useState<Priority>("normal");
   const [newStatus, setNewStatus] = useState<string>("ready");
   const [newRepo, setNewRepo] = useState("");
+  const [newPreferredHarness, setNewPreferredHarness] = useState("");
+  const [newPreferredModel, setNewPreferredModel] = useState("");
+  const [localModels, setLocalModels] = useState<string[]>([]);
   const [newDescription, setNewDescription] = useState(storedDraft.description);
   const [newAcceptance, setNewAcceptance] = useState(storedDraft.acceptance);
   // Images for the new ticket: kept in memory only (not in the stored draft) and saved to its Screens tab on create.
@@ -671,6 +676,10 @@ export default function App() {
   // Board cards show each running terminal's live status and, if the board wants, its last lines.
   const previewLines = activeProject?.terminalPreviewLines ?? 3;
   useEffect(() => {
+    api.listLocalModels().then(setLocalModels).catch(() => {});
+  }, []);
+
+  useEffect(() => {
     let live = true;
     const tick = () => api.terminalTails(previewLines)
       .then(t => { if (!live) return; rememberHarness(localStorage, t); setTerminalTails(prev => (sameTails(prev, t) ? prev : t)); })
@@ -821,7 +830,11 @@ export default function App() {
     );
     if (!input) return;
     try {
-      const t = await api.createTask(input);
+      const t = await api.createTask({
+        ...input,
+        ...(newPreferredHarness ? { preferredHarness: newPreferredHarness } : {}),
+        ...(newPreferredHarness === "emiliano" && newPreferredModel ? { preferredModel: newPreferredModel } : {}),
+      });
       const images = feat("screens") ? newImages : [];
       discardNewTaskDraft();
       const failed: string[] = [];
@@ -834,7 +847,7 @@ export default function App() {
         showToast(`Created ${t.id}`);
         setTimeout(() => document.getElementById("quick-title")?.focus(), 0);
       } else {
-        setNewRepo(""); setShowNewTask(false);
+        setNewRepo(""); setNewPreferredHarness(""); setNewPreferredModel(""); setShowNewTask(false);
       }
       await refresh(t.id);
     } catch (e: any) { setErr(String(e?.message || e)); }
@@ -1080,6 +1093,27 @@ export default function App() {
   }, [activeProject?.id]);
   const feedUnread = useMemo(() => feed.filter(i => isUnread(i, feedSeen, feedOpened)).length, [feed, feedSeen, feedOpened]);
   const taskById = useMemo(() => byIdMap(projectTasks), [projectTasks]);
+  const taskDeskSignals = useMemo(() => {
+    const out: Record<string, { pendingGate?: string | null; unreadPlan?: boolean; unreadScreens?: boolean; unreadUpdates?: boolean }> = {};
+    for (const t of tasks) {
+      const pending = approvals.find(a => a.taskId === t.id && a.status === "pending");
+      const chips = cardChips(seenActivity, t, { mode: appMode, plan: feat("plan"), screens: feat("screens") });
+      const unreadPlan = chips.some(c => c.kind === "plan");
+      const unreadScreens = chips.some(c => c.kind === "screens");
+      const unreadUpdates = chips.some(c => c.kind === "updates");
+      if (pending || unreadPlan || unreadScreens || unreadUpdates) {
+        out[t.id] = {
+          pendingGate: pending ? (pending.targetBranch || pending.gateKey) : null,
+          unreadPlan,
+          unreadScreens,
+          unreadUpdates,
+        };
+      }
+    }
+    return out;
+  }, [tasks, approvals, seenActivity, appMode, activeProject?.disabledFeatures]);
+
+  const officeOpen = scope === "hq" || (layout === "office" && (scope === "tasks" || scope === "now"));
   const aiUsageRows = useMemo(
     () => summarizeUsage(aiUsage, terminalTails, usageScope === "board" ? new Set(projectTasks.map(t => t.id)) : undefined),
     [aiUsage, terminalTails, usageScope, projectTasks],
@@ -1375,7 +1409,10 @@ export default function App() {
               key={k}
               className={`nav-item ${scope === k ? "active" : ""}`}
               title={hint}
-              onClick={() => setScope(k)}
+              onClick={() => {
+                if (k === "hq") { setOfficeStartMode("floor"); setOfficeModeVersion(v => v + 1); }
+                setScope(k);
+              }}
             >
               <span>{label}</span>
               {count !== null && (
@@ -1506,7 +1543,14 @@ export default function App() {
                     <button type="button" className={layout === "board" ? "active" : ""} onClick={() => setLayout("board")}>Board</button>
                     <button type="button" className={layout === "list" ? "active" : ""} onClick={() => setLayout("list")}>List</button>
                     {feat("terminal") && (
-                      <button type="button" className={layout === "office" ? "active" : ""} onClick={() => setLayout("office")} title="3D voxel office floor for this board's active terminals">Office 3D</button>
+                      <button
+                        type="button"
+                        className={layout === "office" ? "active" : ""}
+                        onClick={() => { setOfficeStartMode("floor"); setOfficeModeVersion(v => v + 1); setLayout("office"); }}
+                        title="3D voxel office floor for this board's active terminals"
+                      >
+                        Office 3D
+                      </button>
                     )}
                   </div>
                   {layout === "board" && epicSummaries.length > 0 && feat("epics") && (
@@ -1541,11 +1585,21 @@ export default function App() {
                   </label>
                 </div>
               )}
+              {scope === "delivery" && feat("git") && (
+                <button
+                  type="button"
+                  className="ghost"
+                  onClick={() => { setOfficeStartMode("factory"); setOfficeModeVersion(v => v + 1); setScope("hq"); }}
+                  title="Open 3D multi-repo Factory Production Lines (Local floor -> Cloud sky deck)"
+                >
+                  🏭 3D Factory
+                </button>
+              )}
               <button className="ghost" onClick={() => { setPaletteOpen(true); setPaletteQ(""); }}>Ctrl+K</button>
             </div>
           </div>
-          <div className={`content ${(scope === "hq" || (layout === "office" && (scope === "tasks" || scope === "now"))) ? "office-mode" : ""}`}>
-            {(scope === "hq" || (layout === "office" && (scope === "tasks" || scope === "now"))) ? (
+          <div className={`content ${officeOpen ? "office-mode" : ""}`}>
+            {officeOpen ? (
               <Suspense fallback={<div className="board-loading muted" style={{padding:20}}>Opening 3D voxel office…</div>}>
                 <OfficeView
                   projects={projects}
@@ -1553,10 +1607,23 @@ export default function App() {
                   activeProjectTasks={projectTasks}
                   terminalTails={terminalTails}
                   runningTerminals={runningTerminals}
+                  taskSignals={taskDeskSignals}
                   theme={resolvedTheme}
-                  initialMode="floor"
+                  initialMode={officeStartMode}
+                  modeVersion={officeModeVersion}
+                  showFactory={feat("git")}
                   onSelectProject={pid => { void switchProject(pid); }}
                   onOpenTicketTerminal={openTicketTerminal}
+                  onOpenTaskTab={(taskId, tab) => {
+                    rememberTab(localStorage, taskId, tab);
+                    setSelectedId(taskId);
+                    setDetailTab(tab);
+                  }}
+                  onPreviewScreens={(taskId, title) => {
+                    const t = tasks.find(x => x.id === taskId);
+                    if (t && markSeen(localStorage, t, "screens")) setSeenActivity(readSeen(localStorage));
+                    setPreviewTask({ id: taskId, title });
+                  }}
                 />
               </Suspense>
             ) : scope === "delivery" ? (activeProject
@@ -1779,6 +1846,21 @@ export default function App() {
                     );
                   })()}
                   {t.claimedBy && <div className="card-meta"><span className="badge" style={{borderColor:"#F0C9B5",background:"#FFF4ED",color:"#9A3412"}}>claimed: {t.claimedBy}</span></div>}
+                  {feat("terminal") && t.preferredHarness && (
+                    <div className="card-meta">
+                      <span
+                        className="badge"
+                        style={t.preferredHarness === "emiliano" || t.preferredHarness === "local"
+                          ? { borderColor: "#99F6E4", background: "#F0FDFA", color: "#0F766E" }
+                          : { borderColor: "#C7D2FE", background: "#EEF2FF", color: "#3730A3" }}
+                        title="Assigned target harness / model for this ticket"
+                      >
+                        {t.preferredHarness === "emiliano" || t.preferredHarness === "local"
+                          ? `🤖 Emiliano${t.preferredModel ? ` · ${t.preferredModel}` : ""}`
+                          : `⚡ ${HARNESS_LAUNCHERS.find(h => h.key === t.preferredHarness)?.label || t.preferredHarness}`}
+                      </span>
+                    </div>
+                  )}
                   {feat("terminal") && terminalTails[t.id] && (() => {
                     const tail = terminalTails[t.id];
                     const st = liveStatus(tail);
@@ -2503,6 +2585,39 @@ export default function App() {
                   <div className="field"><label>Harness</label><input className="mono" value={selected.sourceHarness} onChange={e => setTasks(ts => ts.map(t => t.id===selected.id?{...t,sourceHarness:e.target.value}:t))} onBlur={e => patch(selected.id,{sourceHarness:e.target.value})} /></div>
                   <div className="field"><label>Owner / Claimed by</label><input className="mono" value={selected.claimedBy} onChange={e => setTasks(ts => ts.map(t => t.id===selected.id?{...t,claimedBy:e.target.value}:t))} onBlur={e => patch(selected.id,{claimedBy:e.target.value})} /></div>
                 </div>
+                {feat("terminal") && (
+                  <div className="grid2">
+                    <div className="field">
+                      <label>Assigned agent (routing)</label>
+                      <select
+                        value={selected.preferredHarness === "local" ? "emiliano" : (selected.preferredHarness || "")}
+                        onChange={e => {
+                          const nextH = e.target.value;
+                          const nextM = nextH === "emiliano" ? (selected.preferredModel || localModels[0] || "") : "";
+                          patch(selected.id, { preferredHarness: nextH, preferredModel: nextM } as any);
+                        }}
+                      >
+                        <option value="">Auto (any harness)</option>
+                        {HARNESS_LAUNCHERS.map(h => <option key={h.key} value={h.key}>{h.label}</option>)}
+                      </select>
+                    </div>
+                    {(selected.preferredHarness === "emiliano" || selected.preferredHarness === "local") && (
+                      <div className="field">
+                        <label>Emiliano local model</label>
+                        <select
+                          value={selected.preferredModel || ""}
+                          onChange={e => patch(selected.id, { preferredModel: e.target.value } as any)}
+                        >
+                          {localModels.length === 0 && !selected.preferredModel && <option value="">Default Ollama model</option>}
+                          {selected.preferredModel && !localModels.includes(selected.preferredModel) && (
+                            <option value={selected.preferredModel}>{selected.preferredModel}</option>
+                          )}
+                          {localModels.map(m => <option key={m} value={m}>{m}</option>)}
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                )}
                 <div className="field"><label>Acceptance</label><textarea rows={2} value={selected.acceptance} onChange={e => setTasks(ts => ts.map(t => t.id===selected.id?{...t,acceptance:e.target.value}:t))} onBlur={e => patch(selected.id,{acceptance:e.target.value})} /></div>
                 <div className="field"><label>Notes / log (analysis, files, commands, screenshots paths, resume point)</label><textarea rows={6} value={selected.notes} onChange={e => setTasks(ts => ts.map(t => t.id===selected.id?{...t,notes:e.target.value}:t))} onBlur={e => patch(selected.id,{notes:e.target.value})} /></div>
                 <div className="field"><label>Quick note append</label>
@@ -2917,6 +3032,33 @@ export default function App() {
                 <div className="field"><label>Priority</label><select value={newPriority} onChange={e=>setNewPriority(e.target.value as Priority)}>{PRIORITIES.map(p=><option key={p} value={p}>{PRIORITY_LABELS[p]}</option>)}</select></div>
                 <div className="field"><label>Status</label><select value={effectiveNewStatus} onChange={e=>setNewStatus(e.target.value)}>{statuses.map(s=><option key={s.key} value={s.key}>{s.label}</option>)}</select></div>
               </div>
+              {feat("terminal") && (
+                <div className="grid2">
+                  <div className="field">
+                    <label>Assign agent (optional)</label>
+                    <select
+                      value={newPreferredHarness}
+                      onChange={e => {
+                        const v = e.target.value;
+                        setNewPreferredHarness(v);
+                        if (v === "emiliano" && !newPreferredModel && localModels[0]) setNewPreferredModel(localModels[0]);
+                      }}
+                    >
+                      <option value="">Auto (any harness)</option>
+                      {HARNESS_LAUNCHERS.map(h => <option key={h.key} value={h.key}>{h.label}</option>)}
+                    </select>
+                  </div>
+                  {newPreferredHarness === "emiliano" && (
+                    <div className="field">
+                      <label>Emiliano local model</label>
+                      <select value={newPreferredModel} onChange={e => setNewPreferredModel(e.target.value)}>
+                        {localModels.length === 0 && <option value="">Default Ollama model</option>}
+                        {localModels.map(m => <option key={m} value={m}>{m}</option>)}
+                      </select>
+                    </div>
+                  )}
+                </div>
+              )}
               <div className="field">
                 <label>Repo / folder (defaults to project primary)</label>
                 <div style={{display:"flex", gap:8, alignItems:"center"}}>

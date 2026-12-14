@@ -99,7 +99,17 @@ test("the last harness per ticket is remembered for resuming", async () => {
   assert.equal(lastHarness(store, "C"), null);
   data["jefecito.lastHarness"] = "not json";
   assert.equal(lastHarness(store, "A"), null);
-  assert.deepEqual(RESUME_LAUNCHERS.map(r => r.last), ["claude --continue", "codex resume --last", "agy --mode auto --continue", "opencode --continue", "grok --continue"]);
+  assert.deepEqual(RESUME_LAUNCHERS.map(r => r.last), ["claude --continue", "codex resume --last", "agy --mode auto --continue", "opencode --continue", "emiliano chat --policy local --provider ollama", "grok --continue"]);
+});
+
+test("Emiliano (Local) harness supports model selection and assigned ticket routing", async () => {
+  const { startCommand, promptLaunchCommand, resumeCommand, defaultHarnessKey } = await import("../src/terminalState.ts");
+  assert.equal(startCommand("emiliano", undefined, "qwen2.5-coder:3b"), "emiliano chat --policy local --provider ollama --model qwen2.5-coder:3b");
+  assert.equal(startCommand("emiliano"), "emiliano chat --policy local --provider ollama");
+  assert.ok(promptLaunchCommand("emiliano", "powershell.exe", "C:\\p\\t.md", undefined, "llama3.2:3b")?.includes("--policy local --provider ollama --model llama3.2:3b"));
+  assert.equal(resumeCommand("emiliano", null, undefined, "qwen2.5-coder:3b"), "emiliano chat --policy local --provider ollama --model qwen2.5-coder:3b");
+  assert.equal(defaultHarnessKey([], "Claude", "emiliano"), "emiliano");
+  assert.equal(defaultHarnessKey([], "Claude", "local"), "emiliano");
 });
 
 test("terminal uses VS Code's dark palette and contrast", async () => {

@@ -605,6 +605,9 @@ export function formatTaskCopyText(t: Task, mode: CopyMode, ctx: CopyPromptConte
     `Jefecito task: ${t.id}`,
     `Title: ${t.title}`,
   ];
+  if (t.preferredHarness) {
+    lines.push(`Assigned Harness: ${t.preferredHarness}${t.preferredModel ? ` (${t.preferredModel})` : ""}`);
+  }
   if (t.description) lines.push(`Description: ${t.description}`);
   lines.push(
     `Status: ${statusLabel(ctx.statusMap, t.status)}`,
@@ -637,6 +640,7 @@ export function formatTaskCopyText(t: Task, mode: CopyMode, ctx: CopyPromptConte
     "Ticket Status Updates (run via terminal as you progress):",
     `- When starting: jefecito start ${t.id}`,
     `- If blocked:    jefecito block ${t.id} --note "reason"`,
+    `- Sub-tickets:   jefecito add "<title>" --parent ${t.id} --assign-harness emiliano --assign-model <model>  (route simple/boilerplate subtasks to Emiliano local models, or agy/opencode/claude/codex to conserve cloud quota)`,
     ...buildStatusCompletionLines(t.id, ctx, { prefix: "- " }),
     "",
     "Read task details, implement/fix, run relevant verification, and report what changed."

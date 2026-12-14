@@ -1,3 +1,4 @@
+import { drawBox, fillPoly } from "./isoDraw";
 import {
   computeFitCamera,
   floorFootprintPoly,
@@ -20,6 +21,7 @@ export interface HoverDeskInfo {
 export interface OfficeSceneCallbacks {
   onHoverDesk: (info: HoverDeskInfo | null) => void;
   onClickDesk: (desk: OfficeDesk) => void;
+  onClickBubble?: (desk: OfficeDesk) => void;
   onClickFloor: (projectId: string) => void;
 }
 
@@ -32,88 +34,10 @@ export interface OfficeRenderer {
   dispose(): void;
 }
 
-const SHADE_CACHE = new Map<string, readonly [string, string, string]>();
-
-function shadeHex(hex: string, factor: number): string {
-  const clean = hex.replace("#", "");
-  if (clean.length !== 6) return hex;
-  const r = Math.max(0, Math.min(255, Math.round(parseInt(clean.slice(0, 2), 16) * factor)));
-  const g = Math.max(0, Math.min(255, Math.round(parseInt(clean.slice(2, 4), 16) * factor)));
-  const b = Math.max(0, Math.min(255, Math.round(parseInt(clean.slice(4, 6), 16) * factor)));
-  return `rgb(${r},${g},${b})`;
-}
-
-/** Cached [leftFace, rightFace, topFace] shaded colors — avoids per-frame hex parsing. */
-function shadeTriplet(hex: string): readonly [string, string, string] {
-  const cached = SHADE_CACHE.get(hex);
-  if (cached) return cached;
-  const triplet: readonly [string, string, string] = [
-    shadeHex(hex, 0.84),
-    shadeHex(hex, 0.68),
-    shadeHex(hex, 1.06),
-  ];
-  SHADE_CACHE.set(hex, triplet);
-  return triplet;
-}
-
 function hashPhase(s: string): number {
   let h = 0;
   for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
   return (Math.abs(h) % 628) / 100;
-}
-
-function fillPoly(ctx: CanvasRenderingContext2D, pts: Array<{ x: number; y: number }>, fill: string, stroke?: string) {
-  ctx.beginPath();
-  ctx.moveTo(pts[0].x, pts[0].y);
-  for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
-  ctx.closePath();
-  ctx.fillStyle = fill;
-  ctx.fill();
-  if (stroke) {
-    ctx.strokeStyle = stroke;
-    ctx.lineWidth = 1;
-    ctx.stroke();
-  }
-}
-
-/**
- * DRY isometric voxel cube primitive: draws the 3 visible faces (top, front-left, front-right)
- * for any axis-aligned box centered at (cx, cz) resting on elevation `y0` with size (sx, sy, sz).
- */
-function drawBox(
-  ctx: CanvasRenderingContext2D,
-  cam: IsoCamera,
-  cx: number,
-  y0: number,
-  cz: number,
-  sx: number,
-  sy: number,
-  sz: number,
-  baseHex: string,
-  outline?: string,
-) {
-  const x0 = cx - sx / 2;
-  const x1 = cx + sx / 2;
-  const z0 = cz - sz / 2;
-  const z1 = cz + sz / 2;
-  const y1 = y0 + sy;
-
-  const tBack = isoProject(x0, y1, z0, cam);
-  const tRight = isoProject(x1, y1, z0, cam);
-  const tFront = isoProject(x1, y1, z1, cam);
-  const tLeft = isoProject(x0, y1, z1, cam);
-
-  const bRight = isoProject(x1, y0, z0, cam);
-  const bFront = isoProject(x1, y0, z1, cam);
-  const bLeft = isoProject(x0, y0, z1, cam);
-
-  const [leftCol, rightCol, topCol] = shadeTriplet(baseHex);
-  // Left-front face (+Z facing)
-  fillPoly(ctx, [tLeft, tFront, bFront, bLeft], leftCol, outline);
-  // Right-front face (+X facing)
-  fillPoly(ctx, [tFront, tRight, bRight, bFront], rightCol, outline);
-  // Top face (+Y facing)
-  fillPoly(ctx, [tBack, tRight, tFront, tLeft], topCol, outline);
 }
 
 /**
@@ -143,6 +67,7 @@ export class OfficeSceneController implements OfficeRenderer {
 
   private hoveredDeskId: string | null = null;
   private hoveredFloorId: string | null = null;
+  private bubbleHits: Array<{ desk: OfficeDesk; floor: OfficeFloor; x: number; y: number; w: number; h: number }> = [];
   private lastReportedDeskId: string | null = null;
   private lastReportedX = -1;
   private lastReportedY = -1;
@@ -322,7 +247,7 @@ export class OfficeSceneController implements OfficeRenderer {
 
     // Desks are pre-sorted back-to-front in sync()
     for (const desk of floor.desks) {
-      this.drawDesk(desk, y, t, detailed);
+      this.drawDesk(desk, floor, y, t, detailed);
     }
 
     // Front-edge floor alert strip (glows with highest urgency state on this floor)
@@ -359,7 +284,7 @@ export class OfficeSceneController implements OfficeRenderer {
     ctx.restore();
   }
 
-  private drawDesk(desk: OfficeDesk, floorY: number, t: number, detailed: boolean) {
+  private drawDesk(desk: OfficeDesk, floor: OfficeFloor, floorY: number, t: number, detailed: boolean) {
     const ctx = this.ctx;
     const cam = this.cam;
     const dx = desk.x;
@@ -502,13 +427,16 @@ export class OfficeSceneController implements OfficeRenderer {
       // Chair backrest behind seated avatar
       drawBox(ctx, cam, dx, floorY + 0.54, dz + 0.9, 0.58, 0.56, 0.1, chair, outline);
 
-      // Floating live action bubble (or compact diamond beacon when zoomed far out)
-      if (kind !== "idle" && kind !== "empty") {
-        const pulseY = floorY + 2.24 + Math.sin(p * (kind === "waiting" || kind === "limit" ? 6 : 3.5)) * 0.1;
+      // Floating live notification / action bubble (clickable!)
+      const notif = desk.notification;
+      const bubbleAccent = notif ? notif.color : screenAccent;
+      const showBubble = Boolean(notif) || (kind !== "idle" && kind !== "empty");
+      if (showBubble) {
+        const pulseY = floorY + 2.24 + Math.sin(p * (notif?.kind === "approval" || kind === "waiting" || kind === "limit" ? 6 : 3.5)) * 0.1;
         const bPt = isoProject(dx, pulseY, dz + 0.35, cam);
         if (detailed) {
-          const dots = isTyping || isThinking ? ".".repeat((Math.floor(p * 3) % 3) + 1) : "";
-          const label = `${act.badge}${dots}`;
+          const dots = !notif && (isTyping || isThinking) ? ".".repeat((Math.floor(p * 3) % 3) + 1) : "";
+          const label = notif ? notif.badge : `${act.badge}${dots}`;
           ctx.save();
           const fontSize = Math.max(9, Math.min(12, Math.round(cam.scale * 0.38)));
           ctx.font = `600 ${fontSize}px monospace`;
@@ -519,9 +447,9 @@ export class OfficeSceneController implements OfficeRenderer {
           const by = Math.round(bPt.y - bh);
 
           // Crisp retro speech pill with colored accent border & pointer triangle
-          ctx.fillStyle = this.dark ? "rgba(18, 22, 30, 0.94)" : "rgba(255, 253, 250, 0.96)";
-          ctx.strokeStyle = screenAccent;
-          ctx.lineWidth = 1.5;
+          ctx.fillStyle = this.dark ? "rgba(18, 22, 30, 0.95)" : "rgba(255, 253, 250, 0.97)";
+          ctx.strokeStyle = bubbleAccent;
+          ctx.lineWidth = isHovered ? 2 : 1.5;
           ctx.fillRect(bx, by, tw, bh);
           ctx.strokeRect(bx, by, tw, bh);
 
@@ -534,13 +462,15 @@ export class OfficeSceneController implements OfficeRenderer {
           ctx.fill();
           ctx.stroke();
 
-          // Live colored status pip + action label
-          ctx.fillStyle = screenAccent;
+          // Live colored status pip + notification/action label
+          ctx.fillStyle = bubbleAccent;
           ctx.fillRect(bx + 5, by + Math.round(bh / 2) - 3, 5, 6);
           ctx.fillStyle = this.dark ? "#F1F5F9" : "#1F2328";
           ctx.textBaseline = "middle";
           ctx.fillText(label, bx + 14, by + bh / 2 + 0.5);
           ctx.restore();
+
+          this.bubbleHits.push({ desk, floor, x: bx - 3, y: by - 3, w: tw + 6, h: bh + 9 });
         } else {
           const r = Math.max(5, cam.scale * 0.28);
           fillPoly(
@@ -551,10 +481,10 @@ export class OfficeSceneController implements OfficeRenderer {
               { x: bPt.x, y: bPt.y + r },
               { x: bPt.x - r, y: bPt.y },
             ],
-            screenAccent,
+            bubbleAccent,
             "#FFFFFF",
           );
-          if (kind === "waiting" || kind === "limit") {
+          if (notif?.kind === "approval" || kind === "waiting" || kind === "limit") {
             ctx.fillStyle = "#FFFFFF";
             ctx.font = `bold ${Math.max(8, Math.round(r * 1.25))}px monospace`;
             ctx.textAlign = "center";
@@ -604,6 +534,7 @@ export class OfficeSceneController implements OfficeRenderer {
 
     this.ctx.fillStyle = this.dark ? "#11141B" : "#EFECE5";
     this.ctx.fillRect(0, 0, w, h);
+    this.bubbleHits = [];
 
     // Draw floors bottom-to-top, culling floors completely outside the vertical viewport
     for (const floor of this.visibleFloors) {
@@ -686,7 +617,8 @@ export class OfficeSceneController implements OfficeRenderer {
     }
 
     const pt = this.localCoords(e);
-    const deskHit = hitTestDesks(pt.x, pt.y, this.visibleFloors, this.cam);
+    const bubbleHit = this.hitTestBubble(pt.x, pt.y);
+    const deskHit = bubbleHit || hitTestDesks(pt.x, pt.y, this.visibleFloors, this.cam);
     if (deskHit) {
       if (this.hoveredDeskId !== deskHit.desk.taskId || this.hoveredFloorId !== deskHit.floor.projectId) {
         this.hoveredDeskId = deskHit.desk.taskId;
@@ -726,11 +658,27 @@ export class OfficeSceneController implements OfficeRenderer {
     }
   };
 
+  private hitTestBubble(x: number, y: number): { desk: OfficeDesk; floor: OfficeFloor } | null {
+    for (let i = this.bubbleHits.length - 1; i >= 0; i--) {
+      const b = this.bubbleHits[i];
+      if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) {
+        return { desk: b.desk, floor: b.floor };
+      }
+    }
+    return null;
+  }
+
   private onPointerUp = (e: PointerEvent) => {
     const moved = this.dragMoved;
     this.pointerDown = false;
     if (moved) return;
     const pt = this.localCoords(e);
+    const bubbleHit = this.hitTestBubble(pt.x, pt.y);
+    if (bubbleHit) {
+      if (this.callbacks.onClickBubble) this.callbacks.onClickBubble(bubbleHit.desk);
+      else this.callbacks.onClickDesk(bubbleHit.desk);
+      return;
+    }
     const deskHit = hitTestDesks(pt.x, pt.y, this.visibleFloors, this.cam);
     if (deskHit) {
       this.callbacks.onClickDesk(deskHit.desk);

@@ -28,6 +28,7 @@ export const HARNESS_LAUNCHERS: HarnessLauncher[] = [
   { key: "agy", label: "Antigravity", command: "agy --mode auto" },
   { key: "codex", label: "Codex", command: "codex" },
   { key: "opencode", label: "OpenCode", command: "opencode" },
+  { key: "emiliano", label: "Emiliano (Local)", command: "emiliano chat --policy local --provider ollama" },
   { key: "grok", label: "Grok", command: "grok" },
 ];
 
@@ -110,18 +111,27 @@ export function promptInstruction(path: string): string {
 }
 
 /** How each harness starts an interactive session with a first prompt (from their --help). */
-const WITH_PROMPT: Record<string, (arg: string) => string> = {
+const WITH_PROMPT: Record<string, (arg: string, model?: string | null) => string> = {
   claude: arg => `claude ${arg}`,
   codex: arg => `codex ${arg}`,
   agy: arg => `agy --mode auto -i ${arg}`,
   opencode: arg => `opencode --prompt ${arg}`,
+  emiliano: (arg, model) => {
+    const m = safeModelName(model);
+    return m ? `emiliano run ${arg} --policy local --provider ollama --model ${m}` : `emiliano run ${arg} --policy local --provider ollama`;
+  },
   grok: arg => `grok ${arg}`,
 };
 
-export function promptLaunchCommand(harnessKey: string, shell: string, path: string, sessionId?: string): string | null {
+function safeModelName(model?: string | null): string {
+  const m = (model || "").trim();
+  return /^[A-Za-z0-9._:/-]+$/.test(m) ? m : "";
+}
+
+export function promptLaunchCommand(harnessKey: string, shell: string, path: string, sessionId?: string, model?: string | null): string | null {
   const build = WITH_PROMPT[harnessKey];
   if (!build) return null;
-  const command = build(quoteForShell(promptInstruction(path), shell));
+  const command = build(quoteForShell(promptInstruction(path), shell), model);
   return harnessKey === "claude" && sessionId ? command.replace(/^claude /, `claude --session-id ${sessionId} `) : command;
 }
 
@@ -137,8 +147,12 @@ export interface HarnessSession {
   source: string;
 }
 
-/** The plain start command; Claude gets the session id Jefecito chose, so Resume can name it. */
-export function startCommand(harnessKey: string, sessionId?: string): string | null {
+/** The plain start command; Claude gets the session id Jefecito chose, Emiliano (Local) gets its model flag. */
+export function startCommand(harnessKey: string, sessionId?: string, model?: string | null): string | null {
+  if (harnessKey === "emiliano" || harnessKey === "local") {
+    const m = safeModelName(model);
+    return m ? `emiliano chat --policy local --provider ollama --model ${m}` : "emiliano chat --policy local --provider ollama";
+  }
   const base = HARNESS_LAUNCHERS.find(h => h.key === harnessKey)?.command;
   if (!base) return null;
   return harnessKey === "claude" && sessionId ? `claude --session-id ${sessionId}` : base;
@@ -149,7 +163,7 @@ export function startCommand(harnessKey: string, sessionId?: string): string | n
  * A Claude session marked `unused` (launched but never saved by Claude, see sessions.rs
  * mark_unused) cannot be resumed, so it is started fresh under the same id.
  */
-export function resumeCommand(harnessKey: string, sessionId?: string | null, source?: string): string | null {
+export function resumeCommand(harnessKey: string, sessionId?: string | null, source?: string, model?: string | null): string | null {
   const id = (sessionId || "").trim();
   const safe = /^[A-Za-z0-9._-]+$/.test(id) ? id : "";
   switch (harnessKey) {
@@ -157,13 +171,21 @@ export function resumeCommand(harnessKey: string, sessionId?: string | null, sou
     case "codex": return safe ? `codex resume ${safe}` : "codex resume --last";
     case "agy": return safe ? `agy --mode auto --conversation ${safe}` : "agy --mode auto --continue";
     case "opencode": return safe ? `opencode --session ${safe}` : "opencode --continue";
+    case "emiliano":
+    case "local": {
+      const m = safeModelName(model);
+      return m ? `emiliano chat --policy local --provider ollama --model ${m}` : "emiliano chat --policy local --provider ollama";
+    }
     case "grok": return safe ? `grok --resume ${safe}` : "grok --continue";
     default: return null;
   }
 }
 
-/** The harness the dropdown starts on: the ticket's latest recorded session, else the last one seen, else Claude. */
-export function defaultHarnessKey(sessions: HarnessSession[], lastSeenLabel: string | null): string {
+/** The harness the dropdown starts on: ticket's assigned harness, else latest recorded session, else last seen, else Claude. */
+export function defaultHarnessKey(sessions: HarnessSession[], lastSeenLabel: string | null, preferredHarness?: string | null): string {
+  const rawPref = (preferredHarness || "").trim().toLowerCase();
+  const pref = rawPref === "local" || rawPref === "ollama" ? "emiliano" : rawPref;
+  if (pref && HARNESS_LAUNCHERS.some(h => h.key === pref)) return pref;
   const recorded = sessions.find(s => HARNESS_LAUNCHERS.some(h => h.key === s.harness));
   if (recorded) return recorded.harness;
   return HARNESS_LAUNCHERS.find(h => h.label === lastSeenLabel)?.key || HARNESS_LAUNCHERS[0].key;
@@ -234,7 +256,8 @@ export const RESUME_LAUNCHERS: { harness: string; last: string; pick: string }[]
   { harness: "Antigravity", last: "agy --mode auto --continue", pick: "agy --mode auto --continue" },
   // OpenCode lists its sessions inside the app (/sessions), so there is no picker to type.
   { harness: "OpenCode", last: "opencode --continue", pick: "opencode --continue" },
-  { harness: "Grok", last: "grok --continue", pick: "grok --resume" },
+  { harness: "Emiliano (Local)", last: "emiliano chat --policy local --provider ollama", pick: "emiliano chat --policy local --provider ollama" },
+  { harness: "Grok", last: "grok --continue", pick: "grok --continue" },
 ];
 
 const LAST_HARNESS_KEY = "jefecito.lastHarness";

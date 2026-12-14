@@ -430,6 +430,11 @@ fn terminal_tails(lines: usize) -> std::collections::HashMap<String, terminal::T
     terminal::tails(lines.min(db::MAX_TERMINAL_PREVIEW_LINES as usize))
 }
 
+#[tauri::command]
+async fn list_local_models() -> Vec<String> {
+    run_blocking(|| Ok::<Vec<String>, ApiError>(terminal::list_local_models())).await.unwrap_or_default()
+}
+
 /// Switches board features off/on and records the preset the board was set up from.
 #[tauri::command]
 async fn set_project_board(id: String, preset: String, disabled_features: Vec<String>) -> Result<Option<Project>, ApiError> {
@@ -712,6 +717,7 @@ fn main() {
             open_terminal_window,
             write_ticket_prompt,
             terminal_tails,
+            list_local_models,
             data_stamp,
             harness_start,
             harness_resume,

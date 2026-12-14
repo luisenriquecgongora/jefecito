@@ -18,6 +18,7 @@ export const HARNESS_AVATARS: Record<string, HarnessAvatarStyle> = {
   codex: { key: "codex", label: "Codex", shirt: "#10B981", accent: "#A7F3D0", hair: "#1F2937", skin: "#E8B796", accessory: "headphones" },
   antigravity: { key: "antigravity", label: "Antigravity", shirt: "#6366F1", accent: "#38BDF8", hair: "#1E1B4B", skin: "#F1C4A2", accessory: "antenna" },
   opencode: { key: "opencode", label: "OpenCode", shirt: "#06B6D4", accent: "#E0F2FE", hair: "#27272A", skin: "#DFAC8A", accessory: "dual-screen" },
+  emiliano: { key: "emiliano", label: "Emiliano", shirt: "#14B8A6", accent: "#99F6E4", hair: "#134E4A", skin: "#EBC0A2", accessory: "cap" },
   grok: { key: "grok", label: "Grok", shirt: "#374151", accent: "#F87171", hair: "#111827", skin: "#EDC0A0", accessory: "vest" },
   shell: { key: "shell", label: "Shell", shirt: "#78716C", accent: "#D6D3D1", hair: "#44403C", skin: "#EABFA0", accessory: "cap" },
 };
@@ -28,6 +29,7 @@ export function avatarForHarness(harness: string | null | undefined): HarnessAva
   if (k.includes("codex")) return HARNESS_AVATARS.codex;
   if (k.includes("anti") || k === "agy") return HARNESS_AVATARS.antigravity;
   if (k.includes("opencode")) return HARNESS_AVATARS.opencode;
+  if (k.includes("emiliano") || k.includes("ollama") || k === "local") return HARNESS_AVATARS.emiliano;
   if (k.includes("grok")) return HARNESS_AVATARS.grok;
   return HARNESS_AVATARS.shell;
 }
@@ -118,6 +120,43 @@ export function inferDeskActivity(
   return { kind: "idle", badge: "Idle", detail: "", color: "#64748B" };
 }
 
+export type NotificationKind = "approval" | "plan" | "screens" | "updates";
+
+export interface DeskNotification {
+  kind: NotificationKind;
+  badge: string;
+  detail: string;
+  color: string;
+  screenId?: string | null;
+}
+
+export interface TicketDeskSignals {
+  pendingGate?: string | null;
+  unreadPlan?: boolean;
+  unreadScreens?: boolean;
+  unreadUpdates?: boolean;
+}
+
+export function resolveDeskNotification(
+  task: Pick<Task, "cardScreenId">,
+  sig?: TicketDeskSignals,
+): DeskNotification | null {
+  if (!sig) return null;
+  if (sig.pendingGate) {
+    return { kind: "approval", badge: `⏳ Approve ${clipText(sig.pendingGate, 12)}`, detail: `Waiting on gate: ${sig.pendingGate}`, color: "#F59E0B" };
+  }
+  if (sig.unreadScreens) {
+    return { kind: "screens", badge: "🖼 New shot", detail: "Click bubble to view screenshot", color: "#06B6D4", screenId: task.cardScreenId || null };
+  }
+  if (sig.unreadPlan) {
+    return { kind: "plan", badge: "📋 New plan", detail: "Click bubble to review plan", color: "#A855F7" };
+  }
+  if (sig.unreadUpdates) {
+    return { kind: "updates", badge: "💬 New update", detail: "Click bubble to read updates", color: "#3B82F6" };
+  }
+  return null;
+}
+
 export interface OfficeDesk {
   taskId: string;
   projectId: string;
@@ -130,6 +169,10 @@ export interface OfficeDesk {
   avatar: HarnessAvatarStyle;
   state: TerminalState | "empty";
   activity: DeskActivity;
+  /** High-priority ticket notification (pending approval, new screenshot, new plan, new update). */
+  notification: DeskNotification | null;
+  /** Latest screenshot ID attached to this ticket (for instant picture preview on hover/click). */
+  cardScreenId: string | null;
   lines: string[];
   quietSecs: number;
   /** Grid coordinates (col, row) and world (x, z) offset on this floor. */
@@ -198,6 +241,7 @@ export function buildFloor(
   runningIds: readonly string[],
   floorIndex: number,
   includeReserved: boolean,
+  signals?: Record<string, TicketDeskSignals>,
 ): OfficeFloor {
   const runningSet = new Set([...runningIds, ...Object.keys(tails)]);
   const projectTasks = tasks.filter(t => t.projectId === project.id);
@@ -207,11 +251,12 @@ export function buildFloor(
     const tail = tails[t.id];
     const occupied = Boolean(tail) || runningSet.has(t.id);
     if (!occupied && !(includeReserved && isActiveInMotion(t, project))) continue;
-    const harness = tail?.harness || null;
+    const harness = tail?.harness || t.preferredHarness || null;
     const rawState: TerminalState | "empty" = occupied ? (tail?.state || "idle") : "empty";
     const lines = tail?.lines || [];
     const quietSecs = tail?.quietSecs ?? 0;
     const activity = inferDeskActivity(rawState, lines, tail?.activity, occupied, quietSecs);
+    const notification = resolveDeskNotification(t, signals?.[t.id]);
     items.push({
       taskId: t.id,
       projectId: project.id,
@@ -223,6 +268,8 @@ export function buildFloor(
       avatar: avatarForHarness(harness),
       state: rawState,
       activity,
+      notification,
+      cardScreenId: t.cardScreenId || null,
       lines,
       quietSecs,
     });
@@ -285,8 +332,9 @@ export function buildOfficeTower(
   tails: Record<string, TerminalTail>,
   runningIds: readonly string[],
   includeReserved = true,
+  signals?: Record<string, TicketDeskSignals>,
 ): OfficeFloor[] {
-  const raw = projects.map((p, idx) => buildFloor(p, tasks, tails, runningIds, idx, includeReserved));
+  const raw = projects.map((p, idx) => buildFloor(p, tasks, tails, runningIds, idx, includeReserved, signals));
   if (raw.length === 0) return [];
   const maxW = Math.max(...raw.map(f => f.width));
   const maxD = Math.max(...raw.map(f => f.depth));

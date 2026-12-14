@@ -144,6 +144,10 @@ pub struct Task {
     pub branch: String,
     pub owner: String,
     pub source_harness: String,
+    #[serde(default)]
+    pub preferred_harness: String,
+    #[serde(default)]
+    pub preferred_model: String,
     pub session_id: String,
     pub acceptance: String,
     pub notes: String,
@@ -322,6 +326,10 @@ pub struct TaskInput {
     pub branch: Option<String>,
     pub owner: Option<String>,
     pub source_harness: Option<String>,
+    #[serde(default)]
+    pub preferred_harness: Option<String>,
+    #[serde(default)]
+    pub preferred_model: Option<String>,
     pub session_id: Option<String>,
     pub acceptance: Option<String>,
     pub notes: Option<String>,
@@ -343,6 +351,10 @@ pub struct TaskPatch {
     pub branch: Option<String>,
     pub owner: Option<String>,
     pub source_harness: Option<String>,
+    #[serde(default)]
+    pub preferred_harness: Option<String>,
+    #[serde(default)]
+    pub preferred_model: Option<String>,
     pub session_id: Option<String>,
     pub acceptance: Option<String>,
     pub notes: Option<String>,
@@ -782,6 +794,8 @@ fn init(conn: &Connection) -> SqlResult<()> {
     if !tcols.iter().any(|c| c=="position") { conn.execute("ALTER TABLE tasks ADD COLUMN position INTEGER NOT NULL DEFAULT 0", [])?; }
     if !tcols.iter().any(|c| c=="board_position") { conn.execute("ALTER TABLE tasks ADD COLUMN board_position INTEGER NOT NULL DEFAULT 0", [])?; }
     if !tcols.iter().any(|c| c=="archived_at") { conn.execute("ALTER TABLE tasks ADD COLUMN archived_at TEXT", [])?; }
+    if !tcols.iter().any(|c| c=="preferred_harness") { conn.execute("ALTER TABLE tasks ADD COLUMN preferred_harness TEXT NOT NULL DEFAULT ''", [])?; }
+    if !tcols.iter().any(|c| c=="preferred_model") { conn.execute("ALTER TABLE tasks ADD COLUMN preferred_model TEXT NOT NULL DEFAULT ''", [])?; }
     conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_id)", [])?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS deployments (
@@ -905,6 +919,8 @@ fn row_to_task(row: &Row<'_>) -> SqlResult<Task> {
         branch: row.get("branch")?,
         owner: row.get("owner")?,
         source_harness: row.get("source_harness")?,
+        preferred_harness: row.get("preferred_harness").unwrap_or_default(),
+        preferred_model: row.get("preferred_model").unwrap_or_default(),
         session_id: row.get("session_id")?,
         acceptance: row.get("acceptance")?,
         notes: row.get("notes")?,
@@ -1211,8 +1227,8 @@ pub fn create_task(input: TaskInput, actor: &str, harness: &str) -> SqlResult<Ta
         conn.execute("INSERT OR IGNORE INTO project_paths(project_id,path,created_at) VALUES(?1,?2,?3)", params![project_id, repo_path, ts])?;
     }
     conn.execute(
-        "INSERT INTO tasks (id,project_id,title,description,status,priority,kind,repo_path,branch,owner,source_harness,session_id,acceptance,notes,claimed_by,lease_expires_at,created_at,updated_at,started_at,completed_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,'',NULL,?15,?16,?17,?18)",
+        "INSERT INTO tasks (id,project_id,title,description,status,priority,kind,repo_path,branch,owner,source_harness,preferred_harness,preferred_model,session_id,acceptance,notes,claimed_by,lease_expires_at,created_at,updated_at,started_at,completed_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,'',NULL,?17,?18,?19,?20)",
         params![
             id, project_id,
             input.title.trim(),
@@ -1224,6 +1240,8 @@ pub fn create_task(input: TaskInput, actor: &str, harness: &str) -> SqlResult<Ta
             input.branch.unwrap_or_default(),
             input.owner.unwrap_or_default(),
             input.source_harness.unwrap_or_else(|| harness.into()),
+            input.preferred_harness.unwrap_or_default().trim().to_string(),
+            input.preferred_model.unwrap_or_default().trim().to_string(),
             input.session_id.unwrap_or_default(),
             input.acceptance.unwrap_or_default(),
             input.notes.unwrap_or_default(),
@@ -1276,8 +1294,8 @@ pub fn create_tasks_bulk(inputs: Vec<TaskInput>, actor: &str, harness: &str) -> 
             )?;
         }
         tx.execute(
-            "INSERT INTO tasks (id,project_id,title,description,status,priority,kind,repo_path,branch,owner,source_harness,session_id,acceptance,notes,claimed_by,lease_expires_at,created_at,updated_at,started_at,completed_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,'',NULL,?15,?16,?17,?18)",
+            "INSERT INTO tasks (id,project_id,title,description,status,priority,kind,repo_path,branch,owner,source_harness,preferred_harness,preferred_model,session_id,acceptance,notes,claimed_by,lease_expires_at,created_at,updated_at,started_at,completed_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,'',NULL,?17,?18,?19,?20)",
             params![
                 id,
                 project_id,
@@ -1290,6 +1308,8 @@ pub fn create_tasks_bulk(inputs: Vec<TaskInput>, actor: &str, harness: &str) -> 
                 input.branch.unwrap_or_default(),
                 input.owner.unwrap_or_default(),
                 input.source_harness.unwrap_or_else(|| harness.into()),
+                input.preferred_harness.unwrap_or_default().trim().to_string(),
+                input.preferred_model.unwrap_or_default().trim().to_string(),
                 input.session_id.unwrap_or_default(),
                 input.acceptance.unwrap_or_default(),
                 input.notes.unwrap_or_default(),
@@ -1529,6 +1549,8 @@ pub fn update_task(id: &str, patch: TaskPatch, actor: &str, harness: &str) -> Sq
     let branch = patch.branch.unwrap_or_else(|| existing.branch.clone());
     let owner = patch.owner.unwrap_or_else(|| existing.owner.clone());
     let source_harness = patch.source_harness.unwrap_or_else(|| existing.source_harness.clone());
+    let preferred_harness = patch.preferred_harness.map(|s| s.trim().to_string()).unwrap_or_else(|| existing.preferred_harness.clone());
+    let preferred_model = patch.preferred_model.map(|s| s.trim().to_string()).unwrap_or_else(|| existing.preferred_model.clone());
     let session_id = patch.session_id.unwrap_or_else(|| existing.session_id.clone());
     let acceptance = patch.acceptance.unwrap_or_else(|| existing.acceptance.clone());
     let notes = patch.notes.unwrap_or_else(|| existing.notes.clone());
@@ -1555,6 +1577,16 @@ pub fn update_task(id: &str, patch: TaskPatch, actor: &str, harness: &str) -> Sq
     }
     if owner != existing.owner { changes.push(format!("owner: {}", if owner.trim().is_empty() { "unassigned" } else { owner.trim() })); }
     if source_harness != existing.source_harness { changes.push(format!("harness: {}", source_harness.trim())); }
+    if preferred_harness != existing.preferred_harness || preferred_model != existing.preferred_model {
+        let target = if preferred_harness.is_empty() {
+            "auto".to_string()
+        } else if preferred_model.is_empty() {
+            preferred_harness.clone()
+        } else {
+            format!("{preferred_harness} ({preferred_model})")
+        };
+        changes.push(format!("assigned agent: {target}"));
+    }
     if session_id != existing.session_id { changes.push("session updated".to_string()); }
     if acceptance != existing.acceptance { changes.push("acceptance updated".to_string()); }
     if claimed_by != existing.claimed_by {
@@ -1603,7 +1635,7 @@ pub fn update_task(id: &str, patch: TaskPatch, actor: &str, harness: &str) -> Sq
     }
     let board_position = if from_status != status || project_id != existing.project_id { 0 } else { existing.board_position };
     conn.execute(
-        "UPDATE tasks SET project_id=?1,title=?2,description=?3,status=?4,priority=?5,kind=?6,repo_path=?7,branch=?8,owner=?9,source_harness=?10,session_id=?11,acceptance=?12,notes=?13,claimed_by=?14,lease_expires_at=?15,updated_at=?16,started_at=?17,completed_at=?18,board_position=?19 WHERE id=?20",
+        "UPDATE tasks SET project_id=?1,title=?2,description=?3,status=?4,priority=?5,kind=?6,repo_path=?7,branch=?8,owner=?9,source_harness=?10,preferred_harness=?11,preferred_model=?12,session_id=?13,acceptance=?14,notes=?15,claimed_by=?16,lease_expires_at=?17,updated_at=?18,started_at=?19,completed_at=?20,board_position=?21 WHERE id=?22",
         params![
             project_id,
             title,
@@ -1615,6 +1647,8 @@ pub fn update_task(id: &str, patch: TaskPatch, actor: &str, harness: &str) -> Sq
             branch,
             owner,
             source_harness,
+            preferred_harness,
+            preferred_model,
             session_id,
             acceptance,
             notes,
@@ -2646,6 +2680,8 @@ mod tests {
             branch: None,
             owner: None,
             source_harness: None,
+            preferred_harness: None,
+            preferred_model: None,
             session_id: None,
             acceptance: None,
             notes: None,
@@ -2669,6 +2705,8 @@ mod tests {
                     branch: None,
                     owner: None,
                     source_harness: None,
+                    preferred_harness: None,
+                    preferred_model: None,
                     session_id: None,
                     acceptance: None,
                     notes: None,
@@ -2709,6 +2747,8 @@ mod tests {
                     branch: None,
                     owner: None,
                     source_harness: None,
+                    preferred_harness: None,
+                    preferred_model: None,
                     session_id: None,
                     acceptance: None,
                     notes: None,
@@ -2757,6 +2797,8 @@ mod tests {
                     branch: None,
                     owner: None,
                     source_harness: None,
+                    preferred_harness: None,
+                    preferred_model: None,
                     session_id: None,
                     acceptance: None,
                     notes: None,
@@ -2803,6 +2845,8 @@ mod tests {
                     branch: None,
                     owner: None,
                     source_harness: None,
+                    preferred_harness: None,
+                    preferred_model: None,
                     session_id: None,
                     acceptance: None,
                     notes: None,
@@ -2862,6 +2906,8 @@ mod tests {
                     branch: None,
                     owner: None,
                     source_harness: None,
+                    preferred_harness: None,
+                    preferred_model: None,
                     session_id: None,
                     acceptance: None,
                     notes: None,
@@ -2925,6 +2971,8 @@ mod tests {
                     branch: None,
                     owner: None,
                     source_harness: None,
+                    preferred_harness: None,
+                    preferred_model: None,
                     session_id: None,
                     acceptance: None,
                     notes: None,
@@ -2983,6 +3031,8 @@ mod tests {
                         branch: None,
                         owner: None,
                         source_harness: None,
+                        preferred_harness: None,
+                        preferred_model: None,
                         session_id: None,
                         acceptance: None,
                         notes: None,
@@ -2999,6 +3049,8 @@ mod tests {
                         branch: None,
                         owner: None,
                         source_harness: None,
+                        preferred_harness: None,
+                        preferred_model: None,
                         session_id: None,
                         acceptance: None,
                         notes: None,
@@ -3015,6 +3067,8 @@ mod tests {
                         branch: None,
                         owner: None,
                         source_harness: None,
+                        preferred_harness: None,
+                        preferred_model: None,
                         session_id: None,
                         acceptance: None,
                         notes: None,
@@ -3051,6 +3105,8 @@ mod tests {
                 branch: None,
                 owner: None,
                 source_harness: None,
+                preferred_harness: None,
+                preferred_model: None,
                 session_id: None,
                 acceptance: None,
                 notes: None,
@@ -3093,13 +3149,13 @@ mod tests {
             assert!(err(set_task_parent(&loose.id, Some(sub.id.clone()), "t", "test")).contains("too deep"));
             assert!(create_task(
                 TaskInput { project_id: None, title: "Too deep".into(), description: None, status: None, priority: None, kind: None,
-                    repo_path: None, branch: None, owner: None, source_harness: None, session_id: None, acceptance: None, notes: None,
+                    repo_path: None, branch: None, owner: None, source_harness: None, preferred_harness: None, preferred_model: None, session_id: None, acceptance: None, notes: None,
                     parent_id: Some(sub.id.clone()) },
                 "t", "test").is_err());
             let other = create_project(ProjectInput { name: "Other".into(), description: None, paths: None, ticket_prefix: None }).unwrap();
             let foreign = create_task(
                 TaskInput { project_id: Some(other.id.clone()), title: "Foreign".into(), description: None, status: None, priority: None, kind: None,
-                    repo_path: None, branch: None, owner: None, source_harness: None, session_id: None, acceptance: None, notes: None, parent_id: None },
+                    repo_path: None, branch: None, owner: None, source_harness: None, preferred_harness: None, preferred_model: None, session_id: None, acceptance: None, notes: None, parent_id: None },
                 "t", "test").unwrap();
             assert!(err(set_task_parent(&foreign.id, Some(epic.id.clone()), "t", "test")).contains("another project"));
             let moved = set_task_parent(&loose.id, Some(story.id.clone()), "t", "test").unwrap().unwrap();

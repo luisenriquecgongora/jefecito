@@ -109,6 +109,20 @@ export interface TaskEvent {
   createdAt: string;
 }
 
+export interface PlanComment {
+  id: string;
+  taskId: string;
+  quote: string;
+  prefix: string;
+  suffix: string;
+  section: string;
+  body: string;
+  status: "open" | "resolved" | string;
+  author: string;
+  createdAt: string;
+  resolvedAt?: string | null;
+}
+
 export interface GitCommit {
   hash: string;
   shortHash?: string;

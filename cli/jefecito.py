@@ -130,6 +130,15 @@ def init(conn):
         updated_at TEXT NOT NULL,
         FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE
     );
+    CREATE TABLE IF NOT EXISTS task_plan_comments (
+        id TEXT PRIMARY KEY, task_id TEXT NOT NULL, quote TEXT NOT NULL,
+        prefix TEXT NOT NULL DEFAULT '', suffix TEXT NOT NULL DEFAULT '',
+        section TEXT NOT NULL DEFAULT '', body TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open', author TEXT NOT NULL DEFAULT 'user',
+        created_at TEXT NOT NULL, resolved_at TEXT,
+        FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_plan_comments_task ON task_plan_comments(task_id, status, created_at);
     CREATE TABLE IF NOT EXISTS task_screens (
         id TEXT PRIMARY KEY, task_id TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'after',
         caption TEXT NOT NULL DEFAULT '', file_name TEXT NOT NULL, mime TEXT NOT NULL,
@@ -598,6 +607,83 @@ def cmd_plan(args):
     r = conn.execute("SELECT * FROM task_plans WHERE task_id=?", (args.id,)).fetchone()
     print(json.dumps(plan_row(r), ensure_ascii=False))
 
+def plan_comment_row(r):
+    return {
+        "id": r["id"], "taskId": r["task_id"], "quote": r["quote"],
+        "prefix": r["prefix"], "suffix": r["suffix"], "section": r["section"],
+        "body": r["body"], "status": r["status"], "author": r["author"],
+        "createdAt": r["created_at"], "resolvedAt": r["resolved_at"],
+    }
+
+def cmd_plan_comments(args):
+    qid = urllib.request.quote(args.id)
+    if args.resolve_all:
+        api = api_request("POST", f"/api/tasks/{qid}/plan-comments/resolve-all", {"actor": args.actor, "harness": args.harness})
+        if api is not None: print(json.dumps(api, ensure_ascii=False)); return
+        conn = connect(); ts = now()
+        cur = conn.execute("UPDATE task_plan_comments SET status='resolved', resolved_at=? WHERE task_id=? AND status='open'", (ts, args.id))
+        if cur.rowcount:
+            conn.execute("UPDATE tasks SET updated_at=? WHERE id=?", (ts, args.id))
+            log_event(conn, args.id, "note", None, None, args.actor, args.harness, f"resolved {cur.rowcount} plan comment(s)")
+        conn.commit()
+        print(json.dumps({"resolved": cur.rowcount})); return
+    if args.resolve or args.reopen:
+        cid = args.resolve or args.reopen
+        status = "resolved" if args.resolve else "open"
+        qcid = urllib.request.quote(cid)
+        api = api_request("PATCH", f"/api/plan-comments/{qcid}", {"status": status, "actor": args.actor, "harness": args.harness})
+        if api is not None: print(json.dumps(api, ensure_ascii=False)); return
+        conn = connect(); ts = now()
+        r = conn.execute("SELECT * FROM task_plan_comments WHERE id=?", (cid,)).fetchone()
+        if not r: print(json.dumps({"error": "not_found"})); return
+        conn.execute("UPDATE task_plan_comments SET status=?, resolved_at=? WHERE id=?", (status, ts if status == "resolved" else None, cid))
+        conn.execute("UPDATE tasks SET updated_at=? WHERE id=?", (ts, r["task_id"]))
+        conn.commit()
+        r = conn.execute("SELECT * FROM task_plan_comments WHERE id=?", (cid,)).fetchone()
+        print(json.dumps(plan_comment_row(r), ensure_ascii=False)); return
+    if args.delete:
+        qcid = urllib.request.quote(args.delete)
+        api = api_request("DELETE", f"/api/plan-comments/{qcid}")
+        if api is not None: print(json.dumps(api, ensure_ascii=False)); return
+        conn = connect()
+        cur = conn.execute("DELETE FROM task_plan_comments WHERE id=?", (args.delete,))
+        conn.commit()
+        print(json.dumps({"deleted": cur.rowcount > 0})); return
+    if args.add:
+        if not args.quote or not args.body:
+            print(json.dumps({"error": "--quote and --body are required with --add"})); return
+        payload = {"quote": args.quote, "body": args.body, "section": args.section or "", "actor": args.actor, "harness": args.harness}
+        api = api_request("POST", f"/api/tasks/{qid}/plan-comments", payload)
+        if api is not None: print(json.dumps(api, ensure_ascii=False)); return
+        conn = connect()
+        t = conn.execute("SELECT * FROM tasks WHERE id=?", (args.id,)).fetchone()
+        if not t: print(json.dumps({"error": "not_found"})); return
+        ts = now(); cid = f"PC-{uuid.uuid4().hex[:8].upper()}"
+        conn.execute("INSERT INTO task_plan_comments(id,task_id,quote,prefix,suffix,section,body,status,author,created_at,resolved_at) VALUES(?,?,?,?,?,?,?,'open',?,?,NULL)",
+                     (cid, args.id, args.quote.strip(), "", "", (args.section or "").strip(), args.body.strip(), args.actor, ts))
+        conn.execute("UPDATE tasks SET updated_at=? WHERE id=?", (ts, args.id))
+        conn.commit()
+        r = conn.execute("SELECT * FROM task_plan_comments WHERE id=?", (cid,)).fetchone()
+        print(json.dumps(plan_comment_row(r), ensure_ascii=False)); return
+    items = api_request("GET", f"/api/tasks/{qid}/plan-comments")
+    if items is None:
+        conn = connect()
+        rows = conn.execute("SELECT * FROM task_plan_comments WHERE task_id=? ORDER BY CASE WHEN status='open' THEN 0 ELSE 1 END, created_at ASC", (args.id,)).fetchall()
+        items = [plan_comment_row(r) for r in rows]
+    if not args.all:
+        items = [c for c in items if c.get("status") == "open"]
+    if args.format == "json":
+        print(json.dumps(items, ensure_ascii=False, indent=2)); return
+    if not items:
+        print(f"No {'plan' if args.all else 'open plan'} comments on {args.id}.")
+        return
+    for i, c in enumerate(items, 1):
+        sec = f" [{c['section']}]" if c.get("section") else ""
+        st = f" ({c['status']})" if args.all else ""
+        print(f"{i}. {c['id']}{sec}{st}")
+        print(f"   > \"{c['quote']}\"")
+        print(f"   Comment: {c['body']}")
+
 SCREEN_MAX_BYTES = 20 * 1024 * 1024
 
 def sniff_image(data):
@@ -953,6 +1039,19 @@ def main():
     pl=sub.add_parser("plan", help="show or replace a ticket's Markdown plan (Plan tab)"); pl.add_argument("id")
     plg=pl.add_mutually_exclusive_group(); plg.add_argument("--file", help="Markdown file to store as the plan ('-' reads stdin)"); plg.add_argument("--set", help="plan text to store"); plg.add_argument("--clear", action="store_true", help="empty the plan")
     pl.add_argument("--raw", action="store_true", help="when reading, print only the Markdown"); common(pl); pl.set_defaults(fn=cmd_plan)
+    plc=sub.add_parser("plan-comments", help="list, add, or resolve inline review comments on a ticket's plan")
+    plc.add_argument("id", help="ticket id")
+    plc.add_argument("--all", action="store_true", help="include resolved comments when listing")
+    plc.add_argument("--format", choices=["text","json"], default="text")
+    plc.add_argument("--add", action="store_true", help="add a comment (requires --quote and --body)")
+    plc.add_argument("--quote", help="highlighted passage from the plan")
+    plc.add_argument("--body", help="review comment text")
+    plc.add_argument("--section", help="optional heading/section label")
+    plc.add_argument("--resolve", help="mark comment ID resolved")
+    plc.add_argument("--reopen", help="mark comment ID open again")
+    plc.add_argument("--resolve-all", action="store_true", help="mark all open comments on this ticket resolved")
+    plc.add_argument("--delete", help="delete comment ID")
+    common(plc); plc.set_defaults(fn=cmd_plan_comments)
     sh=sub.add_parser("shot", help="screenshots on a ticket (Screens tab): add ID FILE, list ID, rm SCREEN_ID")
     sh.add_argument("action", choices=["add","list","rm"]); sh.add_argument("id", help="ticket id (screen id for rm)"); sh.add_argument("file", nargs="?", help="image file for add (PNG, JPEG, GIF, WebP)")
     shk=sh.add_mutually_exclusive_group(); shk.add_argument("--before", action="store_true", help="shot of the UI before the change"); shk.add_argument("--after", action="store_true", help="shot after the change (default)"); shk.add_argument("--other", action="store_true")

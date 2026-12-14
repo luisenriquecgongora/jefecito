@@ -14,7 +14,7 @@ mod boards;
 mod prs;
 mod workspace;
 
-use db::{BoardStats, GateCheckResult, Project, ProjectInput, Task, TaskApproval, TaskEvent, TaskInput, TaskPatch, TaskPlan};
+use db::{BoardStats, GateCheckResult, PlanComment, Project, ProjectInput, Task, TaskApproval, TaskEvent, TaskInput, TaskPatch, TaskPlan};
 use serde::Serialize;
 use tauri::{Emitter, Manager, menu::{MenuBuilder, SubmenuBuilder}};
 
@@ -75,6 +75,38 @@ async fn get_task_plan(task_id: String) -> Result<Option<TaskPlan>, ApiError> {
 #[tauri::command]
 async fn set_task_plan(task_id: String, content: String) -> Result<Option<TaskPlan>, ApiError> {
     run_blocking(move || db::set_task_plan(&task_id, &content, "user", "ui").map_err(Into::into)).await
+}
+
+#[tauri::command]
+async fn list_plan_comments(task_id: String) -> Result<Vec<PlanComment>, ApiError> {
+    run_blocking(move || db::list_plan_comments(&task_id).map_err(Into::into)).await
+}
+
+#[tauri::command]
+async fn add_plan_comment(
+    task_id: String,
+    quote: String,
+    prefix: String,
+    suffix: String,
+    section: String,
+    body: String,
+) -> Result<Option<PlanComment>, ApiError> {
+    run_blocking(move || db::add_plan_comment(&task_id, &quote, &prefix, &suffix, &section, &body, "user", "ui").map_err(Into::into)).await
+}
+
+#[tauri::command]
+async fn set_plan_comment_status(comment_id: String, status: String) -> Result<Option<PlanComment>, ApiError> {
+    run_blocking(move || db::set_plan_comment_status(&comment_id, &status, "user", "ui").map_err(Into::into)).await
+}
+
+#[tauri::command]
+async fn resolve_all_plan_comments(task_id: String) -> Result<usize, ApiError> {
+    run_blocking(move || db::resolve_all_plan_comments(&task_id, "user", "ui").map_err(Into::into)).await
+}
+
+#[tauri::command]
+async fn delete_plan_comment(comment_id: String) -> Result<bool, ApiError> {
+    run_blocking(move || db::delete_plan_comment(&comment_id).map_err(Into::into)).await
 }
 
 /// Open a web link from a rendered plan in the system browser. Only http(s) URLs are accepted.
@@ -626,6 +658,11 @@ fn main() {
             add_task_note,
             get_task_plan,
             set_task_plan,
+            list_plan_comments,
+            add_plan_comment,
+            set_plan_comment_status,
+            resolve_all_plan_comments,
+            delete_plan_comment,
             open_external_url,
             delete_task,
             set_tasks_archived,

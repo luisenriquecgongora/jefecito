@@ -286,6 +286,52 @@ fn handle(mut req: tiny_http::Request, token: &str) {
                 Err(e) => json_resp(500, json!({"error":e.to_string()})),
             }
         }
+        (Method::Get, ["api","tasks", id, "plan-comments"]) => match db::list_plan_comments(id) {
+            Ok(v) => json_resp(200, json!(v)),
+            Err(e) => json_resp(500, json!({"error":e.to_string()})),
+        },
+        (Method::Post, ["api","tasks", id, "plan-comments"]) => {
+            let body = read_body(&mut req);
+            let Some(quote) = body.get("quote").and_then(|v|v.as_str()) else { let _=req.respond(bad("quote is required")); return; };
+            let Some(text) = body.get("body").and_then(|v|v.as_str()) else { let _=req.respond(bad("body is required")); return; };
+            let prefix = body.get("prefix").and_then(|v|v.as_str()).unwrap_or("");
+            let suffix = body.get("suffix").and_then(|v|v.as_str()).unwrap_or("");
+            let section = body.get("section").and_then(|v|v.as_str()).unwrap_or("");
+            let actor = body.get("actor").and_then(|v|v.as_str()).unwrap_or("user");
+            let harness = body.get("harness").and_then(|v|v.as_str()).unwrap_or("api");
+            match db::add_plan_comment(id, quote, prefix, suffix, section, text, actor, harness) {
+                Ok(Some(v)) => json_resp(201, json!(v)),
+                Ok(None) => not_found(),
+                Err(e) => json_resp(500, json!({"error":e.to_string()})),
+            }
+        }
+        (Method::Post, ["api","tasks", id, "plan-comments", "resolve-all"]) => {
+            let body = read_body(&mut req);
+            let actor = body.get("actor").and_then(|v|v.as_str()).unwrap_or("agent");
+            let harness = body.get("harness").and_then(|v|v.as_str()).unwrap_or("api");
+            match db::resolve_all_plan_comments(id, actor, harness) {
+                Ok(resolved) => json_resp(200, json!({"resolved": resolved})),
+                Err(e) => json_resp(500, json!({"error":e.to_string()})),
+            }
+        }
+        (Method::Patch, ["api","plan-comments", cid]) => {
+            let body = read_body(&mut req);
+            let status = body.get("status").and_then(|v|v.as_str()).unwrap_or("resolved");
+            let actor = body.get("actor").and_then(|v|v.as_str()).unwrap_or("agent");
+            let harness = body.get("harness").and_then(|v|v.as_str()).unwrap_or("api");
+            match db::set_plan_comment_status(cid, status, actor, harness) {
+                Ok(Some(v)) => json_resp(200, json!(v)),
+                Ok(None) => not_found(),
+                Err(e) => json_resp(500, json!({"error":e.to_string()})),
+            }
+        }
+        (Method::Delete, ["api","plan-comments", cid]) => {
+            match db::delete_plan_comment(cid) {
+                Ok(true) => json_resp(200, json!({"deleted": true})),
+                Ok(false) => not_found(),
+                Err(e) => json_resp(500, json!({"error":e.to_string()})),
+            }
+        }
         (Method::Get, ["api","tasks", id, "screens"]) => match crate::screens::list_screens(id) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e.to_string()})) },
         (Method::Post, ["api","tasks", id, "screens"]) => {
             // Body: {"path": "<local image file>"} or {"data": "<base64 or data URL>"}, plus kind/caption/actor/harness.

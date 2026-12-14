@@ -313,6 +313,16 @@ pub fn trace_repos(ticket: &str, repos: &[WorkspaceRepo]) -> TicketTrace {
     TicketTrace { task_id: ticket.to_string(), scanned_repos: present.len(), repos: found, ..Default::default() }
 }
 
+/// Per-repo local vs. remote stage summary for 3D Factory Production Lines.
+#[derive(Debug, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct FactoryRepoMeta {
+    pub name: String,
+    pub path: String,
+    pub local_stages: Vec<String>,
+    pub remote_stages: Vec<String>,
+}
+
 /// One ticket's presence in one stage, aggregated over repos.
 #[derive(Debug, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -322,6 +332,10 @@ pub struct MatrixCell {
     pub present_in: Vec<String>,
     /// Repos that touch the ticket anywhere and have this stage branch.
     pub expected_in: Vec<String>,
+    /// Repos whose local `<stage>` branch contains a commit mentioning the ticket.
+    pub local_present_in: Vec<String>,
+    /// Repos whose remote `origin/<stage>` (or cloud deployment) contains the ticket.
+    pub remote_present_in: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -348,6 +362,8 @@ pub struct PromotionMatrix {
     pub environments: Vec<String>,
     /// What is live: latest deployment per repo and environment.
     pub deployments: Vec<db::Deployment>,
+    /// Per-repo local vs. remote stage metadata for 3D Factory Production Lines.
+    pub repos: Vec<FactoryRepoMeta>,
     pub scanned_repos: usize,
     pub rows: Vec<MatrixRow>,
     pub warnings: Vec<String>,
@@ -394,55 +410,122 @@ fn manifest_prefixes(manifest: &Path) -> Vec<String> {
 
 #[derive(Default)]
 struct RepoScan {
-    /// ticket -> stages whose ref contains it
+    /// ticket -> stages whose ref contains it (union of local + remote)
     in_stage: std::collections::HashMap<String, Vec<String>>,
-    /// stages that exist in this repo
+    /// ticket -> stages whose local `<stage>` branch contains it
+    local_in_stage: std::collections::HashMap<String, Vec<String>>,
+    /// ticket -> stages whose remote `origin/<stage>` or cloud deployment contains it
+    remote_in_stage: std::collections::HashMap<String, Vec<String>>,
+    /// stages that exist in this repo (either locally or remotely)
     stages_present: Vec<String>,
+    local_stages: Vec<String>,
+    remote_stages: Vec<String>,
     branch_tickets: HashSet<String>,
     last_seen: std::collections::HashMap<String, String>,
     /// Deployed commits that could not be read locally.
     missing: Vec<String>,
 }
 
-/// One `git log` per stage plus one ref listing: cost does not grow with the number of tickets.
-/// `deployed` adds environment columns as (column name, deployed commit SHA).
+fn rev_sha(repo: &Path, git_ref: &str) -> Option<String> {
+    git_out(repo, &["rev-parse", "-q", "--verify", &format!("{git_ref}^{{commit}}")])
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn scan_log_tickets(repo: &Path, git_ref: &str, prefixes: &[String], grep: &[String], last_seen: &mut std::collections::HashMap<String, String>) -> HashSet<String> {
+    let mut found = HashSet::new();
+    let mut args: Vec<&str> = vec!["log", git_ref, "-i", "--fixed-strings", "--format=%x1e%aI%x1f%B"];
+    args.extend(grep.iter().map(String::as_str));
+    for rec in git_out(repo, &args).unwrap_or_default().split('\u{1e}') {
+        let Some((date, msg)) = rec.split_once(FIELD_SEP) else { continue };
+        for id in extract_ticket_ids(msg, prefixes) {
+            let seen = last_seen.entry(id.clone()).or_default();
+            if date > seen.as_str() {
+                *seen = date.to_string();
+            }
+            found.insert(id);
+        }
+    }
+    found
+}
+
+/// Scans each stage's local and remote (`origin/<stage>`) refs in one pass when synced,
+/// or separately when local and cloud diverge so the 3D Factory shows exact push/pull parity.
 fn scan_repo(repo: &WorkspaceRepo, prefixes: &[String], deployed: &[(String, String)]) -> RepoScan {
     let path = Path::new(&repo.path);
     let mut scan = RepoScan::default();
-    let mut stage_refs: Vec<(String, String)> =
-        repo.stages.iter().filter_map(|s| stage_ref(path, s).map(|r| (s.clone(), r))).collect();
+    let mut stage_ref_names: HashSet<String> = HashSet::new();
+    let grep: Vec<String> = prefixes.iter().map(|p| format!("--grep={p}-")).collect();
+
+    for stage in &repo.stages {
+        stage_ref_names.insert(stage.clone());
+        let remote_name = format!("origin/{stage}");
+        stage_ref_names.insert(remote_name.clone());
+
+        let local_sha = rev_sha(path, stage);
+        let remote_sha = rev_sha(path, &remote_name);
+        if local_sha.is_none() && remote_sha.is_none() {
+            continue;
+        }
+        scan.stages_present.push(stage.clone());
+        if local_sha.is_some() {
+            scan.local_stages.push(stage.clone());
+        }
+        if remote_sha.is_some() {
+            scan.remote_stages.push(stage.clone());
+        }
+
+        match (local_sha, remote_sha) {
+            (Some(l), Some(r)) if l == r => {
+                // Fast path: local and cloud match — scan once!
+                for id in scan_log_tickets(path, &remote_name, prefixes, &grep, &mut scan.last_seen) {
+                    for map in [&mut scan.in_stage, &mut scan.local_in_stage, &mut scan.remote_in_stage] {
+                        let v = map.entry(id.clone()).or_default();
+                        if !v.contains(stage) { v.push(stage.clone()); }
+                    }
+                }
+            }
+            (local_opt, remote_opt) => {
+                if local_opt.is_some() {
+                    for id in scan_log_tickets(path, stage, prefixes, &grep, &mut scan.last_seen) {
+                        for map in [&mut scan.in_stage, &mut scan.local_in_stage] {
+                            let v = map.entry(id.clone()).or_default();
+                            if !v.contains(stage) { v.push(stage.clone()); }
+                        }
+                    }
+                }
+                if remote_opt.is_some() {
+                    for id in scan_log_tickets(path, &remote_name, prefixes, &grep, &mut scan.last_seen) {
+                        for map in [&mut scan.in_stage, &mut scan.remote_in_stage] {
+                            let v = map.entry(id.clone()).or_default();
+                            if !v.contains(stage) { v.push(stage.clone()); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     for (env, sha) in deployed {
         if git_out(path, &["cat-file", "-e", &format!("{sha}^{{commit}}")]).is_some() {
-            stage_refs.push((env.clone(), sha.clone()));
+            scan.stages_present.push(env.clone());
+            scan.remote_stages.push(env.clone());
+            for id in scan_log_tickets(path, sha, prefixes, &grep, &mut scan.last_seen) {
+                for map in [&mut scan.in_stage, &mut scan.remote_in_stage] {
+                    let v = map.entry(id.clone()).or_default();
+                    if !v.contains(env) { v.push(env.clone()); }
+                }
+            }
         } else {
             scan.missing.push(format!("{}: deployed {env} commit {} is not in the local clone; fetch it", repo.name, &sha[..sha.len().min(8)]));
         }
     }
-    let stage_ref_names: HashSet<&str> = stage_refs.iter().map(|(_, r)| r.as_str()).chain(repo.stages.iter().map(String::as_str)).collect();
+
     for b in git_out(path, &["for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes"]).unwrap_or_default().lines() {
         if stage_ref_names.contains(b) {
             continue;
         }
         scan.branch_tickets.extend(extract_ticket_ids(b, prefixes));
-    }
-    let grep: Vec<String> = prefixes.iter().map(|p| format!("--grep={p}-")).collect();
-    for (stage, git_ref) in &stage_refs {
-        scan.stages_present.push(stage.clone());
-        let mut args: Vec<&str> = vec!["log", git_ref.as_str(), "-i", "--fixed-strings", "--format=%x1e%aI%x1f%B"];
-        args.extend(grep.iter().map(String::as_str));
-        for rec in git_out(path, &args).unwrap_or_default().split('\u{1e}') {
-            let Some((date, msg)) = rec.split_once(FIELD_SEP) else { continue };
-            for id in extract_ticket_ids(msg, prefixes) {
-                let seen = scan.last_seen.entry(id.clone()).or_default();
-                if date > seen.as_str() {
-                    *seen = date.to_string();
-                }
-                let stages = scan.in_stage.entry(id).or_default();
-                if !stages.contains(stage) {
-                    stages.push(stage.clone());
-                }
-            }
-        }
     }
     scan
 }
@@ -509,6 +592,16 @@ pub fn matrix_for_repos(project_id: &str, repos: &[WorkspaceRepo], prefixes: &[S
                         .map(|(n, _)| n.clone())
                         .collect(),
                     expected_in: touches.iter().filter(|(_, sc)| sc.stages_present.contains(stage)).map(|(n, _)| n.clone()).collect(),
+                    local_present_in: touches
+                        .iter()
+                        .filter(|(_, sc)| sc.local_in_stage.get(&id).map(|v| v.contains(stage)).unwrap_or(false))
+                        .map(|(n, _)| n.clone())
+                        .collect(),
+                    remote_present_in: touches
+                        .iter()
+                        .filter(|(_, sc)| sc.remote_in_stage.get(&id).map(|v| v.contains(stage)).unwrap_or(false))
+                        .map(|(n, _)| n.clone())
+                        .collect(),
                 })
                 .collect();
             MatrixRow {
@@ -519,10 +612,23 @@ pub fn matrix_for_repos(project_id: &str, repos: &[WorkspaceRepo], prefixes: &[S
             }
         })
         .collect();
+    let repo_metas: Vec<FactoryRepoMeta> = present
+        .iter()
+        .map(|r| {
+            let sc = scans.iter().find(|(n, _)| n == &r.name).map(|(_, s)| s);
+            FactoryRepoMeta {
+                name: r.name.clone(),
+                path: r.path.clone(),
+                local_stages: sc.map(|s| s.local_stages.clone()).unwrap_or_default(),
+                remote_stages: sc.map(|s| s.remote_stages.clone()).unwrap_or_default(),
+            }
+        })
+        .collect();
     rows.sort_by(|a, b| b.last_seen.cmp(&a.last_seen).then_with(|| a.task_id.cmp(&b.task_id)));
     PromotionMatrix {
         project_id: project_id.to_string(),
         prefixes: prefixes.to_vec(),
+        repos: repo_metas,
         stages,
         environments,
         deployments: deployments.to_vec(),

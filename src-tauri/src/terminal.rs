@@ -740,6 +740,7 @@ const HARNESSES: &[(&str, &[&str], &[&str])] = &[
     ("Antigravity", &["agy", "antigravity"], &["antigravity"]),
     ("Gemini", &["gemini"], &["gemini-cli"]),
     ("OpenCode", &["opencode"], &["opencode-ai"]),
+    ("Emiliano", &["emiliano", "ollama"], &["emiliano"]),
     ("Aider", &["aider"], &[]),
     ("Grok", &["grok"], &[]),
 ];
@@ -949,6 +950,7 @@ pub fn harness_key(label: &str) -> Option<&'static str> {
         "Codex" => Some("codex"),
         "Antigravity" => Some("agy"),
         "OpenCode" => Some("opencode"),
+        "Emiliano" => Some("emiliano"),
         "Grok" => Some("grok"),
         _ => None,
     }
@@ -996,6 +998,38 @@ fn tails_locked(n: usize, newly_seen: &mut Vec<(String, &'static str, String)>, 
                 s.limited = state == "limit";
             }
             (id.clone(), TerminalTail { lines: recent[skip..].to_vec(), state, quiet_secs, harness, activity })
+        })
+        .collect()
+}
+
+/// Lists installed local Ollama models (e.g. `qwen2.5-coder:3b`, `llama3.2:3b`).
+/// Returns an empty list if Ollama is not installed or not responding.
+pub fn list_local_models() -> Vec<String> {
+    let mut cmd = std::process::Command::new("ollama");
+    cmd.arg("list");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let Ok(out) = cmd.output() else { return vec![] };
+    if !out.status.success() {
+        return vec![];
+    }
+    parse_ollama_list(&String::from_utf8_lossy(&out.stdout))
+}
+
+pub fn parse_ollama_list(stdout: &str) -> Vec<String> {
+    stdout
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let name = line.split_whitespace().next()?.trim();
+            if name.is_empty() || name.eq_ignore_ascii_case("name") {
+                None
+            } else {
+                Some(name.to_string())
+            }
         })
         .collect()
 }
@@ -1225,6 +1259,13 @@ mod tests {
             Some("Compiling jefecito v0.15.2".into())
         );
         assert_eq!(detect_line_activity(&l(&["done", "PS C:\\repo>"])), None);
+    }
+
+    #[test]
+    fn parses_ollama_list_output() {
+        let sample = "NAME                ID              SIZE      MODIFIED\nllama3.2:3b         a80c4f17acd5    2.0 GB    11 days ago\nqwen2.5-coder:3b    f72c60cabf62    1.9 GB    3 weeks ago\n";
+        assert_eq!(parse_ollama_list(sample), vec!["llama3.2:3b", "qwen2.5-coder:3b"]);
+        assert!(parse_ollama_list("").is_empty());
     }
 
     #[test]

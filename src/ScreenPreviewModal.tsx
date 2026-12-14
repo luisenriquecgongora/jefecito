@@ -12,7 +12,7 @@ function FullShot({ shot }: { shot: TaskScreen }) {
     api.readTaskScreen(shot.id).then(u => { if (live) setSrc(u); }).catch(() => {});
     return () => { live = false; };
   }, [shot.id]);
-  return src ? <img className="screen-preview-img" src={src} alt={shot.caption} /> : <div className="muted screen-preview-loading">Loading…</div>;
+  return src ? <img className="screen-preview-img" src={src} alt={shot.caption} draggable={false} /> : <div className="muted screen-preview-loading">Loading…</div>;
 }
 
 function slideLabel(s: PreviewSlide): string {

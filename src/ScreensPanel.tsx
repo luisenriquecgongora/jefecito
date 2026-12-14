@@ -37,12 +37,12 @@ export function CompareSlider({ before, after }: { before: TaskScreen; after: Ta
       <div
         ref={stage}
         className="screens-slider-stage"
-        onPointerDown={e => { e.currentTarget.setPointerCapture(e.pointerId); moveTo(e.clientX); }}
+        onPointerDown={e => { e.preventDefault(); e.currentTarget.setPointerCapture(e.pointerId); moveTo(e.clientX); }}
         onPointerMove={e => { if (e.buttons & 1) moveTo(e.clientX); }}
-        title="Drag left or right: before on the left of the line, after on the right"
+        title="Drag left or right to wipe between Before and After"
       >
-        <img src={src.before} alt={`Before: ${before.caption}`} />
-        <img className="slider-after" src={src.after} alt={`After: ${after.caption}`} style={{ clipPath: `inset(0 0 0 ${pos}%)` }} />
+        <img src={src.before} alt={`Before: ${before.caption}`} draggable={false} />
+        <img className="slider-after" src={src.after} alt={`After: ${after.caption}`} draggable={false} style={{ clipPath: `inset(0 0 0 ${pos}%)` }} />
         <div className="screens-slider-line" style={{ left: `${pos}%` }} />
       </div>
       <input type="range" min={0} max={100} value={pos} onChange={e => setPos(Number(e.target.value))} aria-label="Before / after position" />
@@ -65,7 +65,7 @@ function Shot({ shot, onOpen, onChanged }: { shot: TaskScreen; onOpen: (src: str
   return (
     <figure className="shot">
       <button type="button" className="shot-img" onClick={() => src && onOpen(src, shot)} title="Open full size">
-        {src ? <img src={src} alt={shot.caption || `${shot.kind} screenshot`} /> : <span className="muted">loading...</span>}
+        {src ? <img src={src} alt={shot.caption || `${shot.kind} screenshot`} draggable={false} /> : <span className="muted">loading...</span>}
       </button>
       <figcaption>
         {editing ? (
@@ -156,9 +156,9 @@ export function ScreensPanel({ taskId, onCount }: { taskId: string; onCount: (n:
   return (
     <div
       className={`screens-panel ${dragging ? "dragging" : ""}`}
-      onDragOver={e => { e.preventDefault(); setDragging(true); }}
+      onDragOver={e => { if (!e.dataTransfer?.types?.includes("Files")) return; e.preventDefault(); setDragging(true); }}
       onDragLeave={() => setDragging(false)}
-      onDrop={e => { e.preventDefault(); setDragging(false); const f = firstImageFile(e.dataTransfer.items); if (f) addData(f, "drop"); }}
+      onDrop={e => { if (!e.dataTransfer?.types?.includes("Files")) return; e.preventDefault(); setDragging(false); const f = firstImageFile(e.dataTransfer.items); if (f) addData(f, "drop"); }}
     >
       <div className="screens-toolbar">
         <span className="muted">Add as</span>
@@ -211,7 +211,7 @@ export function ScreensPanel({ taskId, onCount }: { taskId: string; onCount: (n:
 
       {viewer && (
         <div className="screens-viewer" onClick={() => setViewer(null)} title="Click or Esc to close">
-          <img src={viewer.src} alt={viewer.shot.caption} />
+          <img src={viewer.src} alt={viewer.shot.caption} draggable={false} />
           <div className="screens-viewer-caption">{viewer.shot.kind} · {viewer.shot.caption}</div>
         </div>
       )}

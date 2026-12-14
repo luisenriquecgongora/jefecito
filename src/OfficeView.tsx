@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
-import { FactorySceneController, HoverCrateInfo } from "./factoryScene";
-import { buildFactoryFloor } from "./factoryState";
+import type { HoverCrateInfo } from "./factoryScene";
+import { buildFactoryFloor, FactoryFloor } from "./factoryState";
 import { PERSONA_MODE_KEY, PersonaStyleMode } from "./officePersonas";
 import { HoverDeskInfo, OfficeSceneController } from "./officeScene";
 import {
@@ -15,7 +15,7 @@ import {
   TicketDeskSignals,
 } from "./officeState";
 import type { TerminalTail } from "./terminalState";
-import type { ResolvedTheme } from "./theme";
+import type { DayPhase, ResolvedTheme } from "./theme";
 import type { DetailTab, Project, PromotionMatrix, Task } from "./types";
 
 export type OfficeViewMode = OfficeMode | "factory";
@@ -26,8 +26,10 @@ interface OfficeViewProps {
   activeProjectTasks: Task[];
   terminalTails: Record<string, TerminalTail>;
   runningTerminals: string[];
+  selectedTaskId?: string | null;
   taskSignals?: Record<string, TicketDeskSignals>;
   theme: ResolvedTheme;
+  dayPhase?: DayPhase | null;
   initialMode: OfficeViewMode;
   modeVersion?: number;
   showFactory?: boolean;
@@ -74,8 +76,10 @@ export default function OfficeView({
   activeProjectTasks,
   terminalTails,
   runningTerminals,
+  selectedTaskId = null,
   taskSignals,
   theme,
+  dayPhase = null,
   initialMode,
   modeVersion = 0,
   showFactory = true,
@@ -85,11 +89,11 @@ export default function OfficeView({
   onPreviewScreens,
 }: OfficeViewProps) {
   const officeHostRef = useRef<HTMLDivElement>(null);
-  const factoryHostRef = useRef<HTMLDivElement>(null);
   const ctrlRef = useRef<OfficeSceneController | null>(null);
-  const factoryCtrlRef = useRef<FactorySceneController | null>(null);
 
-  const [mode, setMode] = useState<OfficeViewMode>(initialMode);
+  // Unified floor mode: "factory" entry focuses the Factory wing right on "This floor"!
+  const [mode, setMode] = useState<OfficeMode>(initialMode === "tower" ? "tower" : "floor");
+  const [showFactoryLines, setShowFactoryLines] = useState<boolean>(showFactory);
   const [personaMode, setPersonaMode] = useState<PersonaStyleMode>(() => {
     try { return localStorage.getItem(PERSONA_MODE_KEY) === "humans" ? "humans" : "mixed"; } catch { return "mixed"; }
   });
@@ -97,16 +101,24 @@ export default function OfficeView({
   const [showShipped, setShowShipped] = useState(false);
   const [showAllLinks, setShowAllLinks] = useState(false);
   const [allTasks, setAllTasks] = useState<Task[] | null>(null);
-  const [matrix, setMatrix] = useState<PromotionMatrix | null>(null);
+  const [matricesByProject, setMatricesByProject] = useState<Record<string, PromotionMatrix>>({});
   const [matrixLoading, setMatrixLoading] = useState(false);
   const [hover, setHover] = useState<HoverDeskInfo | null>(null);
   const [crateHover, setCrateHover] = useState<HoverCrateInfo | null>(null);
   const [webglError, setWebglError] = useState("");
-  const prevThemeRef = useRef<ResolvedTheme>(theme);
+  const prevThemeRef = useRef<string>(`${theme}:${dayPhase || ""}`);
+  const pendingFocusFactoryRef = useRef(initialMode === "factory");
 
-  useEffect(() => { setMode(initialMode); }, [initialMode, modeVersion]);
+  useEffect(() => {
+    if (initialMode === "factory") {
+      setMode("floor");
+      setShowFactoryLines(true);
+      pendingFocusFactoryRef.current = true;
+    } else {
+      setMode(initialMode);
+    }
+  }, [initialMode, modeVersion]);
 
-  // Clear stale tooltips when switching sub-views
   useEffect(() => {
     setHover(null);
     setCrateHover(null);
@@ -122,20 +134,42 @@ export default function OfficeView({
     return () => { alive = false; };
   }, [mode, projects.length, runningTerminals.length]);
 
-  // Load multi-repo PromotionMatrix when viewing Factory Production Lines (refresh every 30s).
+  // Load multi-repo PromotionMatrix for the active floor OR every board in HQ Building mode (30s refresh).
   useEffect(() => {
-    if (mode !== "factory" || !activeProjectId) return;
+    if (!showFactory || !showFactoryLines) return;
+    const targetIds =
+      mode === "tower"
+        ? projects.filter(p => !(p.disabledFeatures || []).includes("git")).map(p => p.id)
+        : activeProjectId
+          ? [activeProjectId]
+          : [];
+    if (targetIds.length === 0) return;
+
     let alive = true;
     const load = () => {
       setMatrixLoading(true);
-      api.projectMatrix(activeProjectId)
-        .then(m => { if (alive) { setMatrix(m); setMatrixLoading(false); } })
-        .catch(() => { if (alive) setMatrixLoading(false); });
+      Promise.all(
+        targetIds.map(pid =>
+          api.projectMatrix(pid)
+            .then(m => [pid, m] as const)
+            .catch(() => null),
+        ),
+      ).then(results => {
+        if (!alive) return;
+        setMatricesByProject(prev => {
+          const next = { ...prev };
+          for (const entry of results) {
+            if (entry) next[entry[0]] = entry[1];
+          }
+          return next;
+        });
+        setMatrixLoading(false);
+      });
     };
     load();
     const timer = setInterval(load, 30_000);
     return () => { alive = false; clearInterval(timer); };
-  }, [mode, activeProjectId]);
+  }, [mode, showFactory, showFactoryLines, activeProjectId, projects]);
 
   const tasksForScene = useMemo(() => {
     if (mode === "tower" && allTasks) return allTasks;
@@ -157,17 +191,42 @@ export default function OfficeView({
     [floors, activeProjectId],
   );
 
-  const factoryFloor = useMemo(
-    () => (mode === "factory" ? buildFactoryFloor(matrix, activeProjectTasks, terminalTails, { showShipped }) : null),
-    [mode, matrix, activeProjectTasks, terminalTails, showShipped],
-  );
+  const factoryFloorsByProject = useMemo(() => {
+    const out: Record<string, FactoryFloor> = {};
+    if (!showFactory || !showFactoryLines) return out;
+    const scopeFloors = mode === "tower" ? floors : activeFloor ? [activeFloor] : [];
+    for (const fl of scopeFloors) {
+      const m = matricesByProject[fl.projectId];
+      if (!m || m.repos.length === 0) continue;
+      const floorTasks =
+        mode === "tower"
+          ? tasksForScene.filter(t => t.projectId === fl.projectId)
+          : activeProjectTasks;
+      out[fl.projectId] = buildFactoryFloor(m, floorTasks, terminalTails, { showShipped });
+    }
+    return out;
+  }, [mode, showFactory, showFactoryLines, floors, activeFloor, matricesByProject, tasksForScene, activeProjectTasks, terminalTails, showShipped]);
+
+  const factoryTotals = useMemo(() => {
+    const list = Object.values(factoryFloorsByProject);
+    if (list.length === 0) return null;
+    return list.reduce(
+      (acc, f) => ({
+        repos: acc.repos + f.counts.repos,
+        unpushed: acc.unpushed + f.counts.unpushed,
+        splitTickets: acc.splitTickets + f.counts.splitTickets,
+        shipped: acc.shipped + f.counts.shipped,
+      }),
+      { repos: 0, unpushed: 0, splitTickets: 0, shipped: 0 },
+    );
+  }, [factoryFloorsByProject]);
 
   const callbacksRef = useRef({ onSelectProject, onOpenTicketTerminal, onOpenTaskTab, onPreviewScreens });
   callbacksRef.current = { onSelectProject, onOpenTicketTerminal, onOpenTaskTab, onPreviewScreens };
 
   const handleBubbleClick = (desk: OfficeDesk) => {
     const n = desk.notification;
-    if (n?.kind === "screens") {
+    if (n?.kind === "screens" || (!n && desk.cardScreenId)) {
       if (callbacksRef.current.onPreviewScreens) {
         callbacksRef.current.onPreviewScreens(desk.taskId, desk.title);
         return;
@@ -188,10 +247,7 @@ export default function OfficeView({
     callbacksRef.current.onOpenTicketTerminal(desk.taskId);
   };
 
-  // Mount OfficeSceneController when in "floor" or "tower" mode
-  const isOfficeCanvas = mode !== "factory";
   useEffect(() => {
-    if (!isOfficeCanvas) return undefined;
     const el = officeHostRef.current;
     if (!el) return undefined;
     setWebglError("");
@@ -206,8 +262,18 @@ export default function OfficeView({
             callbacksRef.current.onSelectProject(projectId);
             setMode("floor");
           },
+          onHoverCrate: info => setCrateHover(info),
+          onClickCrate: crate => {
+            if (callbacksRef.current.onOpenTaskTab) {
+              callbacksRef.current.onOpenTaskTab(crate.taskId, crate.parity === "workbench" ? "terminal" : "git");
+            } else {
+              callbacksRef.current.onOpenTicketTerminal(crate.taskId);
+            }
+          },
+          loadScreenImage: (screenId: string) => api.readTaskScreen(screenId),
         },
         theme,
+        dayPhase,
       );
       ctrlRef.current = ctrl;
       return () => {
@@ -218,66 +284,30 @@ export default function OfficeView({
       setWebglError(String(e?.message || e || "Canvas unavailable"));
       return undefined;
     }
-  }, [isOfficeCanvas]);
+  }, []);
 
   useEffect(() => {
-    if (!isOfficeCanvas) return;
     const ctrl = ctrlRef.current;
     if (!ctrl) return;
-    const themeChanged = prevThemeRef.current !== theme;
-    prevThemeRef.current = theme;
-    if (themeChanged) ctrl.setTheme(theme);
-    ctrl.sync(floors, mode as OfficeMode, activeProjectId, false);
-  }, [floors, mode, activeProjectId, theme, isOfficeCanvas]);
+    const themeKey = `${theme}:${dayPhase || ""}`;
+    const themeChanged = prevThemeRef.current !== themeKey;
+    prevThemeRef.current = themeKey;
+    if (themeChanged) ctrl.setTheme(theme, dayPhase);
+    ctrl.setSelectedTask(selectedTaskId);
+    ctrl.setFactoryFloors(factoryFloorsByProject, showAllLinks);
+    ctrl.sync(floors, mode, activeProjectId, false);
+    if (pendingFocusFactoryRef.current && factoryFloorsByProject[activeProjectId] && mode === "floor") {
+      pendingFocusFactoryRef.current = false;
+      ctrl.focusFactory();
+    }
+  }, [floors, factoryFloorsByProject, showAllLinks, mode, activeProjectId, theme, dayPhase, selectedTaskId]);
 
   const framedRef = useRef(false);
   useEffect(() => {
-    if (!isOfficeCanvas || !ctrlRef.current || floors.length === 0) return;
-    if (!framedRef.current) {
-      framedRef.current = true;
-      ctrlRef.current.resetCamera(floors, mode as OfficeMode, activeProjectId);
-    }
-  }, [floors, mode, activeProjectId, isOfficeCanvas]);
-  useEffect(() => { if (!isOfficeCanvas) framedRef.current = false; }, [isOfficeCanvas]);
-
-  // Mount FactorySceneController when in "factory" mode
-  useEffect(() => {
-    if (mode !== "factory") return undefined;
-    const el = factoryHostRef.current;
-    if (!el) return undefined;
-    setWebglError("");
-    try {
-      const ctrl = new FactorySceneController(
-        el,
-        {
-          onHoverCrate: info => setCrateHover(info),
-          onClickCrate: crate => {
-            if (callbacksRef.current.onOpenTaskTab) {
-              callbacksRef.current.onOpenTaskTab(crate.taskId, crate.parity === "workbench" ? "terminal" : "git");
-            } else {
-              callbacksRef.current.onOpenTicketTerminal(crate.taskId);
-            }
-          },
-        },
-        theme,
-      );
-      factoryCtrlRef.current = ctrl;
-      return () => {
-        ctrl.dispose();
-        factoryCtrlRef.current = null;
-      };
-    } catch (e: any) {
-      setWebglError(String(e?.message || e || "Canvas unavailable"));
-      return undefined;
-    }
-  }, [mode === "factory"]);
-
-  useEffect(() => {
-    if (mode !== "factory" || !factoryCtrlRef.current || !factoryFloor) return;
-    factoryCtrlRef.current.setTheme(theme);
-    factoryCtrlRef.current.setShowAllLinks(showAllLinks);
-    factoryCtrlRef.current.sync(factoryFloor, false);
-  }, [mode, factoryFloor, theme, showAllLinks]);
+    if (!ctrlRef.current || floors.length === 0 || framedRef.current) return;
+    framedRef.current = true;
+    ctrlRef.current.resetCamera(floors, mode, activeProjectId);
+  }, [floors, mode, activeProjectId]);
 
   const totals = useMemo(() => {
     const scopeFloors = mode === "tower" ? floors : activeFloor ? [activeFloor] : [];
@@ -305,16 +335,6 @@ export default function OfficeView({
           >
             This floor{activeFloor ? ` (${activeFloor.floorLabel})` : ""}
           </button>
-          {showFactory && (
-            <button
-              type="button"
-              className={mode === "factory" ? "active" : ""}
-              onClick={() => setMode("factory")}
-              title="Multi-repo conveyor production lines: Local floor -> Cloud sky deck"
-            >
-              🏭 Factory lines
-            </button>
-          )}
           <button
             type="button"
             className={mode === "tower" ? "active" : ""}
@@ -324,81 +344,84 @@ export default function OfficeView({
           </button>
         </div>
 
-        {mode === "factory" && factoryFloor ? (
+        <span className="pill">{totals.occupied} active agents</span>
+        {totals.working > 0 && <span className="live-badge working">{totals.working} working</span>}
+        {totals.waiting > 0 && <span className="live-badge waiting">{totals.waiting} need you</span>}
+        {totals.plan > 0 && <span className="live-badge plan">{totals.plan} plan ready</span>}
+        {totals.limit > 0 && <span className="live-badge limit">{totals.limit} at limit</span>}
+        {factoryTotals && (
           <>
-            <span className="pill">{factoryFloor.counts.repos} repo line{factoryFloor.counts.repos === 1 ? "" : "s"}</span>
-            <span className="pill">{factoryFloor.counts.tickets} ticket{factoryFloor.counts.tickets === 1 ? "" : "s"}</span>
-            {factoryFloor.counts.splitTickets > 0 && (
-              <span className="live-badge plan">{factoryFloor.counts.splitTickets} split across repos</span>
+            <span className="pill">🏭 {factoryTotals.repos} repo{factoryTotals.repos === 1 ? "" : "s"}</span>
+            {factoryTotals.unpushed > 0 && (
+              <span className="live-badge waiting">⬆ {factoryTotals.unpushed} unpushed</span>
             )}
-            {factoryFloor.counts.unpushed > 0 && (
-              <span className="live-badge waiting">⬆ {factoryFloor.counts.unpushed} unpushed</span>
+            {factoryTotals.splitTickets > 0 && (
+              <span className="live-badge plan">{factoryTotals.splitTickets} split</span>
             )}
-            {factoryFloor.counts.inCloud > 0 && (
-              <span className="live-badge working">☁ {factoryFloor.counts.inCloud} in cloud</span>
-            )}
-            {matrixLoading && <span className="muted" style={{ fontSize: 11 }}>Scanning repos…</span>}
-          </>
-        ) : (
-          <>
-            <span className="pill">{totals.occupied} active agents</span>
-            {totals.working > 0 && <span className="live-badge working">{totals.working} working</span>}
-            {totals.waiting > 0 && <span className="live-badge waiting">{totals.waiting} need you</span>}
-            {totals.plan > 0 && <span className="live-badge plan">{totals.plan} plan ready</span>}
-            {totals.limit > 0 && <span className="live-badge limit">{totals.limit} at limit</span>}
+            {matrixLoading && <span className="muted" style={{ fontSize: 10 }}>scanning…</span>}
           </>
         )}
 
         <span style={{ flex: 1 }} />
 
-        {mode === "factory" ? (
+        {selectedTaskId && (
+          <button
+            type="button"
+            className="ghost mono"
+            style={{ padding: "2px 8px", fontSize: 11, borderColor: "var(--accent)", color: "var(--accent)", background: "var(--accent-soft)" }}
+            onClick={() => ctrlRef.current?.focusDesk(selectedTaskId)}
+            title="Center the 3D camera on the currently selected ticket's worker"
+          >
+            ▶ {selectedTaskId}
+          </button>
+        )}
+
+        {showFactory && (
           <>
-            <label className="office-check">
-              <input type="checkbox" checked={showAllLinks} onChange={e => setShowAllLinks(e.target.checked)} />
-              Show split links
+            <label className="office-check" title="Show rolling multi-repo conveyor lines + 3D Cloud deck beside the desks on every floor">
+              <input type="checkbox" checked={showFactoryLines} onChange={e => setShowFactoryLines(e.target.checked)} />
+              🏭 Factory lines
             </label>
-            <label className="office-check">
-              <input type="checkbox" checked={showShipped} onChange={e => setShowShipped(e.target.checked)} />
-              Show shipped ({factoryFloor?.counts.shipped ?? 0})
-            </label>
-            <button
-              type="button"
-              className="ghost"
-              style={{ padding: "3px 8px", fontSize: 11 }}
-              onClick={() => factoryCtrlRef.current?.resetCamera()}
-            >
-              Reset camera
-            </button>
-          </>
-        ) : (
-          <>
-            <button
-              type="button"
-              className="ghost"
-              style={{ padding: "3px 8px", fontSize: 11 }}
-              onClick={() => {
-                const next: PersonaStyleMode = personaMode === "mixed" ? "humans" : "mixed";
-                setPersonaMode(next);
-                try { localStorage.setItem(PERSONA_MODE_KEY, next); } catch { /* ignore */ }
-              }}
-              title="Switch between task-adaptive characters (diverse humans, cats, foxes, owls, robots, ghosts, wizards) or diverse humans only"
-            >
-              {personaMode === "mixed" ? "🐱 Mixed cast" : "🧑‍💻 Humans only"}
-            </button>
-            <label className="office-check">
-              <input type="checkbox" checked={includeReserved} onChange={e => setIncludeReserved(e.target.checked)} />
-              In-Progress desks ({totals.reserved})
-            </label>
-            <button
-              type="button"
-              className="ghost"
-              style={{ padding: "3px 8px", fontSize: 11 }}
-              onClick={() => ctrlRef.current?.resetCamera(floors, mode as OfficeMode, activeProjectId)}
-            >
-              Reset camera
-            </button>
+            {showFactoryLines && (
+              <>
+                <label className="office-check">
+                  <input type="checkbox" checked={showAllLinks} onChange={e => setShowAllLinks(e.target.checked)} />
+                  Split links
+                </label>
+                <label className="office-check">
+                  <input type="checkbox" checked={showShipped} onChange={e => setShowShipped(e.target.checked)} />
+                  Shipped ({factoryTotals?.shipped ?? 0})
+                </label>
+              </>
+            )}
           </>
         )}
+
+        <button
+          type="button"
+          className="ghost"
+          style={{ padding: "3px 8px", fontSize: 11 }}
+          onClick={() => {
+            const next: PersonaStyleMode = personaMode === "mixed" ? "humans" : "mixed";
+            setPersonaMode(next);
+            try { localStorage.setItem(PERSONA_MODE_KEY, next); } catch { /* ignore */ }
+          }}
+          title="Switch between task-adaptive characters (diverse humans, cats, foxes, owls, robots, ghosts, wizards) or diverse humans only"
+        >
+          {personaMode === "mixed" ? "🐱 Mixed cast" : "🧑‍💻 Humans only"}
+        </button>
+        <label className="office-check">
+          <input type="checkbox" checked={includeReserved} onChange={e => setIncludeReserved(e.target.checked)} />
+          In-Progress ({totals.reserved})
+        </label>
+        <button
+          type="button"
+          className="ghost"
+          style={{ padding: "3px 8px", fontSize: 11 }}
+          onClick={() => ctrlRef.current?.resetCamera(floors, mode, activeProjectId)}
+        >
+          Reset camera
+        </button>
       </div>
 
       <div className="office-stage">
@@ -418,8 +441,6 @@ export default function OfficeView({
               ))}
             </div>
           </div>
-        ) : mode === "factory" ? (
-          <div ref={factoryHostRef} className="office-canvas-host" />
         ) : (
           <div ref={officeHostRef} className="office-canvas-host" />
         )}
@@ -454,8 +475,8 @@ export default function OfficeView({
           </div>
         )}
 
-        {/* Live worker hover card (with clickable screenshot picture thumbnail!) */}
-        {mode !== "factory" && hover && (
+        {/* Live worker hover card */}
+        {hover && (
           <div
             className="office-tooltip office-tooltip-interactive"
             style={{
@@ -518,12 +539,12 @@ export default function OfficeView({
           </div>
         )}
 
-        {/* Live Factory crate hover card (shows all repo parts of a split ticket!) */}
-        {mode === "factory" && crateHover && (
+        {/* Live Factory crate hover card (right on the same unified 3D floor!) */}
+        {!hover && crateHover && (
           <div
             className="office-tooltip"
             style={{
-              left: Math.min((factoryHostRef.current?.clientWidth || 800) - 295, Math.max(12, crateHover.x + 16)),
+              left: Math.min((officeHostRef.current?.clientWidth || 800) - 295, Math.max(12, crateHover.x + 16)),
               top: Math.max(12, crateHover.y - 18),
             }}
           >
@@ -557,27 +578,21 @@ export default function OfficeView({
 
         {/* Compact legend & controls hint */}
         <div className="office-legend">
-          {mode === "factory" ? (
+          {Object.values(HARNESS_AVATARS).map(a => (
+            <span key={a.key} className="office-legend-item">
+              <span className="office-avatar-dot" style={{ background: a.shirt }} />
+              {a.label}
+            </span>
+          ))}
+          {factoryTotals && (
             <>
-              <span className="office-legend-item">🏭 Ground = Local branches</span>
-              <span className="office-legend-item">☁ Sky Deck = Cloud (origin/* & prod)</span>
-              <span className="office-legend-item" style={{ color: "#F59E0B" }}>⬆ Push needed</span>
-              <span className="office-legend-item" style={{ color: "#22C55E" }}>✓ Synced</span>
-              <span className="muted" style={{ marginLeft: 6 }}>Hover crate: highlight split repo parts · Click crate: open ticket</span>
-            </>
-          ) : (
-            <>
-              {Object.values(HARNESS_AVATARS).map(a => (
-                <span key={a.key} className="office-legend-item">
-                  <span className="office-avatar-dot" style={{ background: a.shirt }} />
-                  {a.label}
-                </span>
-              ))}
-              <span className="muted" style={{ marginLeft: 6 }}>
-                Drag: pan · Wheel: zoom · Right-click worker: pet/wave · Click bubble: notification · Click desk: terminal{mode === "tower" ? " · Click floor: enter board" : ""}
-              </span>
+              <span className="office-legend-item">🏭 Ground = Local</span>
+              <span className="office-legend-item">☁ 3D Clouds = Cloud</span>
             </>
           )}
+          <span className="muted" style={{ marginLeft: 6 }}>
+            Drag: pan · Wheel: zoom · Right-click worker: pet/wave · Click desk/crate: open ticket{mode === "tower" ? " · Click floor: enter board" : ""}
+          </span>
         </div>
       </div>
     </div>

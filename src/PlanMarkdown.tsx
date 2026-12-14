@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
+import type { PlanComment } from "./types";
+import { findCommentMatch, openPlanComments } from "./planComments";
 
 let mermaidInitDone = false;
 let diagramCounter = 0;
@@ -32,14 +34,49 @@ interface PlanMarkdownProps {
   html: string;
   className?: string;
   onClick?: React.MouseEventHandler<HTMLDivElement>;
+  comments?: PlanComment[];
+  activeCommentId?: string | null;
+  onHighlightClick?: (commentId: string) => void;
+}
+
+function unwrapHighlights(root: HTMLElement) {
+  const marks = Array.from(root.querySelectorAll<HTMLElement>("mark.plan-highlight"));
+  for (const m of marks) {
+    const parent = m.parentNode;
+    if (!parent) continue;
+    while (m.firstChild) parent.insertBefore(m.firstChild, m);
+    parent.removeChild(m);
+    parent.normalize();
+  }
+}
+
+function collectTextSegments(root: HTMLElement): { fullText: string; segments: Array<{ node: Text; start: number; end: number }> } {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      const parent = node.parentElement;
+      if (!parent || parent.closest(".md-mermaid")) return NodeFilter.FILTER_REJECT;
+      return node.nodeValue ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+    },
+  });
+  const segments: Array<{ node: Text; start: number; end: number }> = [];
+  let fullText = "";
+  let cur: Node | null;
+  while ((cur = walker.nextNode())) {
+    const t = cur as Text;
+    const len = t.nodeValue?.length || 0;
+    if (!len) continue;
+    segments.push({ node: t, start: fullText.length, end: fullText.length + len });
+    fullText += t.nodeValue || "";
+  }
+  return { fullText, segments };
 }
 
 /**
  * Renders pre-escaped Markdown HTML and lazily hydrates fenced `mermaid`
  * placeholders into SVG diagrams with a Full view lightbox, Source toggle,
- * and clean fallback to raw source if Mermaid parsing fails.
+ * inline comment highlights, and clean fallback to raw source if Mermaid parsing fails.
  */
-export function PlanMarkdown({ html, className = "markdown-body", onClick }: PlanMarkdownProps) {
+export function PlanMarkdown({ html, className = "markdown-body", onClick, comments, activeCommentId, onHighlightClick }: PlanMarkdownProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const markup = useMemo(() => ({ __html: html }), [html]);
   const [expandedSvg, setExpandedSvg] = useState<string | null>(null);
@@ -169,12 +206,80 @@ export function PlanMarkdown({ html, className = "markdown-body", onClick }: Pla
     };
   }, [html]);
 
+  useEffect(() => {
+    const root = hostRef.current;
+    if (!root) return;
+    unwrapHighlights(root);
+    const open = comments ? openPlanComments(comments) : [];
+    if (open.length === 0) return;
+
+    const { fullText, segments } = collectTextSegments(root);
+    const matches: Array<{ id: string; start: number; end: number }> = [];
+    for (const c of open) {
+      const m = findCommentMatch(fullText, c);
+      if (m) matches.push({ id: c.id, start: m.start, end: m.end });
+    }
+    // Sort and drop overlaps so DOM wrapping stays clean.
+    matches.sort((a, b) => a.start - b.start);
+    const clean: typeof matches = [];
+    for (const m of matches) {
+      const prev = clean[clean.length - 1];
+      if (!prev || m.start >= prev.end) clean.push(m);
+    }
+
+    // Wrap matching text slices from right to left so earlier node offsets stay valid.
+    for (let i = clean.length - 1; i >= 0; i--) {
+      const m = clean[i];
+      for (let s = segments.length - 1; s >= 0; s--) {
+        const seg = segments[s];
+        if (seg.end <= m.start || seg.start >= m.end) continue;
+        const localStart = Math.max(0, m.start - seg.start);
+        const localEnd = Math.min(seg.end - seg.start, m.end - seg.start);
+        if (localEnd <= localStart) continue;
+        let target = seg.node;
+        if (localEnd < (target.nodeValue?.length || 0)) {
+          target.splitText(localEnd);
+        }
+        if (localStart > 0) {
+          target = target.splitText(localStart);
+        }
+        const mark = document.createElement("mark");
+        mark.className = `plan-highlight${m.id === activeCommentId ? " active" : ""}`;
+        mark.setAttribute("data-comment-id", m.id);
+        mark.title = "View review comment";
+        target.parentNode?.insertBefore(mark, target);
+        mark.appendChild(target);
+      }
+    }
+  }, [html, comments, activeCommentId]);
+
+  useEffect(() => {
+    if (!activeCommentId || !hostRef.current) return;
+    const target = hostRef.current.querySelector<HTMLElement>(`mark.plan-highlight[data-comment-id="${CSS.escape(activeCommentId)}"]`);
+    if (target) {
+      target.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }, [activeCommentId]);
+
+  const handleClick: React.MouseEventHandler<HTMLDivElement> = (ev) => {
+    const mark = (ev.target as HTMLElement | null)?.closest<HTMLElement>("mark.plan-highlight[data-comment-id]");
+    if (mark && onHighlightClick) {
+      const cid = mark.getAttribute("data-comment-id");
+      if (cid) {
+        ev.stopPropagation();
+        onHighlightClick(cid);
+        return;
+      }
+    }
+    onClick?.(ev);
+  };
+
   return (
     <>
       <div
         ref={hostRef}
         className={className}
-        onClick={onClick}
+        onClick={handleClick}
         dangerouslySetInnerHTML={markup}
       />
       {expandedSvg && (

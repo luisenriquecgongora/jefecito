@@ -1,5 +1,5 @@
 ﻿import { invoke } from "@tauri-apps/api/core";
-import { BoardStats, GitCommit, Task, TaskEvent, TaskPlan } from "./types";
+import { BoardStats, GitCommit, PlanComment, Task, TaskEvent, TaskPlan } from "./types";
 
 export const api = {
   listTasks: (status?: string, repo?: string, q?: string, projectId?: string) => invoke<Task[]>("list_tasks", { status, repo, q, projectId }),
@@ -14,6 +14,13 @@ export const api = {
     invoke<Task | null>("add_task_note", { id, note, append, actor, harness }),
   getTaskPlan: (taskId: string) => invoke<TaskPlan | null>("get_task_plan", { taskId }),
   setTaskPlan: (taskId: string, content: string) => invoke<TaskPlan | null>("set_task_plan", { taskId, content }),
+  listPlanComments: (taskId: string) => invoke<PlanComment[]>("list_plan_comments", { taskId }),
+  addPlanComment: (taskId: string, quote: string, prefix: string, suffix: string, section: string, body: string) =>
+    invoke<PlanComment | null>("add_plan_comment", { taskId, quote, prefix, suffix, section, body }),
+  setPlanCommentStatus: (commentId: string, status: "open" | "resolved") =>
+    invoke<PlanComment | null>("set_plan_comment_status", { commentId, status }),
+  resolveAllPlanComments: (taskId: string) => invoke<number>("resolve_all_plan_comments", { taskId }),
+  deletePlanComment: (commentId: string) => invoke<boolean>("delete_plan_comment", { commentId }),
   openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
   deleteTask: (id: string) => invoke<boolean>("delete_task", { id }),
   /** Send finished tickets to Archive (true) or restore them to the board (false). Nothing is deleted. */

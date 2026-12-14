@@ -30,6 +30,8 @@ const BoardPanel = lazy(() => {
   (window as any).EXCALIDRAW_ASSET_PATH = `${window.location.origin}/excalidraw/`;
   return import("./BoardPanel");
 });
+// The 3D voxel agent office pulls in Three.js; load it only when Office / HQ 3D opens.
+const OfficeView = lazy(() => import("./OfficeView"));
 import { GraphMode, GraphView } from "./GraphView";
 import { EpicPanel } from "./EpicPanel";
 import { InboxView } from "./InboxView";
@@ -1130,6 +1132,10 @@ export default function App() {
     { name: "View: Epics", hint: "feature rollups", run: () => setScope("epics") },
     { name: "View: Tasks (Board)", hint: "kanban", run: () => { setScope("tasks"); setLayout("board"); } },
     { name: "View: Tasks (List)", hint: "table", run: () => { setScope("tasks"); setLayout("list"); } },
+    ...(feat("terminal") ? [
+      { name: "View: Office 3D (This board floor)", hint: "3d desks", run: () => { setScope("tasks"); setLayout("office"); } },
+      { name: "View: HQ 3D Building (All boards)", hint: "all floors", run: () => setScope("hq") },
+    ] : []),
     { name: "View: Delivery (Graph)", hint: "in flight / matrix / commits", run: () => setScope("delivery") },
     { name: "View: Archive", hint: "done/cancelled", run: () => setScope("archive") },
     { name: groupBy === "epic" ? "Board: Turn off epic swimlanes" : "Board: Group by epic swimlanes", hint: "swimlanes", run: () => { setGroupBy(g => (g === "epic" ? "none" : "epic")); setLayout("board"); if (scope !== "tasks" && scope !== "now") setScope("tasks"); } },
@@ -1359,9 +1365,10 @@ export default function App() {
             ["inbox", "Inbox", railCounts.inbox, railCounts.inboxGates > 0 ? `${railCounts.inboxGates} confirmation gate(s) waiting` : "Confirmation gates, blocked tickets, and untriaged backlog"],
             ["now", "Now", railCounts.now, "Active work in motion (in progress, review, blocked, or claimed)"],
             ["epics", "Epics", railCounts.epics, "Feature rollups and child task progress"],
-            ["tasks", "Tasks", railCounts.tasks, "All open tickets (switch between Board and List in header)"],
+            ["tasks", "Tasks", railCounts.tasks, "All open tickets (switch between Board, List and Office 3D in header)"],
             ["delivery", "Delivery", null, "In flight, promotion matrix, and commit graph across repos"],
-          ] as const).filter(([k]) => (k !== "epics" || feat("epics")) && (k !== "delivery" || feat("git"))).map(([k, label, count, hint]) => (
+            ["hq", "HQ 3D", runningTerminals.length, "3D voxel building of all boards (floors) and live agents (desks)"],
+          ] as const).filter(([k]) => (k !== "epics" || feat("epics")) && (k !== "delivery" || feat("git")) && (k !== "hq" || feat("terminal"))).map(([k, label, count, hint]) => (
             <button
               key={k}
               className={`nav-item ${scope === k ? "active" : ""}`}
@@ -1400,7 +1407,7 @@ export default function App() {
         <main className="main">
           <div className="main-head">
             <div className="main-head-left">
-              <strong style={{fontSize:14}}>{({inbox:"Inbox",now:"Now",epics:"Epics",tasks:"Tasks",delivery:"Delivery",archive:"Archive"} as Record<NavScope, string>)[scope]}</strong>
+              <strong style={{fontSize:14}}>{({inbox:"Inbox",now:"Now",epics:"Epics",tasks:"Tasks",delivery:"Delivery",hq:"HQ 3D",archive:"Archive"} as Record<NavScope, string>)[scope]}</strong>
               {scope === "inbox" && <span className="pill">{inboxItems.length} needing attention</span>}
               {scope === "epics" && <span className="pill">{railCounts.epics} active</span>}
               {(scope === "now" || scope === "tasks" || scope === "archive") && <span className="pill">{visible.length} tasks</span>}
@@ -1496,6 +1503,9 @@ export default function App() {
                   <div className="seg-toggle" role="group" aria-label="Task layout">
                     <button type="button" className={layout === "board" ? "active" : ""} onClick={() => setLayout("board")}>Board</button>
                     <button type="button" className={layout === "list" ? "active" : ""} onClick={() => setLayout("list")}>List</button>
+                    {feat("terminal") && (
+                      <button type="button" className={layout === "office" ? "active" : ""} onClick={() => setLayout("office")} title="3D voxel office floor for this board's active terminals">Office 3D</button>
+                    )}
                   </div>
                   {layout === "board" && epicSummaries.length > 0 && feat("epics") && (
                     <button
@@ -1532,8 +1542,22 @@ export default function App() {
               <button className="ghost" onClick={() => { setPaletteOpen(true); setPaletteQ(""); }}>Ctrl+K</button>
             </div>
           </div>
-          <div className="content">
-            {scope === "delivery" ? (activeProject
+          <div className={`content ${(scope === "hq" || (layout === "office" && (scope === "tasks" || scope === "now"))) ? "office-mode" : ""}`}>
+            {(scope === "hq" || (layout === "office" && (scope === "tasks" || scope === "now"))) ? (
+              <Suspense fallback={<div className="board-loading muted" style={{padding:20}}>Opening 3D voxel office…</div>}>
+                <OfficeView
+                  projects={projects}
+                  activeProjectId={activeProjectId}
+                  activeProjectTasks={projectTasks}
+                  terminalTails={terminalTails}
+                  runningTerminals={runningTerminals}
+                  theme={resolvedTheme}
+                  initialMode={scope === "hq" ? "tower" : "floor"}
+                  onSelectProject={pid => { void switchProject(pid); }}
+                  onOpenTicketTerminal={openTicketTerminal}
+                />
+              </Suspense>
+            ) : scope === "delivery" ? (activeProject
               ? <GraphView
                   projectId={activeProject.id}
                   tasks={tasks}

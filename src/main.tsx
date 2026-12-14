@@ -5,7 +5,15 @@ import { api } from "./api";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { TerminalWindow } from "./TerminalWindow";
 import { taskIdFromWindowLabel } from "./terminalState";
+import { applyTheme, parseThemePreference, resolveTheme, THEME_KEY } from "./theme";
 import "./styles.css";
+
+// Apply the saved light/dark theme before first paint (covers main and standalone terminal windows).
+try {
+  const pref = parseThemePreference(localStorage.getItem(THEME_KEY));
+  const systemDark = typeof window.matchMedia === "function" && window.matchMedia("(prefers-color-scheme: dark)").matches;
+  applyTheme(resolveTheme(pref, systemDark));
+} catch { /* fallback to light */ }
 
 window.addEventListener("error", (event) => {
   api.logFromUi("error", event.message, `${event.filename}:${event.lineno}:${event.colno}`);

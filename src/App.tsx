@@ -2320,7 +2320,7 @@ export default function App() {
                 onClick={() => chooseTab("git")}
               >
                 <span title="Git &amp; Log">Git</span>
-                <span className="detail-tab-badge">{linkedCommitCount || gitHistory.length}</span>
+                <span className="detail-tab-badge">{linkedCommitCount}</span>
               </button>)}
               {feat("terminal") && (<button
                 type="button"
@@ -2650,11 +2650,12 @@ export default function App() {
                     <button className="ghost" style={{padding:"2px 6px",fontSize:11}} onClick={()=>setShowHistoryDetail(v=>!v)}>{showHistoryDetail?"Compact":"Full detail"}</button>
                   </div>
                   <div className="muted" style={{fontSize:11, marginBottom:6}}>Task branch: <span className="mono">{selected.branch || "(none)"}</span> · Repo: <span className="mono">{selected.repoPath || "(no repo path)"}</span></div>
-                  {gitHistory.length === 0 ? <div className="muted" style={{fontSize:11, marginBottom:8}}>No git history found. Set a valid repo path and branch; Jefecito reads local git log.</div> : (
+                  {gitHistory.length === 0 ? <div className="muted" style={{fontSize:11, marginBottom:8}}>No branch or commits for this ticket yet.</div> : (
                     <div style={{display:"grid", gap:6, marginBottom:8}}>
-                      <div style={{display:"flex", gap:6, flexWrap:"wrap"}}>{Array.from(new Set(gitHistory.map(c => c.branch))).map(b => <span key={b} className="pill mono">{b}</span>)}</div>
+                      <div style={{display:"flex", gap:6, flexWrap:"wrap"}}>{Array.from(new Set(gitHistory.map(c => c.branch).filter(Boolean))).map(b => <span key={b} className="pill mono">{b}</span>)}</div>
                       <div style={{display:"grid", gap:4, maxHeight: showHistoryDetail ? 420 : 220, overflow:"auto", paddingRight:2}}>
                         {(showHistoryDetail ? gitHistory : gitHistory.slice(0,12)).map(c => {
+                          const isBase = !!c.isBase;
                           const isLinked = isCommitLinkedToTask(c, selected);
                           return (
                             <div
@@ -2668,19 +2669,21 @@ export default function App() {
                                 borderBottom:"1px solid var(--border)",
                                 borderRadius: 4,
                                 background: isLinked ? "#FAF5EE" : "transparent",
-                                borderLeft: isLinked ? "3px solid var(--accent)" : "none",
+                                borderLeft: isLinked ? "3px solid var(--accent)" : isBase ? "3px solid var(--border)" : "none",
+                                opacity: isBase ? 0.8 : 1,
                               }}
                             >
                               <div style={{display:"flex", flexDirection:"column", alignItems:"center", gap:2, minWidth:54}}>
-                                <span className="mono" style={{fontSize:10, color:"var(--accent)", fontWeight: isLinked ? 700 : 500}}>{c.shortHash || c.short_hash}</span>
+                                <span className="mono" style={{fontSize:10, color: isBase ? "var(--muted)" : "var(--accent)", fontWeight: isLinked ? 700 : 500}}>{c.shortHash || c.short_hash}</span>
                                 <span style={{width:1, flex:1, background:"var(--border)", minHeight:10}} />
                               </div>
                               <div style={{minWidth:0}}>
                                 <div style={{fontSize:12, fontWeight:500, lineHeight:1.3}}>
                                   {isLinked && <span className="badge p1" style={{marginRight:6, fontWeight:600, fontSize:9}}>LINKED</span>}
+                                  {isBase && <span className="badge" style={{marginRight:6, fontWeight:600, fontSize:9}}>BRANCH BASE</span>}
                                   {c.subject}
                                 </div>
-                                <div className="muted" style={{fontSize:10, marginTop:2}}><span className="mono">{c.branch}</span>{c.refs ? ` · ${c.refs}` : ""} · {c.author} · {fmtDate(c.date)}</div>
+                                <div className="muted" style={{fontSize:10, marginTop:2}}>{c.branch ? <span className="mono">{c.branch}</span> : null}{c.refs ? `${c.branch ? " · " : ""}${c.refs}` : ""} · {c.author} · {fmtDate(c.date)}</div>
                               </div>
                             </div>
                           );

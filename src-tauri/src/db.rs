@@ -3,7 +3,7 @@ use rusqlite::{params, Connection, OptionalExtension, Result as SqlResult, Row};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 #[cfg(target_os = "windows")]
@@ -11,7 +11,7 @@ use std::os::windows::process::CommandExt;
 
 static INITIALIZED_DBS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
 
-pub(crate) fn git_cmd(repo_path: &PathBuf) -> std::process::Command {
+pub(crate) fn git_cmd(repo_path: &Path) -> std::process::Command {
     let mut cmd = std::process::Command::new("git");
     cmd.arg("-C").arg(repo_path);
     #[cfg(target_os = "windows")]
@@ -342,6 +342,10 @@ pub struct ProjectInput {
     pub ticket_prefix: Option<String>,
 }
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct GitCommit {
@@ -352,57 +356,196 @@ pub struct GitCommit {
     pub subject: String,
     pub refs: String,
     pub branch: String,
+    /// True for the single fork/base commit anchoring where a ticket branch started.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_base: bool,
+}
+
+fn is_shared_base_branch(name: &str) -> bool {
+    let trimmed = name.trim();
+    let short = trimmed.strip_prefix("origin/").unwrap_or(trimmed);
+    matches!(
+        short.to_ascii_lowercase().as_str(),
+        "head" | "main" | "master" | "dev" | "develop" | "prod" | "production"
+    )
+}
+
+fn git_rev_exists(repo_path: &Path, rev: &str) -> bool {
+    let mut cmd = git_cmd(repo_path);
+    cmd.args(["rev-parse", "--verify", "--quiet", &format!("{rev}^{{commit}}")]);
+    cmd.output().map(|o| o.status.success()).unwrap_or(false)
+}
+
+fn parse_git_log_lines(stdout: &str, branch: &str, is_base: bool) -> Vec<GitCommit> {
+    let mut commits = vec![];
+    for line in stdout.lines() {
+        let parts: Vec<&str> = line.splitn(6, '\x1f').collect();
+        if parts.len() < 6 { continue; }
+        commits.push(GitCommit {
+            hash: parts[0].to_string(),
+            short_hash: parts[1].to_string(),
+            author: parts[2].to_string(),
+            date: parts[3].to_string(),
+            subject: parts[4].to_string(),
+            refs: parts[5].to_string(),
+            branch: branch.to_string(),
+            is_base,
+        });
+    }
+    commits
+}
+
+fn closest_merge_base(repo_path: &Path, branch: &str, base_hint: Option<&str>) -> Option<String> {
+    let mut candidates: Vec<String> = vec![];
+    if let Some(hint) = base_hint.map(str::trim).filter(|s| !s.is_empty()) {
+        candidates.push(format!("origin/{hint}"));
+        candidates.push(hint.to_string());
+    }
+    for b in ["origin/main", "main", "origin/master", "master", "origin/dev", "dev", "origin/develop", "develop"] {
+        if !candidates.iter().any(|c| c == b) {
+            candidates.push(b.to_string());
+        }
+    }
+    let mut best: Option<(usize, String)> = None;
+    for base in candidates {
+        if base == branch || !git_rev_exists(repo_path, &base) {
+            continue;
+        }
+        let Ok(mb_out) = git_cmd(repo_path).args(["merge-base", &base, branch]).output() else { continue; };
+        if !mb_out.status.success() { continue; }
+        let mb = String::from_utf8_lossy(&mb_out.stdout).trim().to_string();
+        if mb.is_empty() { continue; }
+        let count = git_cmd(repo_path)
+            .args(["rev-list", "--count", &format!("{mb}..{branch}")])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<usize>().ok())
+            .unwrap_or(usize::MAX);
+        if best.as_ref().map(|(c, _)| count < *c).unwrap_or(true) {
+            best = Some((count, mb));
+        }
+    }
+    best.map(|(_, mb)| mb)
+}
+
+pub(crate) fn git_history_for_repo(repo_path: &Path, task_id: &str, task_branch: &str, base_hint: Option<&str>) -> Vec<GitCommit> {
+    if !repo_path.exists() { return vec![]; }
+    let fmt = "--pretty=format:%H\x1f%h\x1f%an\x1f%aI\x1f%s\x1f%D";
+    let mut ticket_branches: Vec<String> = vec![];
+    let tb = task_branch.trim();
+    if !tb.is_empty() && !is_shared_base_branch(tb) {
+        if git_rev_exists(repo_path, tb) {
+            ticket_branches.push(tb.to_string());
+        } else if !tb.starts_with("origin/") {
+            let remote = format!("origin/{tb}");
+            if git_rev_exists(repo_path, &remote) {
+                ticket_branches.push(remote);
+            }
+        }
+    }
+    let id_lower = task_id.trim().to_lowercase();
+    if !id_lower.is_empty() {
+        if let Ok(o) = git_cmd(repo_path).args(["for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes"]).output() {
+            if o.status.success() {
+                for raw in String::from_utf8_lossy(&o.stdout).lines() {
+                    let r = raw.trim();
+                    if r.is_empty() || r == "HEAD" || r.ends_with("/HEAD") || is_shared_base_branch(r) {
+                        continue;
+                    }
+                    if !r.to_lowercase().contains(&id_lower) {
+                        continue;
+                    }
+                    let short = r.strip_prefix("origin/").unwrap_or(r);
+                    if ticket_branches.iter().any(|x| x == r || x == short || x.strip_prefix("origin/") == Some(short)) {
+                        continue;
+                    }
+                    ticket_branches.push(r.to_string());
+                }
+            }
+        }
+    }
+
+    let mut seen = std::collections::HashSet::new();
+    let mut out: Vec<GitCommit> = vec![];
+    let mut bases: Vec<GitCommit> = vec![];
+
+    for b in &ticket_branches {
+        if let Some(mb) = closest_merge_base(repo_path, b, base_hint) {
+            if let Ok(o) = git_cmd(repo_path)
+                .args(["log", "--date=iso-strict", "--max-count=60", fmt, &format!("{mb}..{b}")])
+                .output()
+            {
+                if o.status.success() {
+                    for c in parse_git_log_lines(&String::from_utf8_lossy(&o.stdout), b, false) {
+                        if seen.insert(c.hash.clone()) {
+                            out.push(c);
+                        }
+                    }
+                }
+            }
+            if let Ok(o) = git_cmd(repo_path)
+                .args(["log", "-n", "1", "--date=iso-strict", fmt, &mb])
+                .output()
+            {
+                if o.status.success() {
+                    for c in parse_git_log_lines(&String::from_utf8_lossy(&o.stdout), b, true) {
+                        bases.push(c);
+                    }
+                }
+            }
+        } else if let Ok(o) = git_cmd(repo_path)
+            .args(["log", "--date=iso-strict", "--max-count=20", fmt, b])
+            .output()
+        {
+            if o.status.success() {
+                for c in parse_git_log_lines(&String::from_utf8_lossy(&o.stdout), b, false) {
+                    if seen.insert(c.hash.clone()) {
+                        out.push(c);
+                    }
+                }
+            }
+        }
+    }
+
+    // Also find commits mentioning the ticket ID across refs (covers merged/deleted branches).
+    if !task_id.trim().is_empty() {
+        let grep = format!("--grep={}", task_id.trim());
+        if let Ok(o) = git_cmd(repo_path)
+            .args(["log", "--all", "-i", "--fixed-strings", &grep, "--date=iso-strict", "--max-count=40", fmt])
+            .output()
+        {
+            if o.status.success() {
+                let fallback_branch = if !tb.is_empty() { tb } else { "" };
+                for c in parse_git_log_lines(&String::from_utf8_lossy(&o.stdout), fallback_branch, false) {
+                    if seen.insert(c.hash.clone()) {
+                        out.push(c);
+                    }
+                }
+            }
+        }
+    }
+
+    out.sort_by(|a, b| b.date.cmp(&a.date));
+    out.truncate(80);
+    for base in bases {
+        if seen.insert(base.hash.clone()) {
+            out.push(base);
+        }
+    }
+    out
 }
 
 pub fn git_history(task_id: &str) -> SqlResult<Vec<GitCommit>> {
     let Some(task) = get_task(task_id)? else { return Ok(vec![]); };
     let repo = task.repo_path.trim().to_string();
     if repo.is_empty() { return Ok(vec![]); }
-    let repo_path = PathBuf::from(&repo);
-    if !repo_path.exists() { return Ok(vec![]); }
-    // collect branches relevant to task: task.branch, event notes mentioning branch, all local branches
-    let mut branches: Vec<String> = vec![];
-    if !task.branch.trim().is_empty() { branches.push(task.branch.trim().to_string()); }
-    if let Ok(events) = list_events(task_id) {
-        for ev in events {
-            for field in [&ev.note, &ev.actor] {
-                for token in field.split_whitespace() {
-                    let t = token.trim_matches(|c:char| ",.;:()[]{}\"'".contains(c));
-                    if t.contains('/') || t.starts_with("feat") || t.starts_with("fix") || t.starts_with("release") || t.starts_with("dev") || t=="main" || t=="master" {
-                        if t.len() > 2 && t.len() < 120 && !branches.contains(&t.to_string()) { branches.push(t.to_string()); }
-                    }
-                }
-            }
-        }
-    }
-    // fallback: current HEAD + main/master/dev
-    for b in ["HEAD","main","master","dev","develop"] { if !branches.iter().any(|x|x==b) { branches.push(b.to_string()); } }
-    let mut seen = std::collections::HashSet::new();
-    let mut out = vec![];
-    for b in branches {
-        let fmt = "%H|%h|%an|%aI|%s|%D";
-        let mut cmd = git_cmd(&repo_path);
-        cmd.arg("log").arg("--date=iso-strict").arg("--max-count=40").arg(format!("--pretty=format:{fmt}"));
-        // try branch as rev; skip if unknown
-        cmd.arg(&b);
-        let res = cmd.output();
-        let Ok(o) = res else { continue; };
-        if !o.status.success() { continue; }
-        let txt = String::from_utf8_lossy(&o.stdout);
-        for line in txt.lines() {
-            let parts: Vec<&str> = line.splitn(6,'|').collect();
-            if parts.len() < 6 { continue; }
-            let hash = parts[0].to_string();
-            if !seen.insert(hash.clone()) { continue; }
-            out.push(GitCommit {
-                hash: hash.clone(), short_hash: parts[1].to_string(), author: parts[2].to_string(),
-                date: parts[3].to_string(), subject: parts[4].to_string(), refs: parts[5].to_string(), branch: b.clone(),
-            });
-        }
-    }
-    out.sort_by(|a,b| b.date.cmp(&a.date));
-    out.truncate(120);
-    Ok(out)
+    let base_hint = list_projects()
+        .ok()
+        .and_then(|ps| ps.into_iter().find(|p| p.id == task.project_id))
+        .map(|p| p.dev_branch)
+        .filter(|b| !b.trim().is_empty());
+    Ok(git_history_for_repo(Path::new(&repo), task_id, &task.branch, base_hint.as_deref()))
 }
 
 pub fn db_path() -> PathBuf {
@@ -3087,6 +3230,55 @@ mod tests {
         assert!(!record_limit_in(&conn, "NOPE", "Claude").unwrap(), "unknown tickets are ignored");
         let n: i64 = conn.query_row("SELECT COUNT(*) FROM task_events WHERE event_type='limit_reached'", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 2);
+    }
+
+    #[test]
+    fn git_history_scopes_to_ticket_branch_and_skips_unrelated_history() {
+        let dir = std::env::temp_dir().join(format!("jefecito-githist-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let run = |args: &[&str]| {
+            let out = git_cmd(&dir)
+                .env("GIT_AUTHOR_NAME", "Tester")
+                .env("GIT_AUTHOR_EMAIL", "t@example.com")
+                .env("GIT_COMMITTER_NAME", "Tester")
+                .env("GIT_COMMITTER_EMAIL", "t@example.com")
+                .args(args)
+                .output()
+                .expect("git runs");
+            assert!(out.status.success(), "git {:?} failed: {}", args, String::from_utf8_lossy(&out.stderr));
+        };
+        run(&["init", "-b", "main"]);
+        fs::write(dir.join("a.txt"), "1").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-m", "chore: unrelated older commit"]);
+        fs::write(dir.join("a.txt"), "2").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-m", "chore: latest main commit"]);
+
+        // 1. Untouched ticket (no branch, no commits mentioning its id): empty!
+        let empty = git_history_for_repo(&dir, "JEF-AAAA1111", "", Some("main"));
+        assert!(empty.is_empty(), "expected no commits for untouched ticket, got {:?}", empty);
+
+        // 2. Newly created branch with 0 commits yet: only the 1 branch-base commit.
+        run(&["checkout", "-b", "feat/JEF-AAAA1111-clean"]);
+        let fresh_branch = git_history_for_repo(&dir, "JEF-AAAA1111", "feat/JEF-AAAA1111-clean", Some("main"));
+        assert_eq!(fresh_branch.len(), 1);
+        assert!(fresh_branch[0].is_base);
+        assert_eq!(fresh_branch[0].subject, "chore: latest main commit");
+
+        // 3. Branch with a ticket commit: shows the ticket commit + 1 base anchor, never older main commits.
+        fs::write(dir.join("b.txt"), "3").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-m", "feat(ui): [JEF-AAAA1111] add clean view"]);
+        let active = git_history_for_repo(&dir, "JEF-AAAA1111", "feat/JEF-AAAA1111-clean", Some("main"));
+        assert_eq!(active.len(), 2);
+        assert!(!active[0].is_base);
+        assert_eq!(active[0].subject, "feat(ui): [JEF-AAAA1111] add clean view");
+        assert!(active[1].is_base);
+        assert_eq!(active[1].subject, "chore: latest main commit");
+        assert!(!active.iter().any(|c| c.subject.contains("unrelated older")));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
 }

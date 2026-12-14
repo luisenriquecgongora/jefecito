@@ -88,6 +88,7 @@ export function parseTaskNoteEntries(notes: string, fallbackTimestamp = ""): Par
 }
 
 export function isCommitLinkedToTask(commit: GitCommit, task: Task): boolean {
+  if (commit.isBase) return false;
   const idLower = task.id.toLowerCase();
   const subject = (commit.subject || "").toLowerCase();
   const refs = (commit.refs || "").toLowerCase();

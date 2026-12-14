@@ -118,6 +118,8 @@ export interface GitCommit {
   subject: string;
   refs: string;
   branch: string;
+  /** True for the single fork/base commit anchoring where a ticket branch started. */
+  isBase?: boolean;
 }
 
 export interface WorkspaceRepo {

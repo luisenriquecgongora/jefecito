@@ -264,6 +264,7 @@ fn parse_commit(line: &str) -> Option<GitCommit> {
         subject: p[4].into(),
         refs: p[5].into(),
         branch: String::new(),
+        is_base: false,
     })
 }
 

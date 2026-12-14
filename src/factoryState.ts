@@ -102,15 +102,22 @@ export function buildFactoryFloor(
   const showShipped = Boolean(opts.showShipped);
   const maxShipped = opts.maxShipped ?? 10;
   const envSet = new Set(matrix?.environments || []);
-  const rawStages = matrix?.stages?.length ? matrix.stages : ["dev", "main"];
-  const branchStages = rawStages.filter(s => !envSet.has(s));
-  const lastBranchStage = branchStages[branchStages.length - 1] || "";
+  const allMatrixStages = matrix?.stages?.length ? matrix.stages : ["dev", "main"];
 
   // Discover all repos: manifest/scanned repos first, else from matrix cells or tasks.
   const repoMap = new Map<string, { localStages: string[]; remoteStages: string[] }>();
   for (const r of matrix?.repos || []) {
     repoMap.set(r.name, { localStages: r.localStages, remoteStages: r.remoteStages });
   }
+  // When live repos were scanned, hide phantom stage columns that no repo actually has (e.g. unused main/master/prod).
+  const activeStages = matrix?.repos?.length
+    ? allMatrixStages.filter(
+        s => envSet.has(s) || [...repoMap.values()].some(r => r.localStages.includes(s) || r.remoteStages.includes(s)),
+      )
+    : allMatrixStages;
+  const rawStages = activeStages.length > 0 ? activeStages : allMatrixStages;
+  const branchStages = rawStages.filter(s => !envSet.has(s));
+  const lastBranchStage = branchStages[branchStages.length - 1] || "";
   for (const row of matrix?.rows || []) {
     for (const r of row.branchIn) {
       if (!repoMap.has(r)) repoMap.set(r, { localStages: branchStages, remoteStages: rawStages });

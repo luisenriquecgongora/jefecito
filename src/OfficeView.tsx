@@ -258,10 +258,15 @@ export default function OfficeView({
               <span className="office-avatar-dot" style={{ background: hover.desk.avatar.shirt }} />
               <span>{hover.desk.occupied ? (hover.desk.harness || "Shell") : "Unassigned desk"}</span>
               <span>·</span>
-              <span style={{ color: stateColorHex(hover.desk.state), fontWeight: 600 }}>
-                {stateDisplayLabel(hover.desk.state)}
+              <span style={{ color: hover.desk.activity.color || stateColorHex(hover.desk.state), fontWeight: 600 }}>
+                {hover.desk.occupied ? hover.desk.activity.badge : stateDisplayLabel(hover.desk.state)}
               </span>
             </div>
+            {hover.desk.activity.detail && (
+              <div className="mono muted" style={{ fontSize: 10, marginTop: 3, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                {hover.desk.activity.detail}
+              </div>
+            )}
             {hover.desk.lines.length > 0 && (
               <pre className="office-tooltip-term">{hover.desk.lines.slice(-3).join("\n")}</pre>
             )}

@@ -32,6 +32,92 @@ export function avatarForHarness(harness: string | null | undefined): HarnessAva
   return HARNESS_AVATARS.shell;
 }
 
+export type ActivityKind =
+  | "shell"
+  | "build"
+  | "test"
+  | "edit"
+  | "search"
+  | "think"
+  | "working"
+  | "waiting"
+  | "plan"
+  | "limit"
+  | "idle"
+  | "empty";
+
+export interface DeskActivity {
+  kind: ActivityKind;
+  /** Short action label shown above the 3D pixel worker (e.g. ">_ git push", "⚙ Building"). */
+  badge: string;
+  /** Clean 1-line detail snippet for hover preview. */
+  detail: string;
+  /** Accent color for the monitor bars and floating action pill. */
+  color: string;
+}
+
+function clipText(s: string, max: number): string {
+  const clean = s.replace(/\s+/g, " ").trim();
+  if (clean.length <= max) return clean;
+  return `${clean.slice(0, Math.max(1, max - 1))}…`;
+}
+
+function cleanActionDetail(raw: string): string {
+  return raw
+    .replace(/^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏◐◓◑◒●◉○◌▸▶⚡⚙•·\s]+/, "")
+    .replace(/^(running|executing)\s+/i, "")
+    .trim();
+}
+
+/**
+ * Infers a rich, human-readable worker action from backend process/line activity and terminal tail.
+ * Ensures workers running quiet shell commands (e.g. Antigravity running a build or test) look alive.
+ */
+export function inferDeskActivity(
+  state: TerminalState | "empty",
+  lines: readonly string[],
+  rawActivity: string | null | undefined,
+  occupied: boolean,
+  quietSecs = 0,
+): DeskActivity {
+  if (!occupied || state === "empty") {
+    return { kind: "empty", badge: "Empty desk", detail: "", color: "#475569" };
+  }
+  const detail = (rawActivity || "").trim();
+  if (state === "limit") return { kind: "limit", badge: "! At limit", detail, color: "#EF4444" };
+  if (state === "waiting") return { kind: "waiting", badge: "? Needs you", detail, color: "#F59E0B" };
+  if (state === "plan") return { kind: "plan", badge: "≡ Plan ready", detail, color: "#A855F7" };
+
+  const recentText = [detail, ...lines.slice(-6)].filter(Boolean).join("\n");
+  const lower = recentText.toLowerCase();
+  const hasLiveSignal = state === "working" || Boolean(detail) || (quietSecs < 45 && /running |compiling |building |testing |editing |searching |thinking|esc to cancel|ctrl\+c/.test(lower));
+
+  if (hasLiveSignal) {
+    const shortDetail = detail ? clipText(cleanActionDetail(detail), 18) : "";
+    if (/(cargo test|node --test|pytest|vitest|jest|verify\.py|subtest:|running tests|\btesting\b)/.test(lower)) {
+      return { kind: "test", badge: shortDetail ? `✓ ${shortDetail}` : "✓ Testing", detail, color: "#22C55E" };
+    }
+    if (/(compiling |vite build|tauri build|build-jefecito|\bcargo build\b|\bbuilding\b|\bbundling\b|\btsc\b|webpack)/.test(lower)) {
+      return { kind: "build", badge: shortDetail ? `⚙ ${shortDetail}` : "⚙ Building", detail, color: "#F97316" };
+    }
+    if (/(edit_file|write_file|\bediting |\bwriting |\bupdating |\bcreating |applied \d+ edit|patch)/.test(lower)) {
+      return { kind: "edit", badge: shortDetail ? `✎ ${shortDetail}` : "✎ Editing", detail, color: "#3B82F6" };
+    }
+    if (/(read_file|\breading |\bsearching |\bgrep\b|\binspecting |\bfind\b|\bglob\b)/.test(lower)) {
+      return { kind: "search", badge: shortDetail ? `⌕ ${shortDetail}` : "⌕ Reading", detail, color: "#38BDF8" };
+    }
+    if (/(run_command|shell:|command:|bash\(|powershell|cmd\.exe|\bgit \b|\bnpm |\bpnpm |\byarn |\bpython |\bnode |\bdocker |\bgh |\bcurl |running )/.test(lower) || (detail && /^[a-z0-9_.-]+(\s+\S+)?$/i.test(detail))) {
+      return { kind: "shell", badge: shortDetail ? `>_ ${shortDetail}` : ">_ Shell cmd", detail, color: "#06B6D4" };
+    }
+    if (/(thinking|reasoning|analyzing|planning|generating|esc to cancel)/.test(lower)) {
+      return { kind: "think", badge: "⋯ Thinking", detail, color: "#8B5CF6" };
+    }
+    return { kind: "working", badge: shortDetail ? `⚡ ${shortDetail}` : "⚡ Working", detail, color: "#22C55E" };
+  }
+
+  return { kind: "idle", badge: "Idle", detail: "", color: "#64748B" };
+}
+
 export interface OfficeDesk {
   taskId: string;
   projectId: string;
@@ -43,6 +129,7 @@ export interface OfficeDesk {
   harness: string | null;
   avatar: HarnessAvatarStyle;
   state: TerminalState | "empty";
+  activity: DeskActivity;
   lines: string[];
   quietSecs: number;
   /** Grid coordinates (col, row) and world (x, z) offset on this floor. */
@@ -121,6 +208,10 @@ export function buildFloor(
     const occupied = Boolean(tail) || runningSet.has(t.id);
     if (!occupied && !(includeReserved && isActiveInMotion(t, project))) continue;
     const harness = tail?.harness || null;
+    const rawState: TerminalState | "empty" = occupied ? (tail?.state || "idle") : "empty";
+    const lines = tail?.lines || [];
+    const quietSecs = tail?.quietSecs ?? 0;
+    const activity = inferDeskActivity(rawState, lines, tail?.activity, occupied, quietSecs);
     items.push({
       taskId: t.id,
       projectId: project.id,
@@ -130,9 +221,10 @@ export function buildFloor(
       occupied,
       harness,
       avatar: avatarForHarness(harness),
-      state: occupied ? (tail?.state || "idle") : "empty",
-      lines: tail?.lines || [],
-      quietSecs: tail?.quietSecs ?? 0,
+      state: rawState,
+      activity,
+      lines,
+      quietSecs,
     });
   }
 
@@ -158,7 +250,8 @@ export function buildFloor(
       continue;
     }
     counts.occupied += 1;
-    if (d.state !== "empty") counts[d.state] += 1;
+    const effective = d.state === "idle" && d.activity.kind !== "idle" && d.activity.kind !== "empty" ? "working" : d.state;
+    if (effective !== "empty") counts[effective] += 1;
   }
 
   const alert: OfficeFloor["alert"] =

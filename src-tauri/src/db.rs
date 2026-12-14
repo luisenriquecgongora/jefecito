@@ -271,6 +271,23 @@ pub struct TaskPlan {
     pub updated_at: String,
 }
 
+/// An inline highlight comment attached to a passage in a ticket's plan.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanComment {
+    pub id: String,
+    pub task_id: String,
+    pub quote: String,
+    pub prefix: String,
+    pub suffix: String,
+    pub section: String,
+    pub body: String,
+    pub status: String,
+    pub author: String,
+    pub created_at: String,
+    pub resolved_at: Option<String>,
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskEvent {
@@ -683,6 +700,21 @@ fn init(conn: &Connection) -> SqlResult<()> {
             updated_at TEXT NOT NULL,
             FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE
         );
+        CREATE TABLE IF NOT EXISTS task_plan_comments (
+            id TEXT PRIMARY KEY,
+            task_id TEXT NOT NULL,
+            quote TEXT NOT NULL,
+            prefix TEXT NOT NULL DEFAULT '',
+            suffix TEXT NOT NULL DEFAULT '',
+            section TEXT NOT NULL DEFAULT '',
+            body TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'open',
+            author TEXT NOT NULL DEFAULT 'user',
+            created_at TEXT NOT NULL,
+            resolved_at TEXT,
+            FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_plan_comments_task ON task_plan_comments(task_id, status, created_at);
         CREATE TABLE IF NOT EXISTS task_screens (
             id TEXT PRIMARY KEY,
             task_id TEXT NOT NULL,
@@ -1328,6 +1360,120 @@ pub fn set_task_plan(task_id: &str, content: &str, actor: &str, harness: &str) -
     };
     log_event(&conn, task_id, "plan", Some(&task.status), Some(&task.status), actor, harness, &note)?;
     get_task_plan(task_id)
+}
+
+fn row_to_plan_comment(r: &Row) -> SqlResult<PlanComment> {
+    Ok(PlanComment {
+        id: r.get("id")?,
+        task_id: r.get("task_id")?,
+        quote: r.get("quote")?,
+        prefix: r.get("prefix")?,
+        suffix: r.get("suffix")?,
+        section: r.get("section")?,
+        body: r.get("body")?,
+        status: r.get("status")?,
+        author: r.get("author")?,
+        created_at: r.get("created_at")?,
+        resolved_at: r.get("resolved_at")?,
+    })
+}
+
+pub fn list_plan_comments(task_id: &str) -> SqlResult<Vec<PlanComment>> {
+    let conn = open()?;
+    let mut stmt = conn.prepare(
+        "SELECT id, task_id, quote, prefix, suffix, section, body, status, author, created_at, resolved_at
+         FROM task_plan_comments WHERE task_id=?1 ORDER BY CASE WHEN status='open' THEN 0 ELSE 1 END, created_at ASC",
+    )?;
+    let rows = stmt.query_map(params![task_id], row_to_plan_comment)?;
+    rows.collect()
+}
+
+pub fn add_plan_comment(
+    task_id: &str,
+    quote: &str,
+    prefix: &str,
+    suffix: &str,
+    section: &str,
+    body: &str,
+    author: &str,
+    harness: &str,
+) -> SqlResult<Option<PlanComment>> {
+    let Some(task) = get_task(task_id)? else { return Ok(None); };
+    let q = quote.trim();
+    let b = body.trim();
+    if q.is_empty() || b.is_empty() {
+        return Ok(None);
+    }
+    let conn = open()?;
+    let ts = now();
+    let id = format!("PC-{}", &uuid::Uuid::new_v4().simple().to_string()[..8].to_uppercase());
+    conn.execute(
+        "INSERT INTO task_plan_comments (id, task_id, quote, prefix, suffix, section, body, status, author, created_at, resolved_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'open', ?8, ?9, NULL)",
+        params![id, task_id, q, prefix, suffix, section.trim(), b, author, ts],
+    )?;
+    conn.execute("UPDATE tasks SET updated_at=?1 WHERE id=?2", params![ts, task_id])?;
+    let preview = truncate_chars(b, 80);
+    let _ = log_event(&conn, task_id, "note", Some(&task.status), Some(&task.status), author, harness, &format!("plan comment: {preview}"));
+    conn.query_row(
+        "SELECT id, task_id, quote, prefix, suffix, section, body, status, author, created_at, resolved_at FROM task_plan_comments WHERE id=?1",
+        params![id],
+        row_to_plan_comment,
+    ).optional()
+}
+
+pub fn set_plan_comment_status(comment_id: &str, status: &str, actor: &str, harness: &str) -> SqlResult<Option<PlanComment>> {
+    let norm = if status.eq_ignore_ascii_case("resolved") { "resolved" } else { "open" };
+    let conn = open()?;
+    let existing: Option<PlanComment> = conn.query_row(
+        "SELECT id, task_id, quote, prefix, suffix, section, body, status, author, created_at, resolved_at FROM task_plan_comments WHERE id=?1",
+        params![comment_id],
+        row_to_plan_comment,
+    ).optional()?;
+    let Some(c) = existing else { return Ok(None); };
+    let ts = now();
+    let resolved_at = if norm == "resolved" { Some(ts.clone()) } else { None };
+    conn.execute(
+        "UPDATE task_plan_comments SET status=?1, resolved_at=?2 WHERE id=?3",
+        params![norm, resolved_at, comment_id],
+    )?;
+    conn.execute("UPDATE tasks SET updated_at=?1 WHERE id=?2", params![ts, c.task_id])?;
+    let _ = log_event(&conn, &c.task_id, "note", None, None, actor, harness, &format!("plan comment {comment_id} marked {norm}"));
+    conn.query_row(
+        "SELECT id, task_id, quote, prefix, suffix, section, body, status, author, created_at, resolved_at FROM task_plan_comments WHERE id=?1",
+        params![comment_id],
+        row_to_plan_comment,
+    ).optional()
+}
+
+pub fn resolve_all_plan_comments(task_id: &str, actor: &str, harness: &str) -> SqlResult<usize> {
+    let conn = open()?;
+    let ts = now();
+    let n = conn.execute(
+        "UPDATE task_plan_comments SET status='resolved', resolved_at=?1 WHERE task_id=?2 AND status='open'",
+        params![ts, task_id],
+    )?;
+    if n > 0 {
+        conn.execute("UPDATE tasks SET updated_at=?1 WHERE id=?2", params![ts, task_id])?;
+        let _ = log_event(&conn, task_id, "note", None, None, actor, harness, &format!("resolved {n} plan comment(s)"));
+    }
+    Ok(n)
+}
+
+pub fn delete_plan_comment(comment_id: &str) -> SqlResult<bool> {
+    let conn = open()?;
+    let task_id: Option<String> = conn.query_row(
+        "SELECT task_id FROM task_plan_comments WHERE id=?1",
+        params![comment_id],
+        |r| r.get(0),
+    ).optional()?;
+    let n = conn.execute("DELETE FROM task_plan_comments WHERE id=?1", params![comment_id])?;
+    if n > 0 {
+        if let Some(tid) = task_id {
+            let _ = conn.execute("UPDATE tasks SET updated_at=?1 WHERE id=?2", params![now(), tid]);
+        }
+    }
+    Ok(n > 0)
 }
 
 pub fn add_task_note(id: &str, note: &str, append: bool, actor: &str, harness: &str) -> SqlResult<Option<Task>> {
@@ -2117,7 +2263,7 @@ pub fn set_project_workflow_policy(
 
 /// Tables whose changes the board shows. Harness session links are left out: they change
 /// while agents run and do not affect what the board displays.
-const STAMP_TABLES: &[&str] = &["tasks", "task_events", "projects", "project_statuses", "project_paths", "task_approvals", "task_plans", "task_screens"];
+const STAMP_TABLES: &[&str] = &["tasks", "task_events", "projects", "project_statuses", "project_paths", "task_approvals", "task_plans", "task_plan_comments", "task_screens"];
 
 /// A cheap fingerprint of everything the board displays: row counts, highest row ids and latest
 /// `updated_at` per table. It changes whenever anyone writes (UI, local API, CLI, or a direct
@@ -3279,6 +3425,40 @@ mod tests {
         assert!(!active.iter().any(|c| c.subject.contains("unrelated older")));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plan_comments_crud_resolve_and_resolve_all() {
+        with_temp_db("plan_comments", || {
+            let t = new_task("Plan review", "task", "ready", None);
+            assert!(list_plan_comments(&t.id).unwrap().is_empty());
+            assert!(add_plan_comment("NOPE-1", "q", "", "", "", "body", "user", "ui").unwrap().is_none());
+
+            let c1 = add_plan_comment(&t.id, "Phase 1", "in ", " we build", "Roadmap", "Split into two milestones", "user", "ui")
+                .unwrap()
+                .expect("comment created");
+            let c2 = add_plan_comment(&t.id, "SQLite", "stored in ", " table", "Storage", "Add index on task_id", "user", "ui")
+                .unwrap()
+                .expect("second comment created");
+            assert_eq!(c1.status, "open");
+            assert_eq!(list_plan_comments(&t.id).unwrap().len(), 2);
+
+            let resolved = set_plan_comment_status(&c1.id, "resolved", "agent", "cli").unwrap().unwrap();
+            assert_eq!(resolved.status, "resolved");
+            assert!(resolved.resolved_at.is_some());
+
+            let count = resolve_all_plan_comments(&t.id, "agent", "cli").unwrap();
+            assert_eq!(count, 1, "only the remaining open comment was resolved");
+            assert!(list_plan_comments(&t.id).unwrap().iter().all(|c| c.status == "resolved"));
+
+            let reopened = set_plan_comment_status(&c2.id, "open", "user", "ui").unwrap().unwrap();
+            assert_eq!(reopened.status, "open");
+            assert!(reopened.resolved_at.is_none());
+
+            assert!(delete_plan_comment(&c1.id).unwrap());
+            assert!(!delete_plan_comment("PC-MISSING").unwrap());
+            assert_eq!(list_plan_comments(&t.id).unwrap().len(), 1);
+        });
     }
 
 }

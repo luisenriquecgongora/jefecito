@@ -66,7 +66,7 @@ import { cardChips, chipForTab, ensureBaseline, markSeen, readSeen } from "./tic
 import { buildLatestUpdates, COPY_MODE_INFO, copyModeTooltip, formatRelativeTime, formatTaskCopyText, isCommitLinkedToTask } from "./ticketUpdates";
 import { ColumnMigrationItem, computeColumnMigrations, moveWorkflowStatus, normalizeWorkflowStatuses } from "./workflowMigration";
 import { addPendingImage, buildNewTaskInput, EMPTY_STORED_DRAFT, hasDraftText, imageFiles, NEW_TASK_CREATE_MORE_KEY, NEW_TASK_DRAFT_KEY, parseStoredDraft, PendingImage } from "./newTask";
-import { applyTheme, nextTheme, parseThemePreference, resolveTheme, THEME_KEY, THEME_OPTIONS, ThemePreference } from "./theme";
+import { applyTheme, cycleThemePreference, DAY_PHASE_INFO, parseThemePreference, resolveDayPhaseForPref, resolveTheme, THEME_KEY, THEME_OPTIONS, ThemePreference } from "./theme";
 import { detectSoundEvents, parseSoundSettings, playSound, SOUND_EVENT_META, SOUND_MODE_OPTIONS, SOUND_SETTINGS_KEY, SoundMode, SoundSettings, SoundSnapshot } from "./soundFx";
 import { ExplainPopover } from "./ExplainPopover";
 
@@ -227,7 +227,16 @@ export default function App() {
   const [gitHistory, setGitHistory] = useState<GitCommit[]>([]);
   const [themePref, setThemePref] = useState<ThemePreference>(() => parseThemePreference(readLocal(THEME_KEY)));
   const [systemDark, setSystemDark] = useState(() => typeof window.matchMedia === "function" && window.matchMedia("(prefers-color-scheme: dark)").matches);
-  const resolvedTheme = resolveTheme(themePref, systemDark);
+  const [clockTick, setClockTick] = useState(() => Date.now());
+  useEffect(() => {
+    if (themePref !== "live") return;
+    setClockTick(Date.now());
+    const id = setInterval(() => setClockTick(Date.now()), 60_000);
+    return () => clearInterval(id);
+  }, [themePref]);
+  const liveNow = useMemo(() => new Date(clockTick), [clockTick]);
+  const livePhase = resolveDayPhaseForPref(themePref, liveNow);
+  const resolvedTheme = resolveTheme(themePref, systemDark, liveNow);
   useEffect(() => {
     if (typeof window.matchMedia !== "function") return;
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
@@ -237,8 +246,8 @@ export default function App() {
   }, []);
   useEffect(() => {
     writeLocal(THEME_KEY, themePref);
-    applyTheme(resolvedTheme);
-  }, [themePref, resolvedTheme]);
+    applyTheme(resolvedTheme, document, livePhase);
+  }, [themePref, resolvedTheme, livePhase]);
   const [showHistoryDetail, setShowHistoryDetail] = useState(false);
   const [detailTab, setDetailTab] = useState<DetailTab>("details");
   // Each ticket opens on the tab last chosen on it (Details if none), not on whatever the previous ticket showed.
@@ -451,6 +460,16 @@ export default function App() {
   }
 
   const selected = useMemo(() => tasks.find(t => t.id === selectedId) || allProjectTasks.find(t => t.id === selectedId) || null, [tasks, allProjectTasks, selectedId]);
+  const [editingHeaderTitle, setEditingHeaderTitle] = useState(false);
+  const [headerTitleDraft, setHeaderTitleDraft] = useState("");
+  useEffect(() => {
+    setEditingHeaderTitle(false);
+    setHeaderTitleDraft("");
+  }, [selectedId]);
+  const updateLocalTask = (id: string, fields: Partial<Task>) => {
+    setTasks(ts => ts.map(t => (t.id === id ? { ...t, ...fields } : t)));
+    setAllProjectTasks(ts => ts.map(t => (t.id === id ? { ...t, ...fields } : t)));
+  };
   // Card chips (ticketChips.ts): what is new on a ticket since its tab was last opened on this device.
   const [seenActivity, setSeenActivity] = useState(() => readSeen(localStorage));
   useEffect(() => {
@@ -1011,7 +1030,7 @@ export default function App() {
 
   async function patch(id: string, p: Partial<Task>) {
     try {
-      setTasks(prev => prev.map(t => (t.id === id ? { ...t, ...p } : t)));
+      updateLocalTask(id, p);
       await api.updateTask(id, p);
       await refresh(id);
     } catch (e: any) { setErr(String(e?.message || e)); }
@@ -1336,11 +1355,21 @@ export default function App() {
           <button
             type="button"
             className="ghost theme-toggle-btn"
-            onClick={() => setThemePref(nextTheme(resolvedTheme))}
-            title={resolvedTheme === "dark" ? "Switch to light theme (Ctrl+K for System)" : "Switch to dark theme (Ctrl+K for System)"}
-            aria-label={resolvedTheme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+            onClick={() => setThemePref(cycleThemePreference(themePref))}
+            title={
+              themePref === "live" && livePhase
+                ? `Live theme (${DAY_PHASE_INFO[livePhase].label} · follows hour of day) — click to switch to Light`
+                : themePref === "dark"
+                  ? "Dark theme — click to switch to Live (hour of day)"
+                  : "Light theme — click to switch to Dark"
+            }
+            aria-label="Cycle colour theme between Light, Dark, and Live time of day"
           >
-            {resolvedTheme === "dark" ? "☀ Light" : "☾ Dark"}
+            {themePref === "live" && livePhase
+              ? `${DAY_PHASE_INFO[livePhase].icon} Live · ${DAY_PHASE_INFO[livePhase].label}`
+              : resolvedTheme === "dark"
+                ? "☾ Dark"
+                : "☀ Light"}
           </button>
         </div>
       </div>
@@ -1663,8 +1692,10 @@ export default function App() {
                   activeProjectTasks={projectTasks}
                   terminalTails={terminalTails}
                   runningTerminals={runningTerminals}
+                  selectedTaskId={selectedId}
                   taskSignals={taskDeskSignals}
                   theme={resolvedTheme}
+                  dayPhase={livePhase}
                   initialMode={officeStartMode}
                   modeVersion={officeModeVersion}
                   showFactory={feat("git")}
@@ -2352,7 +2383,36 @@ export default function App() {
             <div className="detail-head stacked">
               <div style={{minWidth:0, flex:1}}>
                 <div className="mono muted" style={{fontSize:11, marginBottom:4}}>{selected.id}</div>
-                <h2 style={{margin:0, fontSize:16, lineHeight:1.3, wordBreak:"break-word"}}>{selected.title}</h2>
+                {editingHeaderTitle ? (
+                  <input
+                    autoFocus
+                    value={headerTitleDraft}
+                    onChange={e => setHeaderTitleDraft(e.target.value)}
+                    onBlur={() => {
+                      const next = headerTitleDraft.trim();
+                      setEditingHeaderTitle(false);
+                      if (next && next !== selected.title) {
+                        updateLocalTask(selected.id, { title: next });
+                        patch(selected.id, { title: next });
+                      }
+                    }}
+                    onKeyDown={e => {
+                      if (e.key === "Enter") {
+                        e.currentTarget.blur();
+                      } else if (e.key === "Escape") {
+                        setEditingHeaderTitle(false);
+                      }
+                    }}
+                    style={{ width: "100%", fontSize: 15, fontWeight: 600, padding: "2px 6px" }}
+                    aria-label="Edit ticket title"
+                  />
+                ) : (
+                  <h2
+                    onClick={() => { setHeaderTitleDraft(selected.title); setEditingHeaderTitle(true); }}
+                    title="Click to edit title"
+                    style={{margin:0, fontSize:16, lineHeight:1.3, wordBreak:"break-word", cursor:"text"}}
+                  >{selected.title}</h2>
+                )}
               </div>
               <div className="detail-actions">
                 {(() => {
@@ -2641,20 +2701,20 @@ export default function App() {
                   onOpen={selectTask}
                   onKind={kind => patch(selected.id, { kind })}
                 />
-                <div className="field"><label>Title</label><input value={selected.title} onChange={e => setTasks(ts => ts.map(t => t.id===selected.id?{...t,title:e.target.value}:t))} onBlur={e => patch(selected.id,{title:e.target.value})} /></div>
-                <div className="field"><label>Description</label><textarea rows={3} value={selected.description} onChange={e => setTasks(ts => ts.map(t => t.id===selected.id?{...t,description:e.target.value}:t))} onBlur={e => patch(selected.id,{description:e.target.value})} /></div>
+                <div className="field"><label>Title</label><input value={selected.title} onChange={e => updateLocalTask(selected.id, { title: e.target.value })} onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }} onBlur={e => { const next = e.target.value.trim(); if (next) patch(selected.id, { title: next }); }} /></div>
+                <div className="field"><label>Description</label><textarea rows={3} value={selected.description} onChange={e => updateLocalTask(selected.id, { description: e.target.value })} onBlur={e => patch(selected.id,{description:e.target.value})} /></div>
                 <div className="grid2">
                   <div className="field"><label>Repo path</label>
                   <div style={{display:"flex",gap:6}}>
-                    <input className="mono" value={selected.repoPath} onChange={e => setTasks(ts => ts.map(t => t.id===selected.id?{...t,repoPath:e.target.value}:t))} onBlur={e => patch(selected.id,{repoPath:e.target.value})} style={{flex:1}} />
-                    <button className="ghost" onClick={async ()=>{ try{ const { open } = await import("@tauri-apps/plugin-dialog"); const picked = await open({directory:true,multiple:false,title:"Select task repo/folder", defaultPath:selected.repoPath||activeProject?.primaryPath||undefined}); const np=Array.isArray(picked)?picked[0]:picked; if(np){ const v=String(np); setTasks(ts=>ts.map(t=>t.id===selected.id?{...t,repoPath:v}:t)); await patch(selected.id,{repoPath:v}); } }catch(e){ console.error(e); setErr(String(e)); } }}>Browse</button>
+                    <input className="mono" value={selected.repoPath} onChange={e => updateLocalTask(selected.id, { repoPath: e.target.value })} onBlur={e => patch(selected.id,{repoPath:e.target.value})} style={{flex:1}} />
+                    <button className="ghost" onClick={async ()=>{ try{ const { open } = await import("@tauri-apps/plugin-dialog"); const picked = await open({directory:true,multiple:false,title:"Select task repo/folder", defaultPath:selected.repoPath||activeProject?.primaryPath||undefined}); const np=Array.isArray(picked)?picked[0]:picked; if(np){ const v=String(np); updateLocalTask(selected.id, { repoPath: v }); await patch(selected.id,{repoPath:v}); } }catch(e){ console.error(e); setErr(String(e)); } }}>Browse</button>
                   </div>
                 </div>
-                  <div className="field"><label>Branch</label><input className="mono" value={selected.branch} onChange={e => setTasks(ts => ts.map(t => t.id===selected.id?{...t,branch:e.target.value}:t))} onBlur={e => patch(selected.id,{branch:e.target.value})} /></div>
+                  <div className="field"><label>Branch</label><input className="mono" value={selected.branch} onChange={e => updateLocalTask(selected.id, { branch: e.target.value })} onBlur={e => patch(selected.id,{branch:e.target.value})} /></div>
                 </div>
                 <div className="grid2">
-                  <div className="field"><label>Harness</label><input className="mono" value={selected.sourceHarness} onChange={e => setTasks(ts => ts.map(t => t.id===selected.id?{...t,sourceHarness:e.target.value}:t))} onBlur={e => patch(selected.id,{sourceHarness:e.target.value})} /></div>
-                  <div className="field"><label>Owner / Claimed by</label><input className="mono" value={selected.claimedBy} onChange={e => setTasks(ts => ts.map(t => t.id===selected.id?{...t,claimedBy:e.target.value}:t))} onBlur={e => patch(selected.id,{claimedBy:e.target.value})} /></div>
+                  <div className="field"><label>Harness</label><input className="mono" value={selected.sourceHarness} onChange={e => updateLocalTask(selected.id, { sourceHarness: e.target.value })} onBlur={e => patch(selected.id,{sourceHarness:e.target.value})} /></div>
+                  <div className="field"><label>Owner / Claimed by</label><input className="mono" value={selected.claimedBy} onChange={e => updateLocalTask(selected.id, { claimedBy: e.target.value })} onBlur={e => patch(selected.id,{claimedBy:e.target.value})} /></div>
                 </div>
                 {feat("terminal") && (
                   <div className="grid2">

@@ -1,3 +1,11 @@
+import {
+  CrateHit,
+  HoverCrateInfo,
+  renderFactoryZone,
+  renderInterFloorCloudFlows,
+  TowerFactoryNode,
+} from "./factoryScene";
+import type { FactoryCrate, FactoryFloor } from "./factoryState";
 import { drawBox, fillPoly } from "./isoDraw";
 import {
   computeFitCamera,
@@ -8,7 +16,7 @@ import {
   isoProject,
 } from "./officeIso";
 import { FLOOR_HEIGHT, OfficeDesk, OfficeFloor, OfficeMode, stateColorHex } from "./officeState";
-import type { ResolvedTheme } from "./theme";
+import { DAY_PHASE_INFO, type DayPhase, type ResolvedTheme } from "./theme";
 
 export interface HoverDeskInfo {
   desk: OfficeDesk;
@@ -23,11 +31,14 @@ export interface OfficeSceneCallbacks {
   onClickDesk: (desk: OfficeDesk) => void;
   onClickBubble?: (desk: OfficeDesk) => void;
   onClickFloor: (projectId: string) => void;
+  onHoverCrate?: (info: HoverCrateInfo | null) => void;
+  onClickCrate?: (crate: FactoryCrate) => void;
+  loadScreenImage?: (screenId: string) => Promise<string>;
 }
 
 /** Minimal renderer contract (DIP) so OfficeView stays independent of the drawing backend. */
 export interface OfficeRenderer {
-  setTheme(theme: ResolvedTheme): void;
+  setTheme(theme: ResolvedTheme, dayPhase?: DayPhase | null): void;
   resetCamera(floors: readonly OfficeFloor[], mode: OfficeMode, activeProjectId?: string): void;
   focusFloor(floorIndex: number): void;
   sync(floors: readonly OfficeFloor[], mode: OfficeMode, activeProjectId: string, resetView: boolean): void;
@@ -58,6 +69,7 @@ export class OfficeSceneController implements OfficeRenderer {
   private mode: OfficeMode = "floor";
   private activeProjectId = "";
   private dark = false;
+  private dayPhase: DayPhase | null = null;
 
   private viewW = 800;
   private viewH = 560;
@@ -67,7 +79,16 @@ export class OfficeSceneController implements OfficeRenderer {
 
   private hoveredDeskId: string | null = null;
   private hoveredFloorId: string | null = null;
+  private selectedDeskId: string | null = null;
+  private factoryFloors: Record<string, FactoryFloor> = {};
+  private showAllLinks = false;
+  private hoveredCrateId: string | null = null;
+  private hoveredCrateTaskId: string | null = null;
+  private crateHits: CrateHit[] = [];
+  private lastReportedCrateId: string | null = null;
   private bubbleHits: Array<{ desk: OfficeDesk; floor: OfficeFloor; x: number; y: number; w: number; h: number }> = [];
+  /** Cached screenshot thumbnails for dominant floating photo bubbles above characters' heads. */
+  private screenImgCache = new Map<string, HTMLImageElement | "loading" | "error">();
   /** Interactive pet/wave reaction timestamps (taskId -> performance.now() start ms). */
   private emotes = new Map<string, number>();
   private lastReportedDeskId: string | null = null;
@@ -83,10 +104,11 @@ export class OfficeSceneController implements OfficeRenderer {
   private animTime = 0;
   private disposed = false;
 
-  constructor(container: HTMLElement, callbacks: OfficeSceneCallbacks, theme: ResolvedTheme) {
+  constructor(container: HTMLElement, callbacks: OfficeSceneCallbacks, theme: ResolvedTheme, dayPhase: DayPhase | null = null) {
     this.container = container;
     this.callbacks = callbacks;
     this.dark = theme === "dark";
+    this.dayPhase = dayPhase;
 
     this.canvas = document.createElement("canvas");
     this.canvas.style.display = "block";
@@ -106,14 +128,112 @@ export class OfficeSceneController implements OfficeRenderer {
     this.loop(performance.now());
   }
 
-  public setTheme(theme: ResolvedTheme) {
+  public setTheme(theme: ResolvedTheme, dayPhase: DayPhase | null = null) {
     this.dark = theme === "dark";
+    this.dayPhase = dayPhase;
     this.dirty = true;
+  }
+
+  /** Highlights the 3D desk/worker corresponding to the currently open ticket panel. */
+  public setSelectedTask(taskId: string | null) {
+    if (this.selectedDeskId === taskId) return;
+    this.selectedDeskId = taskId;
+    this.dirty = true;
+  }
+
+  /** Smoothly pans the camera to center on a specific ticket's desk. */
+  public focusDesk(taskId: string) {
+    for (const floor of this.visibleFloors) {
+      const desk = floor.desks.find(d => d.taskId === taskId);
+      if (!desk) continue;
+      const scale = Math.max(24, Math.min(38, this.targetCam.scale));
+      const dx = (desk.x - desk.z) * 0.866 * scale;
+      const dy = ((desk.x + desk.z) * 0.5 - (floor.y + 0.9) * 0.92) * scale;
+      this.targetCam = {
+        originX: this.viewW / 2 - dx,
+        originY: this.viewH / 2 - dy,
+        scale,
+      };
+      this.dirty = true;
+      return;
+    }
+  }
+
+  /** Lazily loads and caches a ticket screenshot data URL into an HTMLImageElement for 3D bubble rendering. */
+  private getScreenImage(screenId: string): HTMLImageElement | null {
+    const cached = this.screenImgCache.get(screenId);
+    if (cached === "loading" || cached === "error") return null;
+    if (cached) return cached.complete && cached.naturalWidth > 0 ? cached : null;
+    if (!this.callbacks.loadScreenImage) return null;
+    this.screenImgCache.set(screenId, "loading");
+    this.callbacks.loadScreenImage(screenId)
+      .then(url => {
+        if (this.disposed) return;
+        const img = new Image();
+        img.onload = () => {
+          if (this.disposed) return;
+          this.screenImgCache.set(screenId, img);
+          this.dirty = true;
+        };
+        img.onerror = () => {
+          this.screenImgCache.set(screenId, "error");
+        };
+        img.src = url;
+      })
+      .catch(() => {
+        this.screenImgCache.set(screenId, "error");
+      });
+    return null;
   }
 
   /** Triggers an interactive happy jump + floating pixel emote on a worker. */
   public triggerEmote(taskId: string) {
     this.emotes.set(taskId, performance.now());
+    this.dirty = true;
+  }
+
+  /** Attaches or updates per-floor Multi-Repo Factory Production Lines wings across single-floor & HQ Building views. */
+  public setFactoryFloors(factories: Record<string, FactoryFloor>, showAllLinks = false) {
+    const hadAny = Object.keys(this.factoryFloors).length > 0;
+    const hasAny = Object.keys(factories).length > 0;
+    this.factoryFloors = factories;
+    this.showAllLinks = showAllLinks;
+    if (!hasAny) {
+      this.hoveredCrateId = null;
+      this.hoveredCrateTaskId = null;
+      this.crateHits = [];
+      this.reportCrateHover(null);
+    }
+    this.dirty = true;
+    if (hadAny !== hasAny && this.visibleFloors.length > 0) {
+      this.resetCamera(this.floors, this.mode, this.activeProjectId);
+    }
+  }
+
+  /** Computes the world X center of a floor's Factory wing adjoining the right edge of its Office slab. */
+  private factoryOffsetFor(floor: Pick<OfficeFloor, "width">, factory: FactoryFloor): number {
+    return floor.width / 2 + 2.6 + factory.width / 2;
+  }
+
+  /** Smoothly pans the camera to focus on the Factory Production Lines wing on the active floor. */
+  public focusFactory() {
+    const floor = this.visibleFloors.find(f => f.projectId === this.activeProjectId) || this.visibleFloors[0];
+    if (!floor) return;
+    const factory = this.factoryFloors[floor.projectId];
+    if (!factory) return;
+    const offsetX = this.factoryOffsetFor(floor, factory);
+    const w = Math.max(1, this.viewW);
+    const h = Math.max(1, this.viewH);
+    const spanX = (factory.width + factory.depth) * 0.88 + 3.2;
+    const spanY = (factory.width + factory.depth) * 0.44 + 7.2;
+    const scale = Math.max(14, Math.min(30, Math.min(w / spanX, h / spanY)));
+    const dx = offsetX * 0.866 * scale;
+    const dy = (offsetX * 0.433 - (floor.y + 1.6) * 0.92) * scale;
+    this.targetCam = {
+      originX: w / 2 - dx,
+      originY: h / 2 - dy,
+      scale,
+    };
     this.dirty = true;
   }
 
@@ -127,6 +247,39 @@ export class OfficeSceneController implements OfficeRenderer {
             const match = floors.find(f => f.projectId === activeProjectId) || floors[0];
             return match ? [{ ...match, y: 0 }] : [];
           })();
+
+    const anyFactory = targetFloors.some(f => Boolean(this.factoryFloors[f.projectId]));
+    if (anyFactory && targetFloors.length > 0) {
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let maxD = 0;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (const f of targetFloors) {
+        const fac = this.factoryFloors[f.projectId];
+        minX = Math.min(minX, -f.width / 2);
+        maxX = Math.max(maxX, fac ? this.factoryOffsetFor(f, fac) + fac.width / 2 : f.width / 2);
+        maxD = Math.max(maxD, f.depth, fac ? fac.depth : 0);
+        minY = Math.min(minY, f.y);
+        maxY = Math.max(maxY, f.y + (fac ? 3.8 : 2.8));
+      }
+      const totalW = maxX - minX;
+      const centerX = (minX + maxX) / 2;
+      const centerY = (minY + maxY) / 2;
+      const spanX = (totalW + maxD) * 0.88 + 3.4;
+      const spanY = (totalW + maxD) * 0.44 + (maxY - minY) * 0.96 + 4.4;
+      const scale = Math.max(8, Math.min(30, Math.min(w / spanX, h / spanY)));
+      const dx = centerX * 0.866 * scale;
+      const dy = (centerX * 0.433 - centerY * 0.92) * scale;
+      this.targetCam = {
+        originX: w / 2 - dx,
+        originY: h / 2 - dy,
+        scale,
+      };
+      this.dirty = true;
+      return;
+    }
+
     this.targetCam = computeFitCamera(w, h, targetFloors);
     this.dirty = true;
   }
@@ -184,7 +337,7 @@ export class OfficeSceneController implements OfficeRenderer {
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     this.ctx.imageSmoothingEnabled = false;
     if (this.visibleFloors.length > 0) {
-      this.targetCam = computeFitCamera(w, h, this.visibleFloors);
+      this.resetCamera(this.floors, this.mode, this.activeProjectId);
     }
     this.dirty = true;
   }
@@ -305,9 +458,20 @@ export class OfficeSceneController implements OfficeRenderer {
     const dz = desk.z;
     const outline = this.dark ? "rgba(0,0,0,0.4)" : "rgba(31,35,40,0.22)";
     const isHovered = this.hoveredDeskId === desk.taskId;
+    const isSelected = this.selectedDeskId === desk.taskId;
 
-    // Hover diamond ring under desk
-    if (isHovered) {
+    // Selected ticket spotlight ring (persistent while ticket is open!) + hover ring
+    if (isSelected) {
+      const pulse = 0.08 * Math.sin(t * 5);
+      const outer = floorFootprintPoly(2.55 + pulse, 2.45 + pulse, floorY + 0.02, cam);
+      const inner = floorFootprintPoly(2.25, 2.15, floorY + 0.03, cam);
+      const offset = isoProject(dx, floorY + 0.02, dz, cam);
+      const origin = isoProject(0, floorY + 0.02, 0, cam);
+      const shift = (poly: Array<{ x: number; y: number }>) =>
+        poly.map(p => ({ x: p.x + (offset.x - origin.x), y: p.y + (offset.y - origin.y) }));
+      fillPoly(ctx, shift(outer), "rgba(234, 106, 53, 0.14)", "#FDBA74");
+      fillPoly(ctx, shift(inner), "rgba(234, 106, 53, 0.28)", "#EA6A35");
+    } else if (isHovered) {
       const poly = floorFootprintPoly(2.2, 2.1, floorY + 0.02, cam);
       const offset = isoProject(dx, floorY + 0.02, dz, cam);
       const origin = isoProject(0, floorY + 0.02, 0, cam);
@@ -528,14 +692,93 @@ export class OfficeSceneController implements OfficeRenderer {
         ctx.restore();
       }
 
-      // Floating live notification / action bubble (clickable!)
+      // Floating live notification / dominant screenshot picture / action bubble (clickable!)
       const notif = desk.notification;
-      const bubbleAccent = notif ? notif.color : screenAccent;
-      const showBubble = Boolean(notif) || (kind !== "idle" && kind !== "empty");
+      const isNewScreen = notif?.kind === "screens";
+      const screenIdForBubble = isNewScreen
+        ? (notif?.screenId || desk.cardScreenId || null)
+        : (!notif && desk.cardScreenId ? desk.cardScreenId : null);
+      const bubbleAccent = notif ? notif.color : screenIdForBubble ? "#06B6D4" : screenAccent;
+      const showBubble = Boolean(notif) || Boolean(screenIdForBubble) || (kind !== "idle" && kind !== "empty");
       if (showBubble) {
         const pulseY = floorY + 2.24 + Math.sin(p * (notif?.kind === "approval" || kind === "waiting" || kind === "limit" ? 6 : 3.5)) * 0.1;
         const bPt = isoProject(dx, pulseY, dz + 0.35, cam);
-        if (detailed) {
+        if (detailed && screenIdForBubble) {
+          // Dominant Polaroid-style floating screenshot frame right above the character's head!
+          const img = this.getScreenImage(screenIdForBubble);
+          const scaleMul = isNewScreen ? 3.25 : 2.15;
+          const imgW = Math.max(isNewScreen ? 64 : 46, Math.min(isNewScreen ? 104 : 68, Math.round(cam.scale * scaleMul)));
+          const imgH = Math.round(imgW * 0.62);
+          const pad = 4;
+          const headerH = isNewScreen ? 14 : 0;
+          const fw = imgW + pad * 2;
+          const fh = imgH + pad * 2 + headerH;
+          const fx = Math.round(bPt.x - fw / 2);
+          const fy = Math.round(bPt.y - fh - 4);
+
+          ctx.save();
+          // Subtle drop shadow so the screenshot pops right above the character's head
+          ctx.fillStyle = "rgba(0, 0, 0, 0.28)";
+          ctx.fillRect(fx + 2, fy + 3, fw, fh);
+
+          // Crisp photo frame + glowing cyan border
+          ctx.fillStyle = this.dark ? "#0F172A" : "#FFFFFF";
+          ctx.strokeStyle = isNewScreen ? "#06B6D4" : (this.dark ? "#38BDF8" : "#0284C7");
+          ctx.lineWidth = isNewScreen || isHovered ? 2.4 : 1.5;
+          ctx.fillRect(fx, fy, fw, fh);
+          ctx.strokeRect(fx, fy, fw, fh);
+
+          // Pointer tail aimed straight down at the worker's head
+          ctx.beginPath();
+          ctx.moveTo(bPt.x - 5, fy + fh);
+          ctx.lineTo(bPt.x + 5, fy + fh);
+          ctx.lineTo(bPt.x, fy + fh + 6);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+
+          // "🖼 NEW SHOT" header strip when unread/new screenshot arrives
+          if (isNewScreen) {
+            ctx.fillStyle = "#06B6D4";
+            ctx.fillRect(fx + 1, fy + 1, fw - 2, headerH);
+            ctx.fillStyle = "#FFFFFF";
+            ctx.font = "700 9px monospace";
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillText("🖼 NEW SHOT", fx + fw / 2, fy + headerH / 2 + 1);
+          }
+
+          // Render actual screenshot thumbnail inside the frame (cover-cropped cleanly)
+          const ix = fx + pad;
+          const iy = fy + headerH + pad;
+          if (img) {
+            const prevSmooth = ctx.imageSmoothingEnabled;
+            ctx.imageSmoothingEnabled = true;
+            const srcRatio = img.naturalWidth / img.naturalHeight;
+            const dstRatio = imgW / imgH;
+            let sx = 0, sy = 0, sw = img.naturalWidth, sh = img.naturalHeight;
+            if (srcRatio > dstRatio) {
+              sw = img.naturalHeight * dstRatio;
+              sx = (img.naturalWidth - sw) / 2;
+            } else {
+              sh = img.naturalWidth / dstRatio;
+              sy = (img.naturalHeight - sh) / 2;
+            }
+            ctx.drawImage(img, sx, sy, sw, sh, ix, iy, imgW, imgH);
+            ctx.imageSmoothingEnabled = prevSmooth;
+          } else {
+            ctx.fillStyle = this.dark ? "#1E293B" : "#E2E8F0";
+            ctx.fillRect(ix, iy, imgW, imgH);
+            ctx.fillStyle = "#06B6D4";
+            ctx.font = "700 10px monospace";
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillText("🖼 …", ix + imgW / 2, iy + imgH / 2);
+          }
+          ctx.restore();
+
+          this.bubbleHits.push({ desk, floor, x: fx - 3, y: fy - 3, w: fw + 6, h: fh + 10 });
+        } else if (detailed) {
           const dots = !notif && (isTyping || isThinking) ? ".".repeat((Math.floor(p * 3) % 3) + 1) : "";
           const label = notif ? notif.badge : `${act.badge}${dots}`;
           ctx.save();
@@ -607,6 +850,38 @@ export class OfficeSceneController implements OfficeRenderer {
       // Empty reserved desk: backrest visible
       drawBox(ctx, cam, dx, floorY + 0.54, dz + 0.9, 0.58, 0.56, 0.1, chair, outline);
     }
+
+    // Persistent ticket ID nameplate + pulsing marker on the currently selected desk!
+    if (isSelected) {
+      const tagPt = isoProject(dx, floorY + 0.06, dz + 1.18, cam);
+      const label = `▶ ${desk.taskId}`;
+      ctx.save();
+      const fs = Math.max(9, Math.min(12, Math.round(cam.scale * 0.38)));
+      ctx.font = `700 ${fs}px monospace`;
+      const tw = ctx.measureText(label).width + 12;
+      const bh = fs + 7;
+      ctx.fillStyle = "#EA6A35";
+      ctx.strokeStyle = "#FFFFFF";
+      ctx.lineWidth = 1.5;
+      ctx.fillRect(Math.round(tagPt.x - tw / 2), Math.round(tagPt.y - bh / 2), tw, bh);
+      ctx.strokeRect(Math.round(tagPt.x - tw / 2), Math.round(tagPt.y - bh / 2), tw, bh);
+      ctx.fillStyle = "#FFFFFF";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(label, tagPt.x, tagPt.y + 0.5);
+
+      // Subtle pulsing downward arrow above worker head so selection is unmistakable at any zoom
+      const arrowPt = isoProject(dx, floorY + 2.72 + Math.sin(t * 6) * 0.12, dz + 0.55, cam);
+      ctx.fillStyle = "#EA6A35";
+      ctx.beginPath();
+      ctx.moveTo(arrowPt.x - 6, arrowPt.y - 7);
+      ctx.lineTo(arrowPt.x + 6, arrowPt.y - 7);
+      ctx.lineTo(arrowPt.x, arrowPt.y + 1);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
   }
 
   private isCameraMoving(): boolean {
@@ -633,16 +908,62 @@ export class OfficeSceneController implements OfficeRenderer {
       this.cam.scale = this.targetCam.scale;
     }
 
-    this.ctx.fillStyle = this.dark ? "#11141B" : "#EFECE5";
+    const phaseInfo = this.dayPhase ? DAY_PHASE_INFO[this.dayPhase] : null;
+    this.ctx.fillStyle = phaseInfo ? phaseInfo.skyBg : (this.dark ? "#11141B" : "#EFECE5");
     this.ctx.fillRect(0, 0, w, h);
+    if (phaseInfo?.stars) {
+      this.ctx.save();
+      for (let i = 0; i < 28; i++) {
+        const sx = ((i * 197 + 41) % 997) / 997 * w;
+        const sy = ((i * 313 + 73) % 991) / 991 * (h * 0.55);
+        const alpha = 0.25 + 0.45 * (0.5 + 0.5 * Math.sin(this.animTime * 1.8 + i * 1.3));
+        this.ctx.fillStyle = `rgba(226, 232, 240, ${alpha.toFixed(2)})`;
+        this.ctx.fillRect(Math.round(sx), Math.round(sy), i % 3 === 0 ? 3 : 2, i % 3 === 0 ? 3 : 2);
+      }
+      this.ctx.restore();
+    }
     this.bubbleHits = [];
+    this.crateHits = [];
 
-    // Draw floors bottom-to-top, culling floors completely outside the vertical viewport
+    // Draw floors bottom-to-top (each floor has its Office + Factory wing side-by-side!)
+    const towerFactoryNodes: TowerFactoryNode[] = [];
     for (const floor of this.visibleFloors) {
+      const floorFactory = this.factoryFloors[floor.projectId];
       const topPt = isoProject(-floor.width / 2, floor.y + FLOOR_HEIGHT, -floor.depth / 2, this.cam);
-      const botPt = isoProject(floor.width / 2, floor.y - 0.5, floor.depth / 2, this.cam);
-      if (botPt.y < -80 || topPt.y > h + 80) continue;
+      const farX = floorFactory ? this.factoryOffsetFor(floor, floorFactory) + floorFactory.width / 2 : floor.width / 2;
+      const farD = floorFactory ? Math.max(floor.depth, floorFactory.depth) : floor.depth;
+      const botPt = isoProject(farX, floor.y - 0.5, farD / 2, this.cam);
+      if (this.mode === "tower" && (botPt.y < -120 || topPt.y > h + 120)) continue;
       this.drawFloor(floor, this.animTime);
+
+      if (floorFactory) {
+        const offsetX = this.factoryOffsetFor(floor, floorFactory);
+        renderFactoryZone({
+          ctx: this.ctx,
+          cam: this.cam,
+          projectId: floor.projectId,
+          factory: floorFactory,
+          offsetX,
+          floorY: floor.y,
+          t: this.animTime,
+          dark: this.dark,
+          hoveredCrateId: this.hoveredCrateId,
+          hoveredTaskId: this.hoveredCrateTaskId || this.hoveredDeskId,
+          selectedTaskId: this.selectedDeskId,
+          showAllLinks: this.showAllLinks,
+          desks: floor.desks,
+          crateHits: this.crateHits,
+          compact: this.mode === "tower",
+        });
+        if (this.mode === "tower") {
+          towerFactoryNodes.push({ projectId: floor.projectId, floorY: floor.y, offsetX, factory: floorFactory });
+        }
+      }
+    }
+
+    // In HQ Building mode, animate cloud-to-cloud sky lanes connecting stacked floors' clouds!
+    if (this.mode === "tower" && towerFactoryNodes.length >= 2) {
+      renderInterFloorCloudFlows(this.ctx, this.cam, towerFactoryNodes, this.animTime, this.dark);
     }
     this.dirty = false;
   }
@@ -652,23 +973,40 @@ export class OfficeSceneController implements OfficeRenderer {
     this.rafId = requestAnimationFrame(this.loop);
     if (document.hidden) return;
 
+    const hasFactoryAnim = this.visibleFloors.some(f => Boolean(this.factoryFloors[f.projectId]));
     const moving = this.isCameraMoving() || this.emotes.size > 0;
     if (this.dirty || moving) {
       // Full 60 FPS responsiveness while panning, zooming, or hovering
       const dt = Math.min(0.1, (nowMs - this.lastFrameMs) / 1000 || 0.016);
       this.lastFrameMs = nowMs;
-      if (this.hasAnimatedAgents) this.animTime += dt;
+      if (this.hasAnimatedAgents || hasFactoryAnim) this.animTime += dt;
       this.render();
       return;
     }
 
-    // Idle animation: ~15 FPS only when animated agents are present (0 FPS when empty!)
-    if (!this.hasAnimatedAgents || nowMs - this.lastFrameMs < 65) return;
+    // Idle animation: ~15 FPS when animated agents, factory conveyors, or a selected spotlight is visible (0 FPS when empty!)
+    const hasSelectionPulse = Boolean(this.selectedDeskId && this.visibleFloors.some(f => f.desks.some(d => d.taskId === this.selectedDeskId)));
+    if ((!this.hasAnimatedAgents && !hasSelectionPulse && !hasFactoryAnim) || nowMs - this.lastFrameMs < 65) return;
     const dt = Math.min(0.12, (nowMs - this.lastFrameMs) / 1000 || 0.065);
     this.lastFrameMs = nowMs;
     this.animTime += dt;
     this.render();
   };
+
+  private reportCrateHover(info: HoverCrateInfo | null) {
+    const nextId = info?.crate.id ?? null;
+    if (nextId === null && this.lastReportedCrateId === null) return;
+    this.lastReportedCrateId = nextId;
+    this.callbacks.onHoverCrate?.(info);
+  }
+
+  private hitTestCrate(x: number, y: number): CrateHit | null {
+    for (let i = this.crateHits.length - 1; i >= 0; i--) {
+      const h = this.crateHits[i];
+      if (Math.hypot(x - h.x, y - h.y) <= h.r) return h;
+    }
+    return null;
+  }
 
   private reportHover(info: HoverDeskInfo | null) {
     const nextId = info?.desk.taskId ?? null;
@@ -712,12 +1050,45 @@ export class OfficeSceneController implements OfficeRenderer {
       this.cam.originX += dx;
       this.cam.originY += dy;
       this.hoveredDeskId = null;
+      this.hoveredCrateId = null;
+      this.hoveredCrateTaskId = null;
       this.reportHover(null);
+      this.reportCrateHover(null);
       this.dirty = true;
       return;
     }
 
     const pt = this.localCoords(e);
+    const crateHit = this.hitTestCrate(pt.x, pt.y);
+    if (crateHit) {
+      const ownerFactory = this.factoryFloors[crateHit.projectId];
+      if (ownerFactory) {
+        if (this.hoveredDeskId !== null) {
+          this.hoveredDeskId = null;
+          this.reportHover(null);
+        }
+        if (this.hoveredCrateId !== crateHit.crate.id) {
+          this.hoveredCrateId = crateHit.crate.id;
+          this.hoveredCrateTaskId = crateHit.crate.taskId;
+          this.dirty = true;
+        }
+        this.canvas.style.cursor = "pointer";
+        this.reportCrateHover({
+          crate: crateHit.crate,
+          siblings: ownerFactory.crates.filter(c => c.taskId === crateHit.crate.taskId),
+          x: pt.x,
+          y: pt.y,
+        });
+        return;
+      }
+    }
+    if (this.hoveredCrateId !== null) {
+      this.hoveredCrateId = null;
+      this.hoveredCrateTaskId = null;
+      this.dirty = true;
+    }
+    this.reportCrateHover(null);
+
     const bubbleHit = this.hitTestBubble(pt.x, pt.y);
     const deskHit = bubbleHit || hitTestDesks(pt.x, pt.y, this.visibleFloors, this.cam);
     if (deskHit) {
@@ -774,6 +1145,11 @@ export class OfficeSceneController implements OfficeRenderer {
     this.pointerDown = false;
     if (moved) return;
     const pt = this.localCoords(e);
+    const crateHit = this.hitTestCrate(pt.x, pt.y);
+    if (crateHit) {
+      this.callbacks.onClickCrate?.(crateHit.crate);
+      return;
+    }
     const bubbleHit = this.hitTestBubble(pt.x, pt.y);
     if (bubbleHit) {
       if (this.callbacks.onClickBubble) this.callbacks.onClickBubble(bubbleHit.desk);

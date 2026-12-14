@@ -32,23 +32,37 @@ export function TerminalPanel({ task, onRunningChange, standalone = false, build
   const [promptMode, setPromptMode] = useState<PromptMode>(() => defaultPromptMode(task));
   const [promptFile, setPromptFile] = useState("");
   const [message, setMessage] = useState("");
-  // One harness choice drives Start, Resume and Send; it defaults to the one this ticket last ran.
-  const [harnessKey, setHarnessKey] = useState(() => defaultHarnessKey([], lastHarness(localStorage, task.id)));
+  // One harness choice drives Start, Resume and Send; it defaults to the ticket's assigned harness or the one it last ran.
+  const [harnessKey, setHarnessKey] = useState(() => defaultHarnessKey([], lastHarness(localStorage, task.id), task.preferredHarness));
+  const [localModels, setLocalModels] = useState<string[]>([]);
+  const [localModel, setLocalModel] = useState(() => task.preferredModel || "");
   const harnessPicked = useRef(false);
   const [resumeNote, setResumeNote] = useState("");
   // A stopped shell folds to one bar (foldStoppedTerminal); this unfolds its last output.
   const [showStoppedOutput, setShowStoppedOutput] = useState(false);
   const folded = foldStoppedTerminal(status, showStoppedOutput);
-  // The ticket's recorded harness sessions decide which harness the dropdown starts on.
+  useEffect(() => {
+    let live = true;
+    api.listLocalModels()
+      .then(models => {
+        if (!live) return;
+        setLocalModels(models);
+        setLocalModel(prev => prev || task.preferredModel || models[0] || "");
+      })
+      .catch(() => {});
+    return () => { live = false; };
+  }, [task.id, task.preferredModel]);
+  // The ticket's assigned harness or recorded harness sessions decide which harness the dropdown starts on.
   useEffect(() => {
     let live = true;
     harnessPicked.current = false;
     setResumeNote("");
+    setLocalModel(prev => task.preferredModel || prev);
     api.harnessSessions(task.id)
-      .then(list => { if (live && !harnessPicked.current) setHarnessKey(defaultHarnessKey(list, lastHarness(localStorage, task.id))); })
+      .then(list => { if (live && !harnessPicked.current) setHarnessKey(defaultHarnessKey(list, lastHarness(localStorage, task.id), task.preferredHarness)); })
       .catch(() => {});
     return () => { live = false; };
-  }, [task.id]);
+  }, [task.id, task.preferredHarness]);
   const [composerOpen, setComposerOpen] = useState(false);
   // Hand-off: the harness that got stuck (for example at its usage limit) and whose conversation was loaded.
   const [handoffFromKey, setHandoffFromKey] = useState("");
@@ -236,7 +250,7 @@ export function TerminalPanel({ task, onRunningChange, standalone = false, build
       await toShellPrompt();
       const path = await api.writeTicketPrompt(task.id, text);
       const started = await api.harnessStart(task.id, harnessKey, info.cwd);
-      const command = promptLaunchCommand(harnessKey, info.shell, path, started.sessionId);
+      const command = promptLaunchCommand(harnessKey, info.shell, path, started.sessionId, harnessKey === "emiliano" ? localModel : undefined);
       if (!command) return;
       setPromptFile(path);
       await api.terminalWrite(task.id, launchKeystrokes(command));
@@ -262,7 +276,7 @@ export function TerminalPanel({ task, onRunningChange, standalone = false, build
     try {
       await toShellPrompt();
       const started = await api.harnessStart(task.id, harness.key, info.cwd);
-      const command = startCommand(harness.key, started.sessionId);
+      const command = startCommand(harness.key, started.sessionId, harness.key === "emiliano" ? localModel : undefined);
       if (command) await api.terminalWrite(task.id, launchKeystrokes(command));
     } catch (e: any) { setError(String(e?.message || e)); }
   };
@@ -273,7 +287,7 @@ export function TerminalPanel({ task, onRunningChange, standalone = false, build
     try {
       await toShellPrompt();
       const found = await api.harnessResume(task.id, harness.key, info.cwd);
-      const command = resumeCommand(harness.key, found?.sessionId, found?.source);
+      const command = resumeCommand(harness.key, found?.sessionId, found?.source, harness.key === "emiliano" ? localModel : undefined);
       if (!command) return;
       if (found?.sessionId) await api.harnessStart(task.id, harness.key, info.cwd, found.sessionId);
       setResumeNote(found?.sessionId
@@ -318,6 +332,18 @@ export function TerminalPanel({ task, onRunningChange, standalone = false, build
         <select value={harnessKey} onChange={e => { harnessPicked.current = true; setHarnessKey(e.target.value); }} title="Harness used by Start, Resume and Send">
           {HARNESS_LAUNCHERS.map(h => <option key={h.key} value={h.key}>{h.label}</option>)}
         </select>
+        {harnessKey === "emiliano" && (
+          <select
+            value={localModel}
+            onChange={e => setLocalModel(e.target.value)}
+            title="Local Ollama model managed by Emiliano"
+            style={{ maxWidth: 165 }}
+          >
+            {localModels.length === 0 && !localModel && <option value="">Emiliano default model</option>}
+            {localModel && !localModels.includes(localModel) && <option value={localModel}>{localModel}</option>}
+            {localModels.map(m => <option key={m} value={m}>{m}</option>)}
+          </select>
+        )}
         <button className="ghost" disabled={!ready} onClick={startHarness} title={`Start a new ${harness.label} session with no message (Jefecito records it so Resume can reopen it)`}>Start</button>
         {resume && (
           <span className="resume-group">

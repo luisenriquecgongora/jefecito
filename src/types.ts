@@ -65,6 +65,8 @@ export interface Task {
   branch: string;
   owner: string;
   sourceHarness: string;
+  preferredHarness?: string;
+  preferredModel?: string;
   sessionId: string;
   acceptance: string;
   notes: string;
@@ -178,12 +180,23 @@ export interface TicketTrace {
   warnings: string[];
 }
 
+export interface FactoryRepoMeta {
+  name: string;
+  path: string;
+  localStages: string[];
+  remoteStages: string[];
+}
+
 export interface MatrixCell {
   stage: string;
   /** Repos whose stage branch contains a commit mentioning the ticket. */
   presentIn: string[];
   /** Repos that touch the ticket and have this stage branch. */
   expectedIn: string[];
+  /** Repos whose local `<stage>` branch contains the ticket. */
+  localPresentIn?: string[];
+  /** Repos whose remote `origin/<stage>` branch contains the ticket. */
+  remotePresentIn?: string[];
 }
 
 export interface MatrixRow {
@@ -226,6 +239,8 @@ export interface PromotionMatrix {
   environments: string[];
   /** Latest deployment per repo and environment. */
   deployments: Deployment[];
+  /** Per-repo local vs. remote stage metadata for 3D Factory Production Lines. */
+  repos?: FactoryRepoMeta[];
   scannedRepos: number;
   rows: MatrixRow[];
   warnings: string[];

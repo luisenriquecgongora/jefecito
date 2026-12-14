@@ -67,6 +67,8 @@ import { buildLatestUpdates, COPY_MODE_INFO, copyModeTooltip, formatRelativeTime
 import { ColumnMigrationItem, computeColumnMigrations, moveWorkflowStatus, normalizeWorkflowStatuses } from "./workflowMigration";
 import { addPendingImage, buildNewTaskInput, EMPTY_STORED_DRAFT, hasDraftText, imageFiles, NEW_TASK_CREATE_MORE_KEY, NEW_TASK_DRAFT_KEY, parseStoredDraft, PendingImage } from "./newTask";
 import { applyTheme, nextTheme, parseThemePreference, resolveTheme, THEME_KEY, THEME_OPTIONS, ThemePreference } from "./theme";
+import { detectSoundEvents, parseSoundSettings, playSound, SOUND_EVENT_META, SOUND_MODE_OPTIONS, SOUND_SETTINGS_KEY, SoundMode, SoundSettings, SoundSnapshot } from "./soundFx";
+import { ExplainPopover } from "./ExplainPopover";
 
 function modeLabel(m: AppMode): string {
   return APP_MODES.find(x => x.key === m)?.label || m;
@@ -193,6 +195,14 @@ export default function App() {
   const [newPreferredHarness, setNewPreferredHarness] = useState("");
   const [newPreferredModel, setNewPreferredModel] = useState("");
   const [localModels, setLocalModels] = useState<string[]>([]);
+  const [emilianoModels, setEmilianoModels] = useState<Array<{ name: string; size: string; source: string }>>([]);
+  const [pullModelDraft, setPullModelDraft] = useState("");
+  const [pullingModel, setPullingModel] = useState(false);
+  const [explainModel, setExplainModel] = useState<string>(() => readLocal("jefecito.explainModel") || "");
+  const [explainReq, setExplainReq] = useState<{ selection: string; context: string; taskTitle: string } | null>(null);
+  const [explainCtxMenu, setExplainCtxMenu] = useState<{ x: number; y: number; selection: string; context: string; taskTitle: string } | null>(null);
+  const [soundSettings, setSoundSettings] = useState<SoundSettings>(() => parseSoundSettings(readLocal(SOUND_SETTINGS_KEY)));
+  const prevSoundSnapRef = useRef<SoundSnapshot | null>(null);
   const [newDescription, setNewDescription] = useState(storedDraft.description);
   const [newAcceptance, setNewAcceptance] = useState(storedDraft.acceptance);
   // Images for the new ticket: kept in memory only (not in the stored draft) and saved to its Screens tab on create.
@@ -675,9 +685,41 @@ export default function App() {
   useEffect(() => { localStorage.setItem(USAGE_SCOPE_KEY, usageScope); }, [usageScope]);
   // Board cards show each running terminal's live status and, if the board wants, its last lines.
   const previewLines = activeProject?.terminalPreviewLines ?? 3;
-  useEffect(() => {
-    api.listLocalModels().then(setLocalModels).catch(() => {});
+  const refreshEmilianoModels = useCallback(() => {
+    api.listEmilianoModels()
+      .then(list => {
+        setEmilianoModels(list);
+        setLocalModels(list.map(m => m.name));
+      })
+      .catch(() => {
+        api.listLocalModels().then(setLocalModels).catch(() => {});
+      });
   }, []);
+
+  useEffect(() => {
+    refreshEmilianoModels();
+  }, [refreshEmilianoModels]);
+
+  useEffect(() => {
+    writeLocal(SOUND_SETTINGS_KEY, JSON.stringify(soundSettings));
+  }, [soundSettings]);
+
+  // Play subtle/retro audio cues when agents finish, need help, propose a plan, hit a limit, or request approval.
+  useEffect(() => {
+    const doneKeys = new Set(statuses.filter(s => s.isDone).map(s => s.key));
+    const terminalStates: Record<string, TerminalState> = {};
+    for (const [id, tail] of Object.entries(terminalTails)) terminalStates[id] = tail.state;
+    const snap: SoundSnapshot = {
+      terminalStates,
+      pendingGateIds: approvals.filter(a => a.status === "pending").map(a => a.id),
+      doneTaskIds: tasks.filter(t => doneKeys.has(t.status)).map(t => t.id),
+    };
+    const eventsToPlay = detectSoundEvents(prevSoundSnapRef.current, snap);
+    prevSoundSnapRef.current = snap;
+    if (eventsToPlay.length > 0) {
+      playSound(eventsToPlay[0], soundSettings);
+    }
+  }, [terminalTails, approvals, tasks, statuses, soundSettings]);
 
   useEffect(() => {
     let live = true;
@@ -1180,7 +1222,7 @@ export default function App() {
   ].filter(c => c.name.toLowerCase().includes(paletteQ.toLowerCase()));
 
   return (
-    <div className={`app mode-${appMode}`} onClick={() => { if(paletteOpen) setPaletteOpen(false); if(tabContextMenu) setTabContextMenu(null); }}>
+    <div className={`app mode-${appMode}`} onClick={() => { if(paletteOpen) setPaletteOpen(false); if(tabContextMenu) setTabContextMenu(null); if(explainCtxMenu) setExplainCtxMenu(null); }}>
       <div
         className="project-tabs-strip"
         onDragOver={e => {
@@ -1277,6 +1319,20 @@ export default function App() {
 
         <button className="add-tab-btn" title="Create new project..." onClick={()=>setShowProjectForm(true)}>+</button>
         <div className="project-tabs-actions" onClick={e => e.stopPropagation()}>
+          <button
+            type="button"
+            className="ghost theme-toggle-btn"
+            onClick={() => {
+              const nextMode: SoundMode = soundSettings.mode === "off" ? "subtle" : "off";
+              const next = { ...soundSettings, mode: nextMode };
+              setSoundSettings(next);
+              if (nextMode !== "off") playSound("waiting", next, { force: true });
+            }}
+            title={`Sound alerts: ${soundSettings.mode} (click to ${soundSettings.mode === "off" ? "enable subtle chimes" : "mute"} · configure in Settings)`}
+            aria-label={soundSettings.mode === "off" ? "Enable sound alerts" : "Mute sound alerts"}
+          >
+            {soundSettings.mode === "off" ? "🔇" : soundSettings.mode === "retro" ? "🔊 8-bit" : "🔊"}
+          </button>
           <button
             type="button"
             className="ghost theme-toggle-btn"
@@ -2277,7 +2333,22 @@ export default function App() {
               onDoubleClick={() => panelStacked ? setPanelHeight(null) : setPanelWidth(clampPanelWidth(DEFAULT_PANEL_WIDTH, window.innerWidth, railWidth))}
             />
           )}
-          <aside className={`detail ${detailFull ? "detail-full" : ""}`}>
+          <aside
+            className={`detail ${detailFull ? "detail-full" : ""}`}
+            onContextMenu={e => {
+              const sel = window.getSelection()?.toString().trim() || "";
+              if (sel.length < 2) return;
+              e.preventDefault();
+              const anchor = window.getSelection()?.anchorNode?.textContent || "";
+              setExplainCtxMenu({
+                x: Math.min(window.innerWidth - 230, Math.max(12, e.clientX)),
+                y: Math.min(window.innerHeight - 60, Math.max(12, e.clientY)),
+                selection: sel,
+                context: anchor.slice(0, 600),
+                taskTitle: selected.title,
+              });
+            }}
+          >
             <div className="detail-head stacked">
               <div style={{minWidth:0, flex:1}}>
                 <div className="mono muted" style={{fontSize:11, marginBottom:4}}>{selected.id}</div>
@@ -2925,6 +2996,7 @@ export default function App() {
             await navigator.clipboard.writeText(prompt);
             showToast(`Copied review prompt for ${openPlanComments(planComments).length} plan comment(s)`);
           }}
+          onExplain={(quote, context) => setExplainReq({ selection: quote, context, taskTitle: selected.title })}
           onSendToTerminal={async () => {
             const open = openPlanComments(planComments);
             if (open.length === 0) return;
@@ -3452,6 +3524,124 @@ export default function App() {
               </select>
               <span className="muted">A small picture on the right of cards with screenshots. Before → after fades from the old screen to the new one while you hover the card. Saved right away on this device.</span>
             </div>
+            <div className="board-setting-row">
+              <label htmlFor="sound-mode">🔊 Sound notifications</label>
+              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                <select
+                  id="sound-mode"
+                  style={{ width: "auto", fontSize: 12, padding: "3px 8px" }}
+                  value={soundSettings.mode}
+                  onChange={e => setSoundSettings(s => ({ ...s, mode: e.target.value as SoundMode }))}
+                >
+                  {SOUND_MODE_OPTIONS.map(o => <option key={o.key} value={o.key}>{o.label}</option>)}
+                </select>
+                {soundSettings.mode !== "off" && (
+                  <>
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 11, color: "var(--muted)" }}>
+                      Vol
+                      <input
+                        type="range"
+                        min={0.1}
+                        max={1}
+                        step={0.05}
+                        value={soundSettings.volume}
+                        onChange={e => setSoundSettings(s => ({ ...s, volume: Number(e.target.value) }))}
+                        style={{ width: 72 }}
+                      />
+                    </label>
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 11, color: "var(--muted)", cursor: "pointer" }}>
+                      <input
+                        type="checkbox"
+                        checked={soundSettings.onlyUnfocused}
+                        onChange={e => setSoundSettings(s => ({ ...s, onlyUnfocused: e.target.checked }))}
+                        style={{ width: "auto" }}
+                      />
+                      Only when unfocused
+                    </label>
+                    <button
+                      type="button"
+                      className="ghost"
+                      style={{ fontSize: 11, padding: "2px 8px" }}
+                      onClick={() => playSound("finished", soundSettings, { force: true })}
+                    >
+                      Test chime
+                    </button>
+                  </>
+                )}
+              </div>
+              {soundSettings.mode !== "off" && (
+                <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 4 }}>
+                  {SOUND_EVENT_META.map(ev => (
+                    <label key={ev.key} style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 11, color: "var(--muted)", cursor: "pointer" }} title={ev.hint}>
+                      <input
+                        type="checkbox"
+                        checked={soundSettings.events[ev.key]}
+                        onChange={e => setSoundSettings(s => ({ ...s, events: { ...s.events, [ev.key]: e.target.checked } }))}
+                        style={{ width: "auto" }}
+                      />
+                      {ev.label}
+                    </label>
+                  ))}
+                </div>
+              )}
+              <span className="muted">Zero-dependency Web Audio chimes saved on this device so you hear when agents finish, need help, or hit a limit.</span>
+            </div>
+            {feat("terminal") && (
+              <div className="board-setting-row">
+                <label>🤖 Emiliano Local Models</label>
+                <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                  <span className="muted" style={{ fontSize: 11 }}>Fast “What is this?” model:</span>
+                  <select
+                    style={{ width: "auto", fontSize: 12, padding: "3px 8px" }}
+                    value={explainModel}
+                    onChange={e => { setExplainModel(e.target.value); writeLocal("jefecito.explainModel", e.target.value); }}
+                  >
+                    <option value="">Auto (fastest local model)</option>
+                    {localModels.map(m => <option key={m} value={m}>{m}</option>)}
+                  </select>
+                  <input
+                    className="mono"
+                    style={{ width: 170, fontSize: 11, padding: "3px 7px" }}
+                    placeholder="Pull model (e.g. qwen3:4b)"
+                    value={pullModelDraft}
+                    onChange={e => setPullModelDraft(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="ghost"
+                    style={{ fontSize: 11, padding: "3px 8px" }}
+                    disabled={pullingModel || !pullModelDraft.trim()}
+                    onClick={async () => {
+                      const target = pullModelDraft.trim();
+                      setPullingModel(true);
+                      try {
+                        await api.pullLocalModel(target);
+                        setPullModelDraft("");
+                        refreshEmilianoModels();
+                        showToast(`Downloaded ${target} for Emiliano`);
+                      } catch (e: any) {
+                        setErr(String(e?.message || e));
+                      } finally {
+                        setPullingModel(false);
+                      }
+                    }}
+                  >
+                    {pullingModel ? "Pulling…" : "⬇ Download"}
+                  </button>
+                </div>
+                {emilianoModels.length > 0 ? (
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 4 }}>
+                    {emilianoModels.map(m => (
+                      <span key={m.name} className="pill" style={{ fontSize: 10 }}>
+                        {m.name}{m.size ? ` · ${m.size}` : ""}
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <span className="muted">No local Ollama models detected yet. Install Ollama or download a model above for Emiliano.</span>
+                )}
+              </div>
+            )}
             <div style={{display:"flex", justifyContent:"space-between", alignItems:"center", padding:"12px 16px", borderTop:"1px solid var(--border)", flexShrink:0, background:"var(--panel)"}}>
               <button className="ghost" onClick={()=>{ const n=workflowDraft.length+1; setWorkflowDraft([...workflowDraft,{key:`status_${n}`,label:`Status ${n}`,color:"#7A7F87",description:"",position:workflowDraft.length,isDone:false,isCancelled:false,wipLimit:0}]); }}>+ Add column</button>
               <div style={{display:"flex", gap:8}}>
@@ -3465,6 +3655,39 @@ export default function App() {
         </div>
         );
       })()}
+
+      {explainCtxMenu && (
+        <div
+          className="context-menu"
+          style={{ left: explainCtxMenu.x, top: explainCtxMenu.y, zIndex: 92 }}
+          onClick={e => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            className="context-menu-item"
+            onClick={() => {
+              const req = explainCtxMenu;
+              setExplainCtxMenu(null);
+              setExplainReq({ selection: req.selection, context: req.context, taskTitle: req.taskTitle });
+            }}
+          >
+            <span className="icon">💡</span>
+            <span>What is this? (Emiliano Local)</span>
+          </button>
+        </div>
+      )}
+
+      {explainReq && (
+        <ExplainPopover
+          selection={explainReq.selection}
+          context={explainReq.context}
+          taskTitle={explainReq.taskTitle}
+          localModels={localModels}
+          defaultModel={explainModel}
+          onChangeDefaultModel={m => { setExplainModel(m); writeLocal("jefecito.explainModel", m); }}
+          onClose={() => setExplainReq(null)}
+        />
+      )}
 
       {askAppMode && (
         <div className="palette-overlay" style={{zIndex:70}}>

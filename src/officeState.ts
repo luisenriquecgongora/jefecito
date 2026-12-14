@@ -1,5 +1,6 @@
 import type { Project, Task } from "./types";
 import type { TerminalState, TerminalTail } from "./terminalState";
+import { resolveDeskPersona, type DeskPersona, type PersonaStyleMode } from "./officePersonas.ts";
 
 export type OfficeMode = "floor" | "tower";
 
@@ -167,6 +168,7 @@ export interface OfficeDesk {
   occupied: boolean;
   harness: string | null;
   avatar: HarnessAvatarStyle;
+  persona: DeskPersona;
   state: TerminalState | "empty";
   activity: DeskActivity;
   /** High-priority ticket notification (pending approval, new screenshot, new plan, new update). */
@@ -242,6 +244,7 @@ export function buildFloor(
   floorIndex: number,
   includeReserved: boolean,
   signals?: Record<string, TicketDeskSignals>,
+  personaMode: PersonaStyleMode = "mixed",
 ): OfficeFloor {
   const runningSet = new Set([...runningIds, ...Object.keys(tails)]);
   const projectTasks = tasks.filter(t => t.projectId === project.id);
@@ -257,6 +260,8 @@ export function buildFloor(
     const quietSecs = tail?.quietSecs ?? 0;
     const activity = inferDeskActivity(rawState, lines, tail?.activity, occupied, quietSecs);
     const notification = resolveDeskNotification(t, signals?.[t.id]);
+    const avatar = avatarForHarness(harness);
+    const persona = resolveDeskPersona(t.id, t.title, t.kind, harness, avatar.shirt, avatar.accent, personaMode);
     items.push({
       taskId: t.id,
       projectId: project.id,
@@ -265,7 +270,8 @@ export function buildFloor(
       branch: t.branch || "",
       occupied,
       harness,
-      avatar: avatarForHarness(harness),
+      avatar,
+      persona,
       state: rawState,
       activity,
       notification,
@@ -333,8 +339,9 @@ export function buildOfficeTower(
   runningIds: readonly string[],
   includeReserved = true,
   signals?: Record<string, TicketDeskSignals>,
+  personaMode: PersonaStyleMode = "mixed",
 ): OfficeFloor[] {
-  const raw = projects.map((p, idx) => buildFloor(p, tasks, tails, runningIds, idx, includeReserved, signals));
+  const raw = projects.map((p, idx) => buildFloor(p, tasks, tails, runningIds, idx, includeReserved, signals, personaMode));
   if (raw.length === 0) return [];
   const maxW = Math.max(...raw.map(f => f.width));
   const maxD = Math.max(...raw.map(f => f.depth));

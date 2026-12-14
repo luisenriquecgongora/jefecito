@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
 import { FactorySceneController, HoverCrateInfo } from "./factoryScene";
 import { buildFactoryFloor } from "./factoryState";
+import { PERSONA_MODE_KEY, PersonaStyleMode } from "./officePersonas";
 import { HoverDeskInfo, OfficeSceneController } from "./officeScene";
 import {
   buildFloor,
@@ -89,6 +90,9 @@ export default function OfficeView({
   const factoryCtrlRef = useRef<FactorySceneController | null>(null);
 
   const [mode, setMode] = useState<OfficeViewMode>(initialMode);
+  const [personaMode, setPersonaMode] = useState<PersonaStyleMode>(() => {
+    try { return localStorage.getItem(PERSONA_MODE_KEY) === "humans" ? "humans" : "mixed"; } catch { return "mixed"; }
+  });
   const [includeReserved, setIncludeReserved] = useState(true);
   const [showShipped, setShowShipped] = useState(false);
   const [showAllLinks, setShowAllLinks] = useState(false);
@@ -140,13 +144,13 @@ export default function OfficeView({
 
   const floors = useMemo(() => {
     if (mode === "tower") {
-      return buildOfficeTower(projects, tasksForScene, terminalTails, runningTerminals, includeReserved, taskSignals);
+      return buildOfficeTower(projects, tasksForScene, terminalTails, runningTerminals, includeReserved, taskSignals, personaMode);
     }
     const idx = Math.max(0, projects.findIndex(p => p.id === activeProjectId));
     const proj = projects[idx];
     if (!proj) return [];
-    return [buildFloor(proj, activeProjectTasks, terminalTails, runningTerminals, idx, includeReserved, taskSignals)];
-  }, [mode, projects, activeProjectId, activeProjectTasks, tasksForScene, terminalTails, runningTerminals, includeReserved, taskSignals]);
+    return [buildFloor(proj, activeProjectTasks, terminalTails, runningTerminals, idx, includeReserved, taskSignals, personaMode)];
+  }, [mode, projects, activeProjectId, activeProjectTasks, tasksForScene, terminalTails, runningTerminals, includeReserved, taskSignals, personaMode]);
 
   const activeFloor = useMemo(
     () => floors.find(f => f.projectId === activeProjectId) || floors[0] || null,
@@ -368,6 +372,19 @@ export default function OfficeView({
           </>
         ) : (
           <>
+            <button
+              type="button"
+              className="ghost"
+              style={{ padding: "3px 8px", fontSize: 11 }}
+              onClick={() => {
+                const next: PersonaStyleMode = personaMode === "mixed" ? "humans" : "mixed";
+                setPersonaMode(next);
+                try { localStorage.setItem(PERSONA_MODE_KEY, next); } catch { /* ignore */ }
+              }}
+              title="Switch between task-adaptive characters (diverse humans, cats, foxes, owls, robots, ghosts, wizards) or diverse humans only"
+            >
+              {personaMode === "mixed" ? "🐱 Mixed cast" : "🧑‍💻 Humans only"}
+            </button>
             <label className="office-check">
               <input type="checkbox" checked={includeReserved} onChange={e => setIncludeReserved(e.target.checked)} />
               In-Progress desks ({totals.reserved})
@@ -453,12 +470,24 @@ export default function OfficeView({
             <div className="office-tooltip-title">{hover.desk.title}</div>
             <div className="office-tooltip-meta">
               <span className="office-avatar-dot" style={{ background: hover.desk.avatar.shirt }} />
-              <span>{hover.desk.occupied ? (hover.desk.harness || "Shell") : "Unassigned desk"}</span>
+              <span>{hover.desk.occupied ? `${hover.desk.persona.emoji} ${hover.desk.persona.label} (${hover.desk.harness || "Shell"})` : "Unassigned desk"}</span>
               <span>·</span>
               <span style={{ color: (hover.desk.notification?.color || hover.desk.activity.color || stateColorHex(hover.desk.state)), fontWeight: 600 }}>
                 {hover.desk.notification ? hover.desk.notification.badge : (hover.desk.occupied ? hover.desk.activity.badge : stateDisplayLabel(hover.desk.state))}
               </span>
             </div>
+            {hover.desk.occupied && (
+              <div style={{ display: "flex", gap: 6, marginTop: 4 }}>
+                <button
+                  type="button"
+                  className="ghost"
+                  style={{ fontSize: 10, padding: "2px 7px" }}
+                  onClick={() => ctrlRef.current?.triggerEmote(hover.desk.taskId)}
+                >
+                  👋 Wave / Pet
+                </button>
+              </div>
+            )}
             {hover.desk.notification?.detail && (
               <div className="muted" style={{ fontSize: 11, marginTop: 3 }}>
                 {hover.desk.notification.detail}
@@ -545,7 +574,7 @@ export default function OfficeView({
                 </span>
               ))}
               <span className="muted" style={{ marginLeft: 6 }}>
-                Drag: pan · Wheel: zoom · Click bubble: notification · Click desk: terminal{mode === "tower" ? " · Click floor: enter board" : ""}
+                Drag: pan · Wheel: zoom · Right-click worker: pet/wave · Click bubble: notification · Click desk: terminal{mode === "tower" ? " · Click floor: enter board" : ""}
               </span>
             </>
           )}

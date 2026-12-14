@@ -435,6 +435,21 @@ async fn list_local_models() -> Vec<String> {
     run_blocking(|| Ok::<Vec<String>, ApiError>(terminal::list_local_models())).await.unwrap_or_default()
 }
 
+#[tauri::command]
+async fn list_emiliano_models() -> Vec<terminal::LocalModelInfo> {
+    run_blocking(|| Ok::<Vec<terminal::LocalModelInfo>, ApiError>(terminal::list_emiliano_models())).await.unwrap_or_default()
+}
+
+#[tauri::command]
+async fn pull_local_model(model: String) -> Result<String, ApiError> {
+    run_blocking(move || terminal::pull_local_model(&model).map_err(ApiError::from)).await
+}
+
+#[tauri::command]
+async fn explain_selection(selection: String, context: String, task_title: String, model: Option<String>) -> Result<terminal::ExplainResult, ApiError> {
+    run_blocking(move || terminal::explain_selection(&selection, &context, &task_title, model.as_deref()).map_err(ApiError::from)).await
+}
+
 /// Switches board features off/on and records the preset the board was set up from.
 #[tauri::command]
 async fn set_project_board(id: String, preset: String, disabled_features: Vec<String>) -> Result<Option<Project>, ApiError> {
@@ -718,6 +733,9 @@ fn main() {
             write_ticket_prompt,
             terminal_tails,
             list_local_models,
+            list_emiliano_models,
+            pull_local_model,
+            explain_selection,
             data_stamp,
             harness_start,
             harness_resume,

@@ -1002,9 +1002,30 @@ fn tails_locked(n: usize, newly_seen: &mut Vec<(String, &'static str, String)>, 
         .collect()
 }
 
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalModelInfo {
+    pub name: String,
+    pub size: String,
+    pub source: String,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ExplainResult {
+    pub explanation: String,
+    pub model: String,
+    pub provider: String,
+}
+
 /// Lists installed local Ollama models (e.g. `qwen2.5-coder:3b`, `llama3.2:3b`).
 /// Returns an empty list if Ollama is not installed or not responding.
 pub fn list_local_models() -> Vec<String> {
+    list_emiliano_models().into_iter().map(|m| m.name).collect()
+}
+
+/// Lists installed local models with size metadata for the Emiliano Model Hub.
+pub fn list_emiliano_models() -> Vec<LocalModelInfo> {
     let mut cmd = std::process::Command::new("ollama");
     cmd.arg("list");
     #[cfg(windows)]
@@ -1016,22 +1037,172 @@ pub fn list_local_models() -> Vec<String> {
     if !out.status.success() {
         return vec![];
     }
-    parse_ollama_list(&String::from_utf8_lossy(&out.stdout))
+    parse_ollama_list_info(&String::from_utf8_lossy(&out.stdout))
 }
 
 pub fn parse_ollama_list(stdout: &str) -> Vec<String> {
+    parse_ollama_list_info(stdout).into_iter().map(|m| m.name).collect()
+}
+
+pub fn parse_ollama_list_info(stdout: &str) -> Vec<LocalModelInfo> {
     stdout
         .lines()
         .skip(1)
         .filter_map(|line| {
-            let name = line.split_whitespace().next()?.trim();
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            let name = parts.first()?.trim();
             if name.is_empty() || name.eq_ignore_ascii_case("name") {
-                None
-            } else {
-                Some(name.to_string())
+                return None;
             }
+            let size = if parts.len() >= 4 {
+                format!("{} {}", parts[2], parts[3])
+            } else {
+                String::new()
+            };
+            Some(LocalModelInfo {
+                name: name.to_string(),
+                size,
+                source: "emiliano/ollama".to_string(),
+            })
         })
         .collect()
+}
+
+fn is_safe_model_name(model: &str) -> bool {
+    let m = model.trim();
+    !m.is_empty()
+        && m.len() <= 80
+        && m.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '/' | '-'))
+}
+
+/// Downloads a local Ollama model for Emiliano (e.g. `qwen2.5-coder:3b`, `llama3.2:3b`).
+pub fn pull_local_model(model: &str) -> Result<String, String> {
+    let clean = model.trim();
+    if !is_safe_model_name(clean) {
+        return Err("Invalid model name (use letters, digits, ., _, :, /, -)".to_string());
+    }
+    let mut cmd = std::process::Command::new("ollama");
+    cmd.args(["pull", clean]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let out = cmd.output().map_err(|e| format!("Could not run ollama pull: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if stderr.is_empty() { format!("ollama pull {clean} failed") } else { stderr });
+    }
+    Ok(clean.to_string())
+}
+
+fn pick_fast_explain_model(preferred: Option<&str>, installed: &[String]) -> String {
+    if let Some(m) = preferred.map(str::trim).filter(|m| is_safe_model_name(m)) {
+        return m.to_string();
+    }
+    for prefix in ["qwen2.5-coder", "qwen3", "qwen2.5", "llama3.2", "llama3"] {
+        if let Some(found) = installed.iter().find(|m| m.to_lowercase().starts_with(prefix)) {
+            return found.clone();
+        }
+    }
+    installed.first().cloned().unwrap_or_else(|| "qwen2.5-coder:3b".to_string())
+}
+
+fn ollama_http_generate(model: &str, prompt: &str) -> Result<String, String> {
+    use std::io::{Read, Write};
+    use std::net::{SocketAddr, TcpStream};
+    let addr: SocketAddr = "127.0.0.1:11434".parse().map_err(|e| format!("{e}"))?;
+    let mut stream = TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(3))
+        .map_err(|e| format!("Local Ollama runtime is not reachable on 127.0.0.1:11434 ({e})"))?;
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(45)));
+    let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(5)));
+    let body = serde_json::json!({
+        "model": model,
+        "prompt": prompt,
+        "stream": false,
+        "options": { "num_predict": 220, "temperature": 0.2 }
+    })
+    .to_string();
+    let req = format!(
+        "POST /api/generate HTTP/1.1\r\nHost: 127.0.0.1:11434\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        body.len(),
+        body
+    );
+    stream.write_all(req.as_bytes()).map_err(|e| format!("Ollama write error: {e}"))?;
+    let mut raw = String::new();
+    stream.read_to_string(&mut raw).map_err(|e| format!("Ollama read error: {e}"))?;
+    let (_, resp_body) = raw.split_once("\r\n\r\n").ok_or("Invalid HTTP response from Ollama")?;
+    let start = resp_body.find('{').ok_or("Missing JSON body from Ollama")?;
+    let end = resp_body.rfind('}').ok_or("Incomplete JSON body from Ollama")?;
+    let val: serde_json::Value = serde_json::from_str(&resp_body[start..=end])
+        .map_err(|e| format!("Could not parse Ollama response: {e}"))?;
+    if let Some(err) = val.get("error").and_then(|v| v.as_str()) {
+        return Err(err.to_string());
+    }
+    val.get("response")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Empty explanation returned from local model".to_string())
+}
+
+/// Fast local "What is this?" explainer powered by Emiliano / Ollama (1-2s, $0 cloud quota).
+pub fn explain_selection(
+    selection: &str,
+    context: &str,
+    task_title: &str,
+    preferred_model: Option<&str>,
+) -> Result<ExplainResult, String> {
+    let sel: String = selection.trim().chars().take(1000).collect();
+    if sel.is_empty() {
+        return Err("Highlight some text first to explain it.".to_string());
+    }
+    let ctx: String = context.trim().chars().take(1200).collect();
+    let title: String = task_title.trim().chars().take(160).collect();
+    let installed = list_local_models();
+    let model = pick_fast_explain_model(preferred_model, &installed);
+    let prompt = format!(
+        "You are Emiliano, a concise local engineering assistant inside Jefecito.\n\
+         Explain what the highlighted excerpt means in 2 to 4 clear, practical sentences.\n\
+         Avoid filler or preamble; get straight to the explanation.\n\n\
+         Ticket: {title}\n\
+         Surrounding context: {ctx}\n\n\
+         Highlighted excerpt:\n\"\"\"\n{sel}\n\"\"\"\n\n\
+         Explanation:"
+    );
+
+    if let Ok(answer) = ollama_http_generate(&model, &prompt) {
+        return Ok(ExplainResult {
+            explanation: answer,
+            model,
+            provider: "Emiliano (Local)".to_string(),
+        });
+    }
+
+    // Fallback to Emiliano CLI if Ollama HTTP wasn't directly reachable
+    let mut cmd = std::process::Command::new("emiliano");
+    cmd.args(["run", &prompt, "--policy", "local", "--provider", "ollama", "--model", &model]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let out = cmd.output().map_err(|_| {
+        "Could not reach Emiliano or local Ollama (127.0.0.1:11434). Start Ollama or Emiliano and try again.".to_string()
+    })?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if stderr.is_empty() { "Emiliano could not generate an explanation.".to_string() } else { stderr });
+    }
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if text.is_empty() {
+        return Err("Emiliano returned an empty explanation.".to_string());
+    }
+    Ok(ExplainResult {
+        explanation: text,
+        model,
+        provider: "Emiliano CLI".to_string(),
+    })
 }
 
 /// Ids of tickets that have a running shell.
@@ -1265,6 +1436,10 @@ mod tests {
     fn parses_ollama_list_output() {
         let sample = "NAME                ID              SIZE      MODIFIED\nllama3.2:3b         a80c4f17acd5    2.0 GB    11 days ago\nqwen2.5-coder:3b    f72c60cabf62    1.9 GB    3 weeks ago\n";
         assert_eq!(parse_ollama_list(sample), vec!["llama3.2:3b", "qwen2.5-coder:3b"]);
+        let info = parse_ollama_list_info(sample);
+        assert_eq!(info[1].size, "1.9 GB");
+        assert_eq!(pick_fast_explain_model(None, &["llama3.2:3b".into(), "qwen2.5-coder:3b".into()]), "qwen2.5-coder:3b");
+        assert_eq!(pick_fast_explain_model(Some("llama3.2:3b"), &["qwen2.5-coder:3b".into()]), "llama3.2:3b");
         assert!(parse_ollama_list("").is_empty());
     }
 

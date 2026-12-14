@@ -68,6 +68,8 @@ export class OfficeSceneController implements OfficeRenderer {
   private hoveredDeskId: string | null = null;
   private hoveredFloorId: string | null = null;
   private bubbleHits: Array<{ desk: OfficeDesk; floor: OfficeFloor; x: number; y: number; w: number; h: number }> = [];
+  /** Interactive pet/wave reaction timestamps (taskId -> performance.now() start ms). */
+  private emotes = new Map<string, number>();
   private lastReportedDeskId: string | null = null;
   private lastReportedX = -1;
   private lastReportedY = -1;
@@ -106,6 +108,12 @@ export class OfficeSceneController implements OfficeRenderer {
 
   public setTheme(theme: ResolvedTheme) {
     this.dark = theme === "dark";
+    this.dirty = true;
+  }
+
+  /** Triggers an interactive happy jump + floating pixel emote on a worker. */
+  public triggerEmote(taskId: string) {
+    this.emotes.set(taskId, performance.now());
     this.dirty = true;
   }
 
@@ -240,9 +248,15 @@ export class OfficeSceneController implements OfficeRenderer {
       drawBox(ctx, cam, hw - 1.0, y + 0.48, -hd + 0.9, 0.72, 0.58, 0.72, "#16A34A", outline);
       drawBox(ctx, cam, hw - 1.0, y + 1.06, -hd + 0.9, 0.42, 0.36, 0.42, "#22C55E", outline);
 
-      // Left-wall coffee counter + brewer
+      // Left-wall coffee counter + brewer + ambient steam puff
       drawBox(ctx, cam, -hw + 0.65, y, -hd + 2.0, 0.65, 0.8, 1.5, trimColor, outline);
       drawBox(ctx, cam, -hw + 0.65, y + 0.8, -hd + 1.65, 0.38, 0.45, 0.42, "#334155", outline);
+      const steamFrac = (t * 0.7) % 1;
+      const sPt = isoProject(-hw + 0.65, y + 1.32 + steamFrac * 0.6, -hd + 1.65, cam);
+      ctx.save();
+      ctx.fillStyle = this.dark ? `rgba(226,232,240,${(1 - steamFrac) * 0.38})` : `rgba(148,163,184,${(1 - steamFrac) * 0.45})`;
+      ctx.fillRect(sPt.x - 2, sPt.y - 2, 4, 4);
+      ctx.restore();
     }
 
     // Desks are pre-sorted back-to-front in sync()
@@ -364,68 +378,155 @@ export class OfficeSceneController implements OfficeRenderer {
     }
     drawBox(ctx, cam, dx, floorY + 0.44, dz + 0.68, 0.6, 0.1, 0.54, chair, outline);
 
-    // Occupied desk: blocky animated pixel character
+    // Occupied desk: diverse, task-adaptive, interactive pixel character
     if (desk.occupied) {
       const av = desk.avatar;
+      const persona = desk.persona;
       const p = t + hashPhase(desk.taskId);
       const kind = act.kind;
+      const emoteStart = this.emotes.get(desk.taskId);
+      const emoteAge = emoteStart ? (performance.now() - emoteStart) / 1000 : -1;
+      const reacting = emoteAge >= 0 && emoteAge < 1.8;
+      if (emoteStart && emoteAge >= 1.8) this.emotes.delete(desk.taskId);
+
       const isTyping = kind === "shell" || kind === "build" || kind === "test" || kind === "edit" || kind === "working";
       const isThinking = kind === "think" || kind === "search";
+      const reactJump = reacting ? Math.abs(Math.sin(emoteAge * 10)) * 0.24 : 0;
       const bob =
-        kind === "waiting" ? Math.abs(Math.sin(p * 6)) * 0.15
-          : isTyping ? Math.abs(Math.sin(p * 10)) * 0.055
-            : isThinking ? Math.sin(p * 3.5) * 0.04
-              : kind === "plan" ? 0.08
-                : kind === "limit" ? -0.06
-                  : Math.sin(p * 1.8) * 0.015;
+        reactJump + (
+          persona.species === "ghost" ? Math.sin(p * 3.2) * 0.12 + 0.14
+            : kind === "waiting" ? Math.abs(Math.sin(p * 6)) * 0.15
+              : isTyping ? Math.abs(Math.sin(p * 10)) * 0.055
+                : isThinking ? Math.sin(p * 3.5) * 0.04
+                  : kind === "plan" ? 0.08
+                    : kind === "limit" ? -0.06
+                      : Math.sin(p * 1.8) * 0.015
+        );
 
-      // Distinct expressive arm motions per live action
       const armL =
-        kind === "waiting" ? 0.48 + Math.sin(p * 9) * 0.16
+        reacting || kind === "waiting" ? 0.48 + Math.sin(p * 10) * 0.16
           : isTyping ? 0.14 + Math.sin(p * 14) * 0.11
             : isThinking ? 0.06
               : 0;
       const armR =
-        kind === "waiting" ? 0.48 + Math.cos(p * 9) * 0.16
+        reacting || kind === "waiting" ? 0.48 + Math.cos(p * 10) * 0.16
           : isTyping ? 0.14 + Math.cos(p * 14) * 0.11
             : isThinking ? 0.3 + Math.sin(p * 3) * 0.04
               : kind === "plan" ? 0.36
                 : 0;
-      const armReachZ = isTyping ? -0.14 : 0;
+      const armReachZ = isTyping && !reacting ? -0.14 : 0;
       const baseY = floorY + 0.54 + bob;
+      const sp = persona.species;
 
-      // Legs + Torso + Accent chest band
-      drawBox(ctx, cam, dx, floorY + 0.46, dz + 0.42, 0.48, 0.16, 0.36, "#1E293B");
-      drawBox(ctx, cam, dx, baseY, dz + 0.62, 0.54, 0.58, 0.32, av.shirt, outline);
-      drawBox(ctx, cam, dx, baseY + 0.22, dz + 0.61, 0.3, 0.12, 0.34, av.accent);
+      if (sp === "ghost") {
+        // Translucent floating debug spirit (no legs, wavy bottom tail, glowing eyes)
+        drawBox(ctx, cam, dx, baseY + 0.05, dz + 0.6, 0.58, 0.88, 0.46, persona.outfit, outline, 0.84);
+        drawBox(ctx, cam, dx - 0.18, baseY - 0.08, dz + 0.6, 0.16, 0.16, 0.18, persona.outfit, undefined, 0.72);
+        drawBox(ctx, cam, dx + 0.18, baseY - 0.08, dz + 0.6, 0.16, 0.16, 0.18, persona.outfit, undefined, 0.72);
+        drawBox(ctx, cam, dx - 0.34, baseY + 0.28 + armL * 0.6, dz + 0.52 + armReachZ, 0.14, 0.24, 0.14, persona.skin, undefined, 0.8);
+        drawBox(ctx, cam, dx + 0.34, baseY + 0.28 + armR * 0.6, dz + 0.52 + armReachZ, 0.14, 0.24, 0.14, persona.skin, undefined, 0.8);
+        // Glowing eyes
+        drawBox(ctx, cam, dx - 0.12, baseY + 0.64, dz + 0.36, 0.09, 0.1, 0.05, "#0F172A");
+        drawBox(ctx, cam, dx + 0.12, baseY + 0.64, dz + 0.36, 0.09, 0.1, 0.05, "#0F172A");
+      } else {
+        // Legs + Torso + Accent chest band
+        drawBox(ctx, cam, dx, floorY + 0.46, dz + 0.42, 0.48, 0.16, 0.36, sp === "robot" ? "#334155" : "#1E293B");
+        drawBox(ctx, cam, dx, baseY, dz + 0.62, 0.54, 0.58, 0.32, persona.outfit, outline);
+        drawBox(ctx, cam, dx, baseY + 0.22, dz + 0.61, 0.3, 0.12, 0.34, persona.accent);
 
-      // Left & right blocky arms (reaching toward keyboard when typing/running commands)
-      drawBox(ctx, cam, dx - 0.36, baseY + 0.14 + armL, dz + 0.52 + armReachZ, 0.16, 0.38, 0.16, av.shirt, outline);
-      drawBox(ctx, cam, dx + 0.36, baseY + 0.14 + armR, dz + 0.52 + armReachZ, 0.16, 0.38, 0.16, av.shirt, outline);
+        // Swishing pixel tail for Cat and Fox!
+        if (sp === "cat" || sp === "fox") {
+          const wag = Math.sin(p * (isTyping || reacting ? 9 : 3)) * 0.16;
+          drawBox(ctx, cam, dx + wag, baseY + 0.18, dz + 0.86, 0.14, 0.32, 0.18, persona.skin, outline);
+          if (sp === "fox") {
+            drawBox(ctx, cam, dx + wag * 1.2, baseY + 0.44, dz + 0.9, 0.15, 0.12, 0.16, "#FFF7ED");
+          }
+        }
 
-      // Plan-ready prop: worker holds up a bright pixel plan sheet
-      if (kind === "plan") {
-        drawBox(ctx, cam, dx + 0.46, baseY + 0.56, dz + 0.42, 0.34, 0.42, 0.05, "#F8FAFC", "#A855F7");
+        // Left & right arms / paws / wings
+        const armColor = sp === "cat" || sp === "fox" || sp === "owl" ? persona.skin : persona.outfit;
+        drawBox(ctx, cam, dx - 0.36, baseY + 0.14 + armL, dz + 0.52 + armReachZ, 0.16, 0.38, 0.16, armColor, outline);
+        drawBox(ctx, cam, dx + 0.36, baseY + 0.14 + armR, dz + 0.52 + armReachZ, 0.16, 0.38, 0.16, armColor, outline);
+
+        // Plan-ready prop: worker holds up a bright pixel plan sheet
+        if (kind === "plan") {
+          drawBox(ctx, cam, dx + 0.46, baseY + 0.56, dz + 0.42, 0.34, 0.42, 0.05, "#F8FAFC", "#A855F7");
+        }
+
+        // Head
+        const headY = baseY + 0.58;
+        drawBox(ctx, cam, dx, headY, dz + 0.62, 0.48, 0.44, 0.46, persona.skin, outline);
+
+        if (sp === "cat" || sp === "fox") {
+          // Pointy animal ears + cute snout/nose
+          drawBox(ctx, cam, dx - 0.17, headY + 0.42, dz + 0.62, 0.13, 0.18, 0.13, persona.hair, outline);
+          drawBox(ctx, cam, dx + 0.17, headY + 0.42, dz + 0.62, 0.13, 0.18, 0.13, persona.hair, outline);
+          drawBox(ctx, cam, dx, headY + 0.12, dz + 0.38, sp === "fox" ? 0.22 : 0.14, 0.11, 0.12, sp === "fox" ? "#FFF7ED" : "#FDA4AF");
+        } else if (sp === "owl") {
+          // Owl ear tufts + big golden eyes + beak
+          drawBox(ctx, cam, dx - 0.2, headY + 0.42, dz + 0.62, 0.12, 0.14, 0.12, persona.hair, outline);
+          drawBox(ctx, cam, dx + 0.2, headY + 0.42, dz + 0.62, 0.12, 0.14, 0.12, persona.hair, outline);
+          drawBox(ctx, cam, dx - 0.12, headY + 0.22, dz + 0.38, 0.13, 0.13, 0.05, "#FDE047");
+          drawBox(ctx, cam, dx + 0.12, headY + 0.22, dz + 0.38, 0.13, 0.13, 0.05, "#FDE047");
+          drawBox(ctx, cam, dx, headY + 0.11, dz + 0.36, 0.1, 0.09, 0.09, "#F59E0B");
+        } else if (sp === "robot") {
+          // Glowing LED eye bar + pulsing antenna
+          drawBox(ctx, cam, dx, headY + 0.22, dz + 0.38, 0.38, 0.11, 0.06, isActiveWork ? screenAccent : "#38BDF8");
+          drawBox(ctx, cam, dx, headY + 0.44, dz + 0.62, 0.08, 0.2, 0.08, "#64748B");
+          drawBox(ctx, cam, dx, headY + 0.64, dz + 0.62, 0.16, 0.14, 0.16, isActiveWork ? screenAccent : "#99F6E4");
+        } else if (sp === "wizard") {
+          // Stepped pointy wizard hat with golden band!
+          drawBox(ctx, cam, dx, headY + 0.38, dz + 0.62, 0.68, 0.08, 0.66, "#312E81", outline);
+          drawBox(ctx, cam, dx, headY + 0.46, dz + 0.62, 0.44, 0.1, 0.44, "#FACC15");
+          drawBox(ctx, cam, dx, headY + 0.56, dz + 0.62, 0.36, 0.24, 0.36, "#4F46E5", outline);
+          drawBox(ctx, cam, dx, headY + 0.8, dz + 0.64, 0.2, 0.2, 0.2, "#6366F1", outline);
+        } else {
+          // Diverse human hairstyles!
+          drawBox(ctx, cam, dx, headY + 0.36, dz + 0.62, 0.52, 0.14, 0.5, persona.hair, outline);
+          if (persona.hairStyle === "ponytail") {
+            drawBox(ctx, cam, dx, headY + 0.08, dz + 0.9, 0.22, 0.38, 0.18, persona.hair, outline);
+          } else if (persona.hairStyle === "bob") {
+            drawBox(ctx, cam, dx - 0.26, headY + 0.08, dz + 0.64, 0.1, 0.32, 0.44, persona.hair, outline);
+            drawBox(ctx, cam, dx + 0.26, headY + 0.08, dz + 0.64, 0.1, 0.32, 0.44, persona.hair, outline);
+          } else if (persona.hairStyle === "afro") {
+            drawBox(ctx, cam, dx, headY + 0.36, dz + 0.64, 0.66, 0.3, 0.64, persona.hair, outline);
+          } else if (persona.hairStyle === "bun") {
+            drawBox(ctx, cam, dx, headY + 0.5, dz + 0.72, 0.22, 0.18, 0.22, persona.hair, outline);
+          } else if (persona.hairStyle === "curly") {
+            drawBox(ctx, cam, dx, headY + 0.42, dz + 0.62, 0.58, 0.2, 0.56, persona.hair, outline);
+          }
+          if (persona.glasses) {
+            drawBox(ctx, cam, dx, headY + 0.22, dz + 0.38, 0.38, 0.08, 0.06, "#1E293B");
+          }
+          // Harness signature accessory on human teammates
+          if (av.accessory === "antenna") {
+            drawBox(ctx, cam, dx, headY + 0.52, dz + 0.62, 0.08, 0.2, 0.08, "#38BDF8");
+            drawBox(ctx, cam, dx, headY + 0.72, dz + 0.62, 0.14, 0.12, 0.14, isActiveWork ? screenAccent : "#E0F2FE");
+          } else if (av.accessory === "headphones") {
+            drawBox(ctx, cam, dx - 0.28, headY + 0.14, dz + 0.62, 0.08, 0.2, 0.18, av.accent);
+            drawBox(ctx, cam, dx + 0.28, headY + 0.14, dz + 0.62, 0.08, 0.2, 0.18, av.accent);
+          } else if (av.accessory === "visor" && !persona.glasses) {
+            drawBox(ctx, cam, dx, headY + 0.26, dz + 0.4, 0.52, 0.1, 0.12, av.accent);
+          }
+        }
       }
 
-      // Head + hair cap
-      const headY = baseY + 0.58;
-      drawBox(ctx, cam, dx, headY, dz + 0.62, 0.48, 0.44, 0.46, av.skin, outline);
-      drawBox(ctx, cam, dx, headY + 0.36, dz + 0.62, 0.52, 0.14, 0.5, av.hair, outline);
-
-      // Harness accessory
-      if (av.accessory === "antenna") {
-        drawBox(ctx, cam, dx, headY + 0.5, dz + 0.62, 0.08, 0.22, 0.08, "#38BDF8");
-        drawBox(ctx, cam, dx, headY + 0.72, dz + 0.62, 0.16, 0.14, 0.16, isActiveWork ? screenAccent : "#E0F2FE");
-      } else if (av.accessory === "headphones") {
-        drawBox(ctx, cam, dx - 0.28, headY + 0.14, dz + 0.62, 0.08, 0.2, 0.18, av.accent);
-        drawBox(ctx, cam, dx + 0.28, headY + 0.14, dz + 0.62, 0.08, 0.2, 0.18, av.accent);
-      } else if (av.accessory === "visor") {
-        drawBox(ctx, cam, dx, headY + 0.26, dz + 0.4, 0.52, 0.1, 0.12, av.accent);
+      // Chair backrest behind seated avatar (skip for floating Ghost!)
+      if (sp !== "ghost") {
+        drawBox(ctx, cam, dx, floorY + 0.54, dz + 0.9, 0.58, 0.56, 0.1, chair, outline);
       }
 
-      // Chair backrest behind seated avatar
-      drawBox(ctx, cam, dx, floorY + 0.54, dz + 0.9, 0.58, 0.56, 0.1, chair, outline);
+      // Interactive rising pixel emote when petted/waved at!
+      if (reacting) {
+        const rise = emoteAge * 0.8;
+        const ePt = isoProject(dx + 0.32, floorY + 2.1 + rise, dz + 0.35, cam);
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, 1 - emoteAge / 1.8);
+        ctx.font = `700 ${Math.max(12, Math.round(cam.scale * 0.52))}px sans-serif`;
+        ctx.fillStyle = "#F43F5E";
+        ctx.fillText(persona.emote, ePt.x, ePt.y);
+        ctx.restore();
+      }
 
       // Floating live notification / action bubble (clickable!)
       const notif = desk.notification;
@@ -551,7 +652,7 @@ export class OfficeSceneController implements OfficeRenderer {
     this.rafId = requestAnimationFrame(this.loop);
     if (document.hidden) return;
 
-    const moving = this.isCameraMoving();
+    const moving = this.isCameraMoving() || this.emotes.size > 0;
     if (this.dirty || moving) {
       // Full 60 FPS responsiveness while panning, zooming, or hovering
       const dt = Math.min(0.1, (nowMs - this.lastFrameMs) / 1000 || 0.016);
@@ -697,11 +798,22 @@ export class OfficeSceneController implements OfficeRenderer {
     this.dirty = true;
   };
 
+  private onContextMenu = (e: MouseEvent) => {
+    const rect = this.canvas.getBoundingClientRect();
+    const pt = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    const deskHit = hitTestDesks(pt.x, pt.y, this.visibleFloors, this.cam);
+    if (deskHit && deskHit.desk.occupied) {
+      e.preventDefault();
+      this.triggerEmote(deskHit.desk.taskId);
+    }
+  };
+
   private bindEvents() {
     this.canvas.addEventListener("pointerdown", this.onPointerDown);
     this.canvas.addEventListener("pointermove", this.onPointerMove);
     this.canvas.addEventListener("pointerup", this.onPointerUp);
     this.canvas.addEventListener("wheel", this.onWheel, { passive: false });
+    this.canvas.addEventListener("contextmenu", this.onContextMenu);
   }
 
   public dispose() {
@@ -712,6 +824,7 @@ export class OfficeSceneController implements OfficeRenderer {
     this.canvas.removeEventListener("pointermove", this.onPointerMove);
     this.canvas.removeEventListener("pointerup", this.onPointerUp);
     this.canvas.removeEventListener("wheel", this.onWheel);
+    this.canvas.removeEventListener("contextmenu", this.onContextMenu);
     this.canvas.remove();
   }
 }

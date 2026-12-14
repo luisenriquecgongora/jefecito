@@ -181,6 +181,8 @@ export interface TerminalTail {
   quietSecs: number;
   /** Claude, Codex, Antigravity... when one runs under the ticket's shell. */
   harness: string | null;
+  /** Active child command or live tool action (e.g. "cargo test", "Running npm build"), if any. */
+  activity?: string | null;
 }
 
 /** True when two snapshots look the same on the board (quiet time alone does not re-render). */
@@ -190,6 +192,7 @@ export function sameTails(a: Record<string, TerminalTail>, b: Record<string, Ter
   return ka.every(k => {
     const x = a[k], y = b[k];
     return !!y && x.state === y.state && x.harness === y.harness
+      && (x.activity ?? null) === (y.activity ?? null)
       && x.lines.length === y.lines.length && x.lines.every((line, i) => line === y.lines[i]);
   });
 }

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { avatarForHarness, buildOfficeTower, FLOOR_HEIGHT } from "../src/officeState.ts";
+import { avatarForHarness, buildOfficeTower, FLOOR_HEIGHT, inferDeskActivity } from "../src/officeState.ts";
 import { computeFitCamera, hitTestDesks, hitTestFloors, isoProject } from "../src/officeIso.ts";
 import type { Project, Task } from "../src/types.ts";
 import type { TerminalTail } from "../src/terminalState.ts";
@@ -106,4 +106,26 @@ test("isometric projection and hit testing pick desks and tower floors accuratel
   const floorPt = isoProject(0, tower[0].y, 0, cam);
   const floorHit = hitTestFloors(floorPt.x, floorPt.y, [tower[0]], cam);
   assert.equal(floorHit?.projectId, "P1");
+});
+
+test("inferDeskActivity surfaces live shell commands, builds, tests, edits, and quiet agent actions", () => {
+  const shellCmd = inferDeskActivity("idle", ["esc to cancel"], "git push", true, 12);
+  assert.equal(shellCmd.kind, "shell");
+  assert.equal(shellCmd.badge, ">_ git push");
+
+  const building = inferDeskActivity("idle", ["Compiling jefecito v0.15.2"], "Running Build-Jefecito.cmd", true, 10);
+  assert.equal(building.kind, "build");
+  assert.ok(building.badge.startsWith("⚙ "));
+
+  const testing = inferDeskActivity("working", ["node --test tests/officeState.test.ts"], "node officeState.test.ts", true, 1);
+  assert.equal(testing.kind, "test");
+
+  const editing = inferDeskActivity("working", ["Editing src/App.tsx"], "Editing src/App.tsx", true, 1);
+  assert.equal(editing.kind, "edit");
+
+  const thinking = inferDeskActivity("idle", ["Thinking...", "esc to cancel"], null, true, 8);
+  assert.equal(thinking.kind, "think");
+
+  const quietIdle = inferDeskActivity("idle", ["PS C:\\repo>"], null, true, 60);
+  assert.equal(quietIdle.kind, "idle");
 });

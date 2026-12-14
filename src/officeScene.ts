@@ -389,16 +389,47 @@ export class OfficeSceneController implements OfficeRenderer {
     }
     drawBox(ctx, cam, dx, floorY + 0.7, dz - 0.15, 1.8, 0.12, 0.92, deskTop, outline);
 
-    // Monitor + pixel status glow
+    // Monitor + animated pixel code/terminal display
     if (detailed) drawBox(ctx, cam, dx, floorY + 0.82, dz - 0.42, 0.22, 0.18, 0.12, "#1E293B");
     drawBox(ctx, cam, dx, floorY + 0.98, dz - 0.42, 0.92, 0.56, 0.1, "#0F172A", outline);
-    const screenColor = desk.occupied ? stateColorHex(desk.state) : "#1E293B";
-    drawBox(ctx, cam, dx, floorY + 1.04, dz - 0.36, 0.78, 0.42, 0.04, screenColor);
+    const act = desk.activity;
+    const isActiveWork = desk.occupied && act.kind !== "idle" && act.kind !== "empty";
+    const screenAccent = desk.occupied ? (act.color || stateColorHex(desk.state)) : "#1E293B";
+    drawBox(ctx, cam, dx, floorY + 1.04, dz - 0.36, 0.78, 0.42, 0.04, isActiveWork ? "#0B1220" : screenAccent);
+    if (detailed && isActiveWork) {
+      // Animated scrolling pixel code/command bars on the monitor screen
+      const p = t + hashPhase(desk.taskId);
+      const scrollStep = Math.floor(p * 6);
+      const topLeft = isoProject(dx - 0.34, floorY + 1.4, dz - 0.33, cam);
+      const topRight = isoProject(dx + 0.34, floorY + 1.4, dz - 0.33, cam);
+      const botLeft = isoProject(dx - 0.34, floorY + 1.07, dz - 0.33, cam);
+      ctx.save();
+      ctx.strokeStyle = screenAccent;
+      ctx.lineWidth = Math.max(1.5, cam.scale * 0.08);
+      for (let row = 0; row < 4; row++) {
+        const fracY = (row + 0.5) / 4;
+        const lx = topLeft.x + (botLeft.x - topLeft.x) * fracY;
+        const ly = topLeft.y + (botLeft.y - topLeft.y) * fracY;
+        const rx = topRight.x + (botLeft.x - topLeft.x) * fracY;
+        const ry = topRight.y + (botLeft.y - topLeft.y) * fracY;
+        const len = 0.28 + (((scrollStep + row * 3) % 5) / 5) * 0.62;
+        ctx.beginPath();
+        ctx.moveTo(lx, ly);
+        ctx.lineTo(lx + (rx - lx) * len, ly + (ry - ly) * len);
+        ctx.stroke();
+      }
+      // Blinking pixel cursor on the bottom-most bar
+      if (Math.floor(p * 4) % 2 === 0) {
+        ctx.fillStyle = "#F8FAFC";
+        ctx.fillRect(botLeft.x + 1, botLeft.y - 3, Math.max(2, cam.scale * 0.1), Math.max(2, cam.scale * 0.1));
+      }
+      ctx.restore();
+    }
 
     // Signature dual monitor for OpenCode
     if (detailed && desk.occupied && desk.avatar.accessory === "dual-screen") {
       drawBox(ctx, cam, dx + 0.64, floorY + 0.96, dz - 0.3, 0.52, 0.44, 0.08, "#0F172A", outline);
-      drawBox(ctx, cam, dx + 0.64, floorY + 1.01, dz - 0.25, 0.42, 0.34, 0.04, screenColor);
+      drawBox(ctx, cam, dx + 0.64, floorY + 1.01, dz - 0.25, 0.42, 0.34, 0.04, screenAccent);
     }
 
     // Keyboard & chair
@@ -412,16 +443,30 @@ export class OfficeSceneController implements OfficeRenderer {
     if (desk.occupied) {
       const av = desk.avatar;
       const p = t + hashPhase(desk.taskId);
-      const st = desk.state;
+      const kind = act.kind;
+      const isTyping = kind === "shell" || kind === "build" || kind === "test" || kind === "edit" || kind === "working";
+      const isThinking = kind === "think" || kind === "search";
       const bob =
-        st === "waiting" ? Math.abs(Math.sin(p * 5)) * 0.12
-          : st === "working" ? Math.sin(p * 10) * 0.025
-            : st === "plan" ? 0.08
-              : st === "limit" ? -0.05
-                : Math.sin(p * 2) * 0.015;
+        kind === "waiting" ? Math.abs(Math.sin(p * 6)) * 0.15
+          : isTyping ? Math.abs(Math.sin(p * 10)) * 0.055
+            : isThinking ? Math.sin(p * 3.5) * 0.04
+              : kind === "plan" ? 0.08
+                : kind === "limit" ? -0.06
+                  : Math.sin(p * 1.8) * 0.015;
 
-      const armL = st === "waiting" ? 0.46 + Math.sin(p * 8) * 0.12 : st === "working" ? 0.06 + Math.sin(p * 12) * 0.06 : 0;
-      const armR = st === "waiting" ? 0.46 + Math.cos(p * 8) * 0.12 : st === "working" ? 0.06 + Math.cos(p * 12) * 0.06 : st === "plan" ? 0.28 : 0;
+      // Distinct expressive arm motions per live action
+      const armL =
+        kind === "waiting" ? 0.48 + Math.sin(p * 9) * 0.16
+          : isTyping ? 0.14 + Math.sin(p * 14) * 0.11
+            : isThinking ? 0.06
+              : 0;
+      const armR =
+        kind === "waiting" ? 0.48 + Math.cos(p * 9) * 0.16
+          : isTyping ? 0.14 + Math.cos(p * 14) * 0.11
+            : isThinking ? 0.3 + Math.sin(p * 3) * 0.04
+              : kind === "plan" ? 0.36
+                : 0;
+      const armReachZ = isTyping ? -0.14 : 0;
       const baseY = floorY + 0.54 + bob;
 
       // Legs + Torso + Accent chest band
@@ -429,9 +474,14 @@ export class OfficeSceneController implements OfficeRenderer {
       drawBox(ctx, cam, dx, baseY, dz + 0.62, 0.54, 0.58, 0.32, av.shirt, outline);
       drawBox(ctx, cam, dx, baseY + 0.22, dz + 0.61, 0.3, 0.12, 0.34, av.accent);
 
-      // Left & right blocky arms
-      drawBox(ctx, cam, dx - 0.36, baseY + 0.14 + armL, dz + 0.52, 0.16, 0.38, 0.16, av.shirt, outline);
-      drawBox(ctx, cam, dx + 0.36, baseY + 0.14 + armR, dz + 0.52, 0.16, 0.38, 0.16, av.shirt, outline);
+      // Left & right blocky arms (reaching toward keyboard when typing/running commands)
+      drawBox(ctx, cam, dx - 0.36, baseY + 0.14 + armL, dz + 0.52 + armReachZ, 0.16, 0.38, 0.16, av.shirt, outline);
+      drawBox(ctx, cam, dx + 0.36, baseY + 0.14 + armR, dz + 0.52 + armReachZ, 0.16, 0.38, 0.16, av.shirt, outline);
+
+      // Plan-ready prop: worker holds up a bright pixel plan sheet
+      if (kind === "plan") {
+        drawBox(ctx, cam, dx + 0.46, baseY + 0.56, dz + 0.42, 0.34, 0.42, 0.05, "#F8FAFC", "#A855F7");
+      }
 
       // Head + hair cap
       const headY = baseY + 0.58;
@@ -441,7 +491,7 @@ export class OfficeSceneController implements OfficeRenderer {
       // Harness accessory
       if (av.accessory === "antenna") {
         drawBox(ctx, cam, dx, headY + 0.5, dz + 0.62, 0.08, 0.22, 0.08, "#38BDF8");
-        drawBox(ctx, cam, dx, headY + 0.72, dz + 0.62, 0.16, 0.14, 0.16, "#E0F2FE");
+        drawBox(ctx, cam, dx, headY + 0.72, dz + 0.62, 0.16, 0.14, 0.16, isActiveWork ? screenAccent : "#E0F2FE");
       } else if (av.accessory === "headphones") {
         drawBox(ctx, cam, dx - 0.28, headY + 0.14, dz + 0.62, 0.08, 0.2, 0.18, av.accent);
         drawBox(ctx, cam, dx + 0.28, headY + 0.14, dz + 0.62, 0.08, 0.2, 0.18, av.accent);
@@ -452,31 +502,75 @@ export class OfficeSceneController implements OfficeRenderer {
       // Chair backrest behind seated avatar
       drawBox(ctx, cam, dx, floorY + 0.54, dz + 0.9, 0.58, 0.56, 0.1, chair, outline);
 
-      // Floating animated status beacon above non-idle agents
-      if (st !== "idle") {
-        const pulseY = floorY + 2.18 + Math.sin(p * (st === "waiting" || st === "limit" ? 6 : 3)) * 0.14;
-        const bc = stateColorHex(st);
+      // Floating live action bubble (or compact diamond beacon when zoomed far out)
+      if (kind !== "idle" && kind !== "empty") {
+        const pulseY = floorY + 2.24 + Math.sin(p * (kind === "waiting" || kind === "limit" ? 6 : 3.5)) * 0.1;
         const bPt = isoProject(dx, pulseY, dz + 0.35, cam);
-        const r = Math.max(5, cam.scale * 0.26);
-        fillPoly(
-          ctx,
-          [
-            { x: bPt.x, y: bPt.y - r },
-            { x: bPt.x + r, y: bPt.y },
-            { x: bPt.x, y: bPt.y + r },
-            { x: bPt.x - r, y: bPt.y },
-          ],
-          bc,
-          "#FFFFFF",
-        );
-        if (st === "waiting" || st === "limit") {
-          ctx.fillStyle = "#FFFFFF";
-          ctx.font = `bold ${Math.max(8, Math.round(r * 1.25))}px monospace`;
-          ctx.textAlign = "center";
+        if (detailed) {
+          const dots = isTyping || isThinking ? ".".repeat((Math.floor(p * 3) % 3) + 1) : "";
+          const label = `${act.badge}${dots}`;
+          ctx.save();
+          const fontSize = Math.max(9, Math.min(12, Math.round(cam.scale * 0.38)));
+          ctx.font = `600 ${fontSize}px monospace`;
+          const padX = 7;
+          const tw = ctx.measureText(label).width + padX * 2 + 8;
+          const bh = fontSize + 8;
+          const bx = Math.round(bPt.x - tw / 2);
+          const by = Math.round(bPt.y - bh);
+
+          // Crisp retro speech pill with colored accent border & pointer triangle
+          ctx.fillStyle = this.dark ? "rgba(18, 22, 30, 0.94)" : "rgba(255, 253, 250, 0.96)";
+          ctx.strokeStyle = screenAccent;
+          ctx.lineWidth = 1.5;
+          ctx.fillRect(bx, by, tw, bh);
+          ctx.strokeRect(bx, by, tw, bh);
+
+          // Downward pointer notch
+          ctx.beginPath();
+          ctx.moveTo(bPt.x - 4, by + bh);
+          ctx.lineTo(bPt.x + 4, by + bh);
+          ctx.lineTo(bPt.x, by + bh + 5);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+
+          // Live colored status pip + action label
+          ctx.fillStyle = screenAccent;
+          ctx.fillRect(bx + 5, by + Math.round(bh / 2) - 3, 5, 6);
+          ctx.fillStyle = this.dark ? "#F1F5F9" : "#1F2328";
           ctx.textBaseline = "middle";
-          ctx.fillText("!", bPt.x, bPt.y + 0.5);
-          ctx.textAlign = "left";
+          ctx.fillText(label, bx + 14, by + bh / 2 + 0.5);
+          ctx.restore();
+        } else {
+          const r = Math.max(5, cam.scale * 0.28);
+          fillPoly(
+            ctx,
+            [
+              { x: bPt.x, y: bPt.y - r },
+              { x: bPt.x + r, y: bPt.y },
+              { x: bPt.x, y: bPt.y + r },
+              { x: bPt.x - r, y: bPt.y },
+            ],
+            screenAccent,
+            "#FFFFFF",
+          );
+          if (kind === "waiting" || kind === "limit") {
+            ctx.fillStyle = "#FFFFFF";
+            ctx.font = `bold ${Math.max(8, Math.round(r * 1.25))}px monospace`;
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillText("!", bPt.x, bPt.y + 0.5);
+            ctx.textAlign = "left";
+          }
         }
+      } else if (detailed && desk.quietSecs >= 15) {
+        // Gentle floating "z" only when truly idle so idle vs. working is unmistakable
+        const zPt = isoProject(dx + 0.25, floorY + 2.08 + Math.sin(p * 1.6) * 0.08, dz + 0.4, cam);
+        ctx.save();
+        ctx.font = `600 ${Math.max(9, Math.round(cam.scale * 0.34))}px monospace`;
+        ctx.fillStyle = this.dark ? "rgba(148,163,184,0.65)" : "rgba(100,116,139,0.7)";
+        ctx.fillText("z", zPt.x, zPt.y);
+        ctx.restore();
       }
     } else {
       // Empty reserved desk: backrest visible

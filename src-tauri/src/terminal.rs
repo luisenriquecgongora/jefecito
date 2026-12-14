@@ -771,6 +771,128 @@ pub fn detect_harness(procs: &[ProcInfo], root: u32) -> Option<&'static str> {
     None
 }
 
+/// Non-command plumbing processes skipped when reporting what command is running.
+const SHELL_PLUMBING: &[&str] = &[
+    "conhost", "openconsole", "cmd", "powershell", "pwsh", "bash", "sh", "zsh", "fish",
+    "wsl", "wslhost", "svchost", "csrss", "dllhost", "ssh-agent",
+];
+
+fn short_command_label(p: &ProcInfo) -> Option<String> {
+    let stem = p.name.to_lowercase();
+    let stem = stem.strip_suffix(".exe").unwrap_or(&stem);
+    if SHELL_PLUMBING.contains(&stem) || harness_of(p).is_some() {
+        return None;
+    }
+    let cmd_lower = p.cmd.to_lowercase().replace('\\', "/");
+    if stem.contains("language_server") || cmd_lower.contains("language_server") || cmd_lower.contains("mcp-server") {
+        return None;
+    }
+    let tokens: Vec<&str> = p.cmd.split_whitespace().collect();
+    if tokens.is_empty() {
+        return Some(stem.to_string());
+    }
+    // Extract executable basename + first meaningful non-flag subcommand/script (e.g. "cargo test", "git push", "python verify.py")
+    let exe_tok = tokens[0].trim_matches('"').replace('\\', "/");
+    let exe = exe_tok.rsplit('/').next().unwrap_or(stem);
+    let exe = exe.strip_suffix(".exe").or_else(|| exe.strip_suffix(".cmd")).unwrap_or(exe);
+    let arg = tokens.iter().skip(1).find(|t| {
+        let clean = t.trim_matches('"');
+        !clean.is_empty() && !clean.starts_with('-')
+    }).map(|t| {
+        let clean = t.trim_matches('"').replace('\\', "/");
+        clean.rsplit('/').next().unwrap_or(&clean).to_string()
+    });
+    let label = match arg {
+        Some(a) if !a.is_empty() && a.to_lowercase() != exe.to_lowercase() => format!("{exe} {a}"),
+        _ => exe.to_string(),
+    };
+    let clipped: String = label.chars().take(32).collect();
+    Some(clipped)
+}
+
+/// The active foreground child command running under the ticket shell/harness, if any.
+pub fn detect_child_command(procs: &[ProcInfo], root: u32) -> Option<String> {
+    let mut frontier = vec![root];
+    let mut deepest: Option<String> = None;
+    for _depth in 0..8 {
+        let children: Vec<&ProcInfo> = procs
+            .iter()
+            .filter(|p| p.parent.is_some_and(|pp| frontier.contains(&pp)) && p.pid != root)
+            .collect();
+        if children.is_empty() {
+            break;
+        }
+        for child in &children {
+            if let Some(label) = short_command_label(child) {
+                deepest = Some(label);
+            }
+        }
+        frontier = children.iter().map(|p| p.pid).collect();
+    }
+    deepest
+}
+
+fn is_shell_prompt_line(line: &str) -> bool {
+    let t = line.trim();
+    if t.is_empty() {
+        return false;
+    }
+    (t.starts_with("PS ") && t.ends_with('>'))
+        || t == ">"
+        || t == "$"
+        || t == "❯"
+        || t.ends_with("$ ")
+        || (t.contains(":\\") && t.ends_with('>'))
+}
+
+fn strip_spinner_prefix(s: &str) -> &str {
+    s.trim_start_matches(|c: char| {
+        matches!(
+            c,
+            '⠋' | '⠙' | '⠹' | '⠸' | '⠼' | '⠴' | '⠦' | '⠧' | '⠇' | '⠏'
+                | '◐' | '◓' | '◑' | '◒' | '●' | '◉' | '○' | '◌' | '▸' | '▶' | '⚡' | '⚙' | '•' | '·'
+        ) || c.is_whitespace()
+    })
+}
+
+/// Extracts a concise live action line from recent TUI/terminal output (e.g. when Antigravity
+/// runs a shell command or tool inside its sandbox/sidecar rather than as a direct PTY child).
+pub fn detect_line_activity(lines: &[String]) -> Option<String> {
+    let non_empty: Vec<&str> = lines.iter().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+    if non_empty.is_empty() {
+        return None;
+    }
+    let last = *non_empty.last().unwrap();
+    if is_shell_prompt_line(last) {
+        return None;
+    }
+    const ACTION_PREFIXES: &[&str] = &[
+        "running ", "executing ", "shell:", "command:", "bash(", "run_command",
+        "compiling ", "building ", "bundling ", "testing ", "editing ", "writing ",
+        "reading ", "searching ", "inspecting ", "installing ", "fetching ", "cloning ",
+        "thinking", "analyzing", "planning", "generating", "applying ", "creating ",
+        "updating ", "checking ", "verifying ", "waiting for ",
+    ];
+    for &raw in non_empty.iter().rev().take(12) {
+        let lower = raw.to_lowercase();
+        if lower.contains("? for shortcuts") || lower.contains("esc to cancel") || raw.chars().all(|c| "─━═-─|+ ".contains(c)) {
+            continue;
+        }
+        let cleaned = strip_spinner_prefix(raw).trim();
+        if cleaned.is_empty() {
+            continue;
+        }
+        let has_spinner = cleaned.len() < raw.len();
+        let cl = cleaned.to_lowercase();
+        let matches_action = ACTION_PREFIXES.iter().any(|p| cl.starts_with(p) || cl.contains(p));
+        if has_spinner || matches_action {
+            let clipped: String = cleaned.chars().take(42).collect();
+            return Some(clipped);
+        }
+    }
+    None
+}
+
 /// Every process on the machine, read with only what harness detection needs.
 fn process_table() -> Vec<ProcInfo> {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
@@ -798,6 +920,8 @@ pub struct TerminalTail {
     pub quiet_secs: u64,
     /// The coding harness running in this terminal (Claude, Codex, ...), if any.
     pub harness: Option<&'static str>,
+    /// Active foreground command or live tool action (e.g. "cargo build", "Running npm test"), if any.
+    pub activity: Option<String>,
 }
 
 /// Preview lines and state of every running terminal, by ticket id.
@@ -841,6 +965,7 @@ fn tails_locked(n: usize, newly_seen: &mut Vec<(String, &'static str, String)>, 
             let state = attention(&recent, quiet_secs);
             let skip = recent.len().saturating_sub(n);
             let harness = s.pid.and_then(|pid| detect_harness(&procs, pid));
+            let child_cmd = s.pid.and_then(|pid| detect_child_command(&procs, pid));
             let last_harness = harness.or(s.seen);
             if s.seen != harness {
                 if let Some(key) = harness.and_then(harness_key) {
@@ -850,14 +975,27 @@ fn tails_locked(n: usize, newly_seen: &mut Vec<(String, &'static str, String)>, 
             }
             // No harness and quiet: the user is at the shell prompt, not being asked anything.
             // A limit message stays meaningful after the harness exits: the ticket is still stuck.
-            let state = if harness.is_none() && state != "working" && state != "limit" { "idle" } else { state };
+            let state = if child_cmd.is_some() && state == "idle" {
+                "working"
+            } else if harness.is_none() && state != "working" && state != "limit" {
+                "idle"
+            } else {
+                state
+            };
+            let activity = child_cmd.or_else(|| {
+                if state != "idle" || quiet_secs < 45 {
+                    detect_line_activity(&recent)
+                } else {
+                    None
+                }
+            });
             if state == "limit" && !s.limited {
                 newly_limited.push((id.clone(), last_harness.unwrap_or("")));
             }
             if state != "working" {
                 s.limited = state == "limit";
             }
-            (id.clone(), TerminalTail { lines: recent[skip..].to_vec(), state, quiet_secs, harness })
+            (id.clone(), TerminalTail { lines: recent[skip..].to_vec(), state, quiet_secs, harness, activity })
         })
         .collect()
 }
@@ -1070,6 +1208,23 @@ mod tests {
         assert_eq!(harness_key("OpenCode"), Some("opencode"));
         assert_eq!(harness_key("Grok"), Some("grok"));
         assert_eq!(detect_harness(&procs, 99), None);
+        assert_eq!(detect_child_command(&procs, 10), Some("git status".into()));
+        assert_eq!(detect_child_command(&procs, 40), Some("node server.js".into()));
+        assert_eq!(detect_child_command(&procs, 20), None, "codex alone has no child command");
+    }
+
+    #[test]
+    fn detects_line_activity_for_quiet_shell_and_agent_tools() {
+        let l = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            detect_line_activity(&l(&["Running Build-Jefecito.cmd", "esc to cancel · auto · Gemini"])),
+            Some("Running Build-Jefecito.cmd".into())
+        );
+        assert_eq!(
+            detect_line_activity(&l(&["⠋ Compiling jefecito v0.15.2", "? for shortcuts"])),
+            Some("Compiling jefecito v0.15.2".into())
+        );
+        assert_eq!(detect_line_activity(&l(&["done", "PS C:\\repo>"])), None);
     }
 
     #[test]

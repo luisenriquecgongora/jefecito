@@ -72,19 +72,49 @@ test("buildOfficeTower stacks one floor per board, orders desks by urgency, and 
   assert.equal(tower[1].y, FLOOR_HEIGHT);
   assert.equal(tower[0].width, tower[1].width, "tower floors share a uniform footprint");
 
-  // Floor 1: waiting sorts before working, which sorts before reserved; backlog is omitted.
-  assert.deepEqual(tower[0].desks.map(d => d.taskId), ["JEF-2", "JEF-1", "JEF-3"]);
+  // Floor 1: stable desk order by taskId (never shuffles seats on transient working/waiting/idle flips); backlog is omitted.
+  assert.deepEqual(tower[0].desks.map(d => d.taskId), ["JEF-1", "JEF-2", "JEF-3"]);
   assert.equal(tower[0].counts.occupied, 2);
   assert.equal(tower[0].counts.reserved, 1);
   assert.equal(tower[0].alert, "waiting");
+
+  // Flipping JEF-1 from working -> idle keeps the exact same permanent desk coordinates.
+  const flipped = buildOfficeTower(
+    projects,
+    tasks,
+    { ...tails, "JEF-1": { ...tails["JEF-1"], state: "idle" } },
+    ["JEF-1", "JEF-2", "TOR-1"],
+    true,
+  );
+  assert.deepEqual(flipped[0].desks.map(d => d.taskId), ["JEF-1", "JEF-2", "JEF-3"]);
+  assert.equal(flipped[0].desks[0].x, tower[0].desks[0].x);
+  assert.equal(flipped[0].desks[0].z, tower[0].desks[0].z);
 
   // Floor 2: limit alert bubbles up.
   assert.equal(tower[1].alert, "limit");
   assert.equal(tower[1].desks[0].avatar.key, "antigravity");
 
-  // With includeReserved=false, only occupied desks appear.
+  // With includeReserved=false, only occupied desks appear (in stable taskId order).
   const occupiedOnly = buildOfficeTower(projects, tasks, tails, ["JEF-1", "JEF-2", "TOR-1"], false);
-  assert.deepEqual(occupiedOnly[0].desks.map(d => d.taskId), ["JEF-2", "JEF-1"]);
+  assert.deepEqual(occupiedOnly[0].desks.map(d => d.taskId), ["JEF-1", "JEF-2"]);
+
+  // Unarchived Done tickets rest at their desk with done=true; archived Done tickets leave the floor.
+  const withDoneAndArchived = buildOfficeTower(
+    [projects[0]],
+    [
+      ...tasks.filter(t => t.projectId === "P1"),
+      makeTask("JEF-5", "P1", "done", "Finished ticket resting"),
+      { ...makeTask("JEF-6", "P1", "done", "Archived ticket"), archivedAt: "2026-12-14T10:00:00Z" },
+    ],
+    tails,
+    ["JEF-1", "JEF-2"],
+    true,
+  );
+  const doneDesk = withDoneAndArchived[0].desks.find(d => d.taskId === "JEF-5");
+  assert.equal(doneDesk?.done, true);
+  assert.equal(doneDesk?.occupied, false);
+  assert.equal(withDoneAndArchived[0].counts.done, 1);
+  assert.equal(withDoneAndArchived[0].desks.some(d => d.taskId === "JEF-6"), false);
 });
 
 test("isometric projection and hit testing pick desks and tower floors accurately", () => {

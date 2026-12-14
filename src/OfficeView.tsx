@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
 import { HoverDeskInfo, OfficeSceneController } from "./officeScene";
 import {
+  buildFloor,
   buildOfficeTower,
   HARNESS_AVATARS,
   OfficeDesk,
@@ -62,10 +63,15 @@ export default function OfficeView({
     return activeProjectTasks;
   }, [mode, allTasks, activeProjectTasks]);
 
-  const floors = useMemo(
-    () => buildOfficeTower(projects, tasksForScene, terminalTails, runningTerminals, includeReserved),
-    [projects, tasksForScene, terminalTails, runningTerminals, includeReserved],
-  );
+  const floors = useMemo(() => {
+    if (mode === "tower") {
+      return buildOfficeTower(projects, tasksForScene, terminalTails, runningTerminals, includeReserved);
+    }
+    const idx = Math.max(0, projects.findIndex(p => p.id === activeProjectId));
+    const proj = projects[idx];
+    if (!proj) return [];
+    return [buildFloor(proj, activeProjectTasks, terminalTails, runningTerminals, idx, includeReserved)];
+  }, [mode, projects, activeProjectId, activeProjectTasks, tasksForScene, terminalTails, runningTerminals, includeReserved]);
 
   const activeFloor = useMemo(
     () => floors.find(f => f.projectId === activeProjectId) || floors[0] || null,
@@ -142,16 +148,16 @@ export default function OfficeView({
           <button
             type="button"
             className={mode === "floor" ? "active" : ""}
-            onClick={() => { setMode("floor"); ctrlRef.current?.resetCamera(floors, "floor", activeProjectId); }}
+            onClick={() => { setMode("floor"); }}
           >
             This floor{activeFloor ? ` (${activeFloor.floorLabel})` : ""}
           </button>
           <button
             type="button"
             className={mode === "tower" ? "active" : ""}
-            onClick={() => { setMode("tower"); ctrlRef.current?.resetCamera(floors, "tower", activeProjectId); }}
+            onClick={() => { setMode("tower"); }}
           >
-            HQ Building ({floors.length} floors)
+            HQ Building ({projects.length} floors)
           </button>
         </div>
 
@@ -198,8 +204,8 @@ export default function OfficeView({
           <div ref={hostRef} className="office-canvas-host" />
         )}
 
-        {/* Elevator panel: quick floor directory & jump */}
-        {floors.length > 0 && (
+        {/* Elevator panel: only shown in full HQ Building mode */}
+        {mode === "tower" && floors.length > 0 && (
           <div className="office-elevator" aria-label="Building floors">
             <div className="office-elevator-title">FLOORS</div>
             {[...floors].reverse().map(f => {
@@ -271,7 +277,9 @@ export default function OfficeView({
               {a.label}
             </span>
           ))}
-          <span className="muted" style={{ marginLeft: 6 }}>Drag: pan · Wheel: zoom · Click desk: terminal · Click floor: enter board</span>
+          <span className="muted" style={{ marginLeft: 6 }}>
+            Drag: pan · Wheel: zoom · Click desk: terminal{mode === "tower" ? " · Click floor: enter board" : ""}
+          </span>
         </div>
       </div>
     </div>

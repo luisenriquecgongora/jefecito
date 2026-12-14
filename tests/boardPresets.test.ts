@@ -46,6 +46,14 @@ test("the settings bar names the preset and counts the features that are on", ()
   assert.equal(presetSummary(null), "None · 7 of 7 features on");
 });
 
+test("the solo preset drops epics while keeping plans and agent tools", () => {
+  const solo = findPreset("solo")!;
+  assert.deepEqual(solo.disabledFeatures, ["epics"]);
+  assert.equal(solo.workflow, "fast_prototype");
+  assert.ok(visibleDetailTabs({ disabledFeatures: solo.disabledFeatures }).includes("plan"));
+  assert.ok(!featureEnabled({ disabledFeatures: solo.disabledFeatures }, "epics"));
+});
+
 test("the content calendar goes from ideas to published, with campaigns as epics and no repos", () => {
   const cc = findPreset("content")!;
   assert.deepEqual(cc.columns.map(c => c.label), ["Ideas", "Drafting", "Review", "Scheduled", "Published", "Dropped"]);

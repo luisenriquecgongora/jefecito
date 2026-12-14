@@ -386,3 +386,137 @@ export function terminalsToStop(ids: readonly string[], tails: Record<string, Te
   const open = new Set([...Object.keys(tails), ...running]);
   return ids.filter(id => open.has(id));
 }
+
+export type MouseTrackingMode = "none" | "x10" | "vt200" | "drag" | "any";
+
+const WHEEL_PX_PER_STEP = 32;
+const WHEEL_MAX_STEPS = 6;
+
+/**
+ * Accumulates DOM WheelEvent deltas into discrete terminal scroll steps without xterm.js 6.0.0's
+ * sub-50px 0.3x dampening cliff (which swallows trackpad and smooth-wheel scrolling in TUIs like
+ * OpenCode). Resets immediately on direction reversal and caps burst steps per event.
+ */
+export function createWheelAccumulator(pxPerStep = WHEEL_PX_PER_STEP, maxSteps = WHEEL_MAX_STEPS) {
+  let partial = 0;
+  return {
+    consume(deltaY: number, deltaMode: number, rows: number): number {
+      if (!Number.isFinite(deltaY) || deltaY === 0) return 0;
+      const raw = deltaMode === 1
+        ? deltaY
+        : deltaMode === 2
+          ? deltaY * Math.max(1, rows)
+          : deltaY / Math.max(1, pxPerStep);
+      if ((partial > 0 && raw < 0) || (partial < 0 && raw > 0)) partial = 0;
+      partial += raw;
+      const whole = Math.trunc(partial);
+      if (whole === 0) return 0;
+      partial -= whole;
+      if (Math.abs(whole) > maxSteps) {
+        partial = 0;
+        return whole > 0 ? maxSteps : -maxSteps;
+      }
+      return whole;
+    },
+    reset() { partial = 0; },
+  };
+}
+
+/** 1-based terminal cell coordinates for a pointer event inside the terminal screen rect. */
+export function wheelCellCoords(
+  clientX: number,
+  clientY: number,
+  rect: { left: number; top: number; width: number; height: number },
+  cols: number,
+  rows: number,
+): { col: number; row: number } {
+  const safeCols = Math.max(1, cols);
+  const safeRows = Math.max(1, rows);
+  const col = rect.width > 0
+    ? Math.floor(((clientX - rect.left) / rect.width) * safeCols) + 1
+    : 1;
+  const row = rect.height > 0
+    ? Math.floor(((clientY - rect.top) / rect.height) * safeRows) + 1
+    : 1;
+  return {
+    col: Math.min(safeCols, Math.max(1, col)),
+    row: Math.min(safeRows, Math.max(1, row)),
+  };
+}
+
+/**
+ * Encodes wheel scroll steps for TUIs in mouse-tracking or alternate-screen mode.
+ * Returns null in the normal screen buffer with mouse tracking off so xterm.js scrolls
+ * its own scrollback buffer locally; returns "" when still accumulating sub-step deltas.
+ */
+export function wheelReportSequence(opts: {
+  steps: number;
+  col: number;
+  row: number;
+  mouseMode: MouseTrackingMode;
+  sgrMouse: boolean;
+  altScreen: boolean;
+  appCursor: boolean;
+  shiftKey?: boolean;
+  altKey?: boolean;
+  ctrlKey?: boolean;
+}): string | null {
+  const { steps, col, row, mouseMode, sgrMouse, altScreen, appCursor, shiftKey, altKey, ctrlKey } = opts;
+  if (mouseMode === "none") {
+    if (!altScreen) return null;
+    if (steps === 0) return "";
+    const arrow = `\x1b${appCursor ? "O" : "["}${steps < 0 ? "A" : "B"}`;
+    return arrow.repeat(Math.abs(steps));
+  }
+  if (mouseMode === "x10" || steps === 0) return "";
+  const count = Math.abs(steps);
+  const button = 64 | (steps > 0 ? 1 : 0) | (shiftKey ? 4 : 0) | (altKey ? 8 : 0) | (ctrlKey ? 16 : 0);
+  if (sgrMouse) {
+    return `\x1b[<${button};${col};${row}M`.repeat(count);
+  }
+  if (button + 32 > 255 || col + 32 > 255 || row + 32 > 255) return "";
+  const x11 = `\x1b[M${String.fromCharCode(button + 32, col + 32, row + 32)}`;
+  return x11.repeat(count);
+}
+
+const SGR_MOUSE_MOVE_RE = /^\x1b\[<(?:35|39|43|47|51|55|59|63);\d+;\d+M$/;
+
+/**
+ * Serializes PTY writes so async IPC calls never reorder keystrokes, and collapses queued
+ * all-motion hover packets (`?1003h`, used by OpenCode) to the latest pointer cell so mouse
+ * movement never stalls wheel or click events behind a backlog.
+ */
+export function createTerminalWriter(send: (data: string) => Promise<unknown>) {
+  const queue: string[] = [];
+  let inFlight = false;
+  let disposed = false;
+
+  const flush = () => {
+    if (inFlight || disposed || queue.length === 0) return;
+    const chunk = queue.join("");
+    queue.length = 0;
+    inFlight = true;
+    send(chunk)
+      .catch(() => { /* shell gone; exit event explains */ })
+      .finally(() => {
+        inFlight = false;
+        flush();
+      });
+  };
+
+  return {
+    send(data: string) {
+      if (disposed || !data) return;
+      if (SGR_MOUSE_MOVE_RE.test(data) && queue.length > 0 && SGR_MOUSE_MOVE_RE.test(queue[queue.length - 1])) {
+        queue[queue.length - 1] = data;
+      } else {
+        queue.push(data);
+      }
+      flush();
+    },
+    dispose() {
+      disposed = true;
+      queue.length = 0;
+    },
+  };
+}

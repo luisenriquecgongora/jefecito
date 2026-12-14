@@ -7,7 +7,7 @@ import { api } from "./api";
 import { Task } from "./types";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebglAddon } from "@xterm/addon-webgl";
-import { chunksAfterSnapshot, clipboardKey, freeShell, handoffPrompt, handoffTarget, pasteHasText, defaultPromptMode, HARNESS_LAUNCHERS, lastHarness, launchKeystrokes, PROMPT_MODES, PromptMode, promptLaunchCommand, RESUME_LAUNCHERS, resumeCommand, startCommand, defaultHarnessKey, TERMINAL_OPTIONS, TerminalChunk, terminalWindowTitle, foldStoppedTerminal } from "./terminalState";
+import { chunksAfterSnapshot, clipboardKey, createTerminalWriter, createWheelAccumulator, freeShell, handoffPrompt, handoffTarget, pasteHasText, defaultPromptMode, HARNESS_LAUNCHERS, lastHarness, launchKeystrokes, PROMPT_MODES, PromptMode, promptLaunchCommand, RESUME_LAUNCHERS, resumeCommand, startCommand, defaultHarnessKey, TERMINAL_OPTIONS, TerminalChunk, terminalWindowTitle, foldStoppedTerminal, wheelCellCoords, wheelReportSequence } from "./terminalState";
 
 type Status = "connecting" | "running" | "exited" | "error";
 
@@ -95,13 +95,68 @@ export function TerminalPanel({ task, onRunningChange, standalone = false, build
     } catch { /* DOM renderer */ }
     fitRef.current = fit;
     try { fit.fit(); } catch { /* not laid out yet */ }
+    const writer = createTerminalWriter(data => api.terminalWrite(taskId, data));
+    let mouseEncoding: "default" | "sgr" | "sgr_pixels" = "default";
+    const decset = term.parser.registerCsiHandler({ prefix: "?", final: "h" }, params => {
+      for (const p of params) {
+        const code = Array.isArray(p) ? p[0] : p;
+        if (code === 1006) mouseEncoding = "sgr";
+        else if (code === 1016) mouseEncoding = "sgr_pixels";
+      }
+      return false;
+    });
+    const decrst = term.parser.registerCsiHandler({ prefix: "?", final: "l" }, params => {
+      for (const p of params) {
+        const code = Array.isArray(p) ? p[0] : p;
+        if (code === 1006 || code === 1016) mouseEncoding = "default";
+      }
+      return false;
+    });
+    const ris = term.parser.registerEscHandler({ final: "c" }, () => {
+      mouseEncoding = "default";
+      return false;
+    });
+
     // Paste and copy go through the browser, which hands xterm the text (see clipboardKey).
     term.attachCustomKeyEventHandler(e => clipboardKey(e, term.hasSelection()) === null);
+    // Forward wheel events cleanly in mouse-capture / alt-screen TUIs (works around xterm.js 6.0.0's
+    // consumeWheelEvent rounding sub-50px deltas to 0 and collapsing notched ticks to 1 step).
+    const wheelAcc = createWheelAccumulator();
+    term.attachCustomWheelEventHandler(ev => {
+      const mouseMode = term.modes.mouseTrackingMode;
+      const altScreen = term.buffer.active.type === "alternate";
+      if (mouseMode === "none" && !altScreen) return true;
+      if (mouseMode !== "none" && mouseEncoding === "sgr_pixels") return true;
+      if (ev.deltaY === 0) return false;
+      const screen = term.element?.querySelector(".xterm-screen") ?? term.element;
+      const rect = screen?.getBoundingClientRect();
+      const { col, row } = rect
+        ? wheelCellCoords(ev.clientX, ev.clientY, rect, term.cols, term.rows)
+        : { col: 1, row: 1 };
+      const steps = wheelAcc.consume(ev.deltaY, ev.deltaMode, term.rows);
+      const seq = wheelReportSequence({
+        steps,
+        col,
+        row,
+        mouseMode,
+        sgrMouse: mouseEncoding === "sgr",
+        altScreen,
+        appCursor: term.modes.applicationCursorKeysMode,
+        shiftKey: ev.shiftKey,
+        altKey: ev.altKey,
+        ctrlKey: ev.ctrlKey,
+      });
+      if (seq === null) return true;
+      if (seq) writer.send(seq);
+      ev.preventDefault();
+      ev.stopPropagation();
+      return false;
+    });
     const onPaste = (e: ClipboardEvent) => {
       if (e.clipboardData && !pasteHasText(Array.from(e.clipboardData.types))) {
         e.preventDefault();
         e.stopPropagation();
-        api.terminalWrite(taskId, "\x16").catch(() => {});
+        writer.send("\x16");
       }
     };
     // Capture phase on the outer element runs before xterm's own paste handler.
@@ -125,7 +180,8 @@ export function TerminalPanel({ task, onRunningChange, standalone = false, build
       runningChange.current(taskId, false);
     }).then(u => (disposed ? u() : unlisten.push(u)));
 
-    const input = term.onData(data => { api.terminalWrite(taskId, data).catch(() => { /* shell gone; exit event explains */ }); });
+    const input = term.onData(data => { writer.send(data); });
+    const binary = term.onBinary(data => { writer.send(data); });
     const resized = term.onResize(({ cols, rows }) => { api.terminalResize(taskId, cols, rows).catch(() => {}); });
 
     setStatus("connecting");
@@ -152,8 +208,13 @@ export function TerminalPanel({ task, onRunningChange, standalone = false, build
 
     return () => {
       disposed = true;
+      writer.dispose();
       observer.disconnect();
+      decset.dispose();
+      decrst.dispose();
+      ris.dispose();
       input.dispose();
+      binary.dispose();
       resized.dispose();
       unlisten.forEach(u => u());
       fitRef.current = null;

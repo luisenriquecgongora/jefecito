@@ -232,3 +232,77 @@ test("OpenCode and Grok start, take a first prompt and resume", async () => {
   assert.equal(m.resumeCommand("grok"), "grok --continue");
   assert.equal(m.resumeCommand("grok", "1234-abcd"), "grok --resume 1234-abcd");
 });
+
+test("wheel accumulator handles smooth trackpad deltas, notched ticks and direction flips", async () => {
+  const { createWheelAccumulator } = await import("../src/terminalState.ts");
+  const acc = createWheelAccumulator(32, 6);
+  // Small trackpad events (< 50px) accumulate instead of being swallowed like xterm 6.0.0.
+  assert.equal(acc.consume(-12, 0, 30), 0);
+  assert.equal(acc.consume(-12, 0, 30), 0);
+  assert.equal(acc.consume(-12, 0, 30), -1);
+  // Reversing direction drops leftover negative remainder immediately.
+  assert.equal(acc.consume(32, 0, 30), 1);
+  // Notched Windows wheel tick (100px) yields 3 steps, and large bursts cap at 6.
+  assert.equal(acc.consume(100, 0, 30), 3);
+  assert.equal(acc.consume(500, 0, 30), 6);
+  // Line and page delta modes.
+  assert.equal(acc.consume(-2, 1, 30), -2);
+  assert.equal(acc.consume(1, 2, 24), 6, "page scroll is capped at maxSteps");
+});
+
+test("wheel report sequences match OpenCode SGR mouse mode, alt-screen arrows and normal scrollback", async () => {
+  const { wheelCellCoords, wheelReportSequence } = await import("../src/terminalState.ts");
+  // Normal buffer with mouse off -> null so xterm Viewport scrolls locally (Claude / shell).
+  assert.equal(
+    wheelReportSequence({ steps: -3, col: 10, row: 5, mouseMode: "none", sgrMouse: false, altScreen: false, appCursor: false }),
+    null,
+  );
+  // OpenCode: ANY mouse mode + SGR 1006 -> emits one SGR wheel report per step.
+  assert.equal(
+    wheelReportSequence({ steps: -2, col: 15, row: 8, mouseMode: "any", sgrMouse: true, altScreen: true, appCursor: false }),
+    "\x1b[<64;15;8M\x1b[<64;15;8M",
+  );
+  assert.equal(
+    wheelReportSequence({ steps: 1, col: 15, row: 8, mouseMode: "any", sgrMouse: true, altScreen: true, appCursor: false, ctrlKey: true }),
+    "\x1b[<81;15;8M",
+  );
+  // Alt screen without mouse capture -> Up/Down cursor keys respecting DECCKM.
+  assert.equal(
+    wheelReportSequence({ steps: -2, col: 1, row: 1, mouseMode: "none", sgrMouse: false, altScreen: true, appCursor: false }),
+    "\x1b[A\x1b[A",
+  );
+  assert.equal(
+    wheelReportSequence({ steps: 1, col: 1, row: 1, mouseMode: "none", sgrMouse: false, altScreen: true, appCursor: true }),
+    "\x1bOB",
+  );
+  // Sub-step accumulation returns "" (swallow DOM wheel without emitting yet).
+  assert.equal(
+    wheelReportSequence({ steps: 0, col: 5, row: 5, mouseMode: "any", sgrMouse: true, altScreen: true, appCursor: false }),
+    "",
+  );
+  // Coordinates clamp to 1..cols / 1..rows.
+  assert.deepEqual(wheelCellCoords(150, 60, { left: 100, top: 20, width: 200, height: 100 }, 80, 25), { col: 21, row: 11 });
+  assert.deepEqual(wheelCellCoords(0, 0, { left: 100, top: 20, width: 200, height: 100 }, 80, 25), { col: 1, row: 1 });
+  assert.deepEqual(wheelCellCoords(999, 999, { left: 100, top: 20, width: 200, height: 100 }, 80, 25), { col: 80, row: 25 });
+});
+
+test("terminal writer serializes async writes and coalesces queued ?1003h motion packets", async () => {
+  const { createTerminalWriter } = await import("../src/terminalState.ts");
+  const sent: string[] = [];
+  const gates: Array<() => void> = [];
+  const writer = createTerminalWriter(data => new Promise<void>(resolve => {
+    sent.push(data);
+    gates.push(resolve);
+  }));
+  writer.send("\x1b[<35;1;1M"); // in-flight immediately
+  writer.send("\x1b[<35;2;2M"); // queued motion
+  writer.send("\x1b[<35;3;3M"); // replaces previous queued motion
+  writer.send("\x1b[<64;3;3M"); // wheel up MUST NOT be dropped
+  writer.send("a");             // keystroke MUST stay in order
+  assert.deepEqual(sent, ["\x1b[<35;1;1M"]);
+  gates.shift()!();
+  await new Promise(r => setTimeout(r, 0));
+  assert.deepEqual(sent, ["\x1b[<35;1;1M", "\x1b[<35;3;3M\x1b[<64;3;3Ma"]);
+  gates.shift()!();
+  writer.dispose();
+});

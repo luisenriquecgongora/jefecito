@@ -291,7 +291,7 @@ impl Daemon {
         if let Some(s) = map.get(&r.task_id) {
             let _ = s.master.resize(size(r.cols, r.rows));
             let sb = s.scrollback.lock().map_err(|e| e.to_string())?;
-            return Ok(json!({"taskId": r.task_id, "cwd": s.cwd, "shell": s.shell, "data": sb.data, "end": sb.total, "started": false}));
+            return Ok(json!({"taskId": r.task_id, "cwd": s.cwd, "shell": s.shell, "data": sb.snapshot_data(), "end": sb.total, "started": false}));
         }
         let argv = r.argv.clone();
         if argv.is_empty() {

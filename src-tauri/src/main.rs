@@ -346,18 +346,18 @@ async fn terminal_open(task_id: String, cols: u16, rows: u16) -> Result<terminal
 }
 
 #[tauri::command]
-fn terminal_write(task_id: String, data: String) -> Result<(), ApiError> {
-    terminal::write(&task_id, &data).map_err(Into::into)
+async fn terminal_write(task_id: String, data: String) -> Result<(), ApiError> {
+    run_blocking(move || terminal::write(&task_id, &data).map_err(Into::into)).await
 }
 
 #[tauri::command]
-fn terminal_resize(task_id: String, cols: u16, rows: u16) -> Result<(), ApiError> {
-    terminal::resize(&task_id, cols, rows).map_err(Into::into)
+async fn terminal_resize(task_id: String, cols: u16, rows: u16) -> Result<(), ApiError> {
+    run_blocking(move || terminal::resize(&task_id, cols, rows).map_err(Into::into)).await
 }
 
 #[tauri::command]
-fn terminal_close(task_id: String) -> Result<bool, ApiError> {
-    terminal::close(&task_id).map_err(Into::into)
+async fn terminal_close(task_id: String) -> Result<bool, ApiError> {
+    run_blocking(move || terminal::close(&task_id).map_err(Into::into)).await
 }
 
 /// Shows a ticket's terminal in its own window (focusing it if already open). The window loads

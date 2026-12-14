@@ -107,7 +107,7 @@ export function hitTestFloors(
 export function computeFitCamera(
   viewportW: number,
   viewportH: number,
-  floors: readonly OfficeFloor[],
+  floors: readonly Pick<OfficeFloor, "y" | "width" | "depth">[],
 ): IsoCamera {
   if (floors.length === 0) {
     return { originX: viewportW / 2, originY: viewportH / 2, scale: 26 };

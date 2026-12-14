@@ -82,7 +82,7 @@ export const BOARD_PRESETS: BoardPreset[] = [
       col("cancelled", "Dropped", "#8B949E", "Won't do.", { isCancelled: true }),
     ]),
     workflow: "fast_prototype",
-    disabledFeatures: ["epics", "plan"],
+    disabledFeatures: ["epics"],
     terminalPreviewLines: 2,
   },
   {

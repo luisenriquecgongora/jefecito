@@ -57,6 +57,7 @@ import { RestoreTerminalsDialog } from "./RestoreTerminalsDialog";
 import { AiUsagePanel } from "./AiUsagePanel";
 import { parseUsageScope, SessionUsage, summarizeUsage, USAGE_SCOPE_KEY, UsageScope } from "./aiUsage";
 import { byIdMap, CARD_KINDS, CardKind, filterByKind, filterTopLevel, loadShowKinds, loadTopLevelOnly, parentLabel, saveShowKinds, saveTopLevelOnly, SHOW_ALL, ShowKinds, subtasksOf } from "./cardFilter";
+import { applyCardMove, computeColumnOrder, dropSide } from "./cardOrder";
 import { cardChips, chipForTab, ensureBaseline, markSeen, readSeen } from "./ticketChips";
 import { buildLatestUpdates, COPY_MODE_INFO, copyModeTooltip, formatRelativeTime, formatTaskCopyText, isCommitLinkedToTask } from "./ticketUpdates";
 import { ColumnMigrationItem, computeColumnMigrations, moveWorkflowStatus, normalizeWorkflowStatuses } from "./workflowMigration";
@@ -337,6 +338,8 @@ export default function App() {
   const [dragTabId, setDragTabId] = useState<string | null>(null);
   const [dragOverTab, setDragOverTab] = useState<{ id: string; side: "left" | "right" } | null>(null);
   const [dragOverCol, setDragOverCol] = useState<string | null>(null);
+  /** Card a task is hovering over while dragging: an insertion line is drawn on that edge. */
+  const [dragOverCard, setDragOverCard] = useState<{ id: string; side: "before" | "after" } | null>(null);
   /** Finished columns the person expanded with "Show all" (collapsed by default). */
   const [expandedDoneCols, setExpandedDoneCols] = useState<Record<string, boolean>>({});
   const [dragWorkflowRow, setDragWorkflowRow] = useState<number | null>(null);
@@ -936,6 +939,32 @@ export default function App() {
     } catch (e: any) { setErr(String(e?.message || e)); }
   }
 
+  /**
+   * Drop a card into a column at a precise spot (a card edge or the end) and
+   * save the column's manual order. Handles a status change too, so dropping a
+   * card between cards in another column moves and positions it in one gesture.
+   */
+  async function moveCard(targetStatus: string, draggedId: string, targetId?: string, side: "before" | "after" = "after") {
+    const dragged = projectTasks.find(t => t.id === draggedId) ?? tasks.find(t => t.id === draggedId);
+    if (!dragged) return;
+    const pid = dragged.projectId || activeProject?.id;
+    if (!pid) return;
+    // Destination column order from the full project list so cards hidden by a
+    // filter keep their relative spot instead of being shoved to the top.
+    const ordered = computeColumnOrder(projectTasks, targetStatus, draggedId, targetId, side);
+    if (!ordered) return;
+    const statusChanged = dragged.status !== targetStatus;
+    const ts = new Date().toISOString();
+    // Optimistic: move the card in both filtered and full lists so rapid drags stay in sync.
+    setTasks(prev => applyCardMove(prev, targetStatus, draggedId, targetId, side, ordered, ts));
+    setAllProjectTasks(prev => applyCardMove(prev, targetStatus, draggedId, targetId, side, ordered, ts));
+    try {
+      if (statusChanged) await api.updateTask(draggedId, { status: targetStatus });
+      await api.reorderTasks(pid, targetStatus, ordered);
+      await refresh(selectedId);
+    } catch (e: any) { setErr(String(e?.message || e)); }
+  }
+
   function moveTaskProject(id: string, nextProjectId: string) {
     const dest = projects.find(x => x.id === nextProjectId);
     // Defer state/DB mutation off WebView2's native <select> change tick so the popup HWND closes cleanly
@@ -1529,17 +1558,21 @@ export default function App() {
               const renderCols = orphan.length ? [...cols, "__orphan__"] : cols;
               const isBoardView = layout === "board" && (scope === "tasks" || scope === "now");
               const empty = visible.length === 0 && !isBoardView;
+              // Cards can be dropped between each other to set a column's manual order,
+              // except inside epic swimlanes where columns are per-lane (status only).
+              const canReorderCards = groupBy !== "epic";
 
               const renderCard = (t: Task, isOrphan: boolean) => (
                 <div
                   key={t.id}
                   data-task-id={t.id}
-                  className={`card ${selectedId===t.id?"selected":""} ${multiIds.includes(t.id)?"multi":""} ${dragId===t.id?"dragging":""}`}
+                  className={`card ${selectedId===t.id?"selected":""} ${multiIds.includes(t.id)?"multi":""} ${dragId===t.id?"dragging":""} ${canReorderCards && dragId && dragOverCard?.id===t.id ? (dragOverCard.side==="before"?"drop-before":"drop-after") : ""}`}
                   draggable
                   onDragStart={e => {
                     activeDragRef.current = { type: "task", id: t.id };
                     setDragId(t.id);
                     setDragCol(null);
+                    setDragOverCard(null);
                     e.dataTransfer.setData("text/task-id", t.id);
                     e.dataTransfer.setData("text/plain", t.id);
                     e.dataTransfer.effectAllowed = "move";
@@ -1548,12 +1581,34 @@ export default function App() {
                     activeDragRef.current = { type: null, id: null };
                     setDragId(null);
                     setDragOverCol(null);
+                    setDragOverCard(null);
                   }}
                   onDragOver={e => {
-                    if (!isOrphan) {
-                      e.preventDefault();
-                      e.dataTransfer.dropEffect = "move";
-                    }
+                    if (isOrphan) return;
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = "move";
+                    if (!canReorderCards || activeDragRef.current.type !== "task" || activeDragRef.current.id === t.id) return;
+                    e.stopPropagation();
+                    const side = dropSide(e.clientY, e.currentTarget.getBoundingClientRect());
+                    if (dragOverCard?.id !== t.id || dragOverCard?.side !== side) setDragOverCard({ id: t.id, side });
+                  }}
+                  onDragLeave={e => {
+                    if (e.currentTarget === e.target && dragOverCard?.id === t.id) setDragOverCard(null);
+                  }}
+                  onDrop={async e => {
+                    if (!canReorderCards || isOrphan) return;
+                    const rawPlain = e.dataTransfer.getData("text/plain");
+                    if (activeDragRef.current.type === "col" || rawPlain?.startsWith("jefecito-col:")) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const draggedId = activeDragRef.current.type === "task" ? activeDragRef.current.id : (e.dataTransfer.getData("text/task-id") || dragId || rawPlain);
+                    const side = dragOverCard?.id === t.id ? dragOverCard.side : dropSide(e.clientY, e.currentTarget.getBoundingClientRect());
+                    activeDragRef.current = { type: null, id: null };
+                    setDragId(null);
+                    setDragCol(null);
+                    setDragOverCard(null);
+                    setDragOverCol(null);
+                    if (draggedId) await moveCard(t.status, draggedId, t.id, side);
                   }}
                   onClick={e => {
                     if (e.ctrlKey || e.metaKey) { setMultiIds(m => toggleSelected(m, t.id, selectedId)); setMultiAnchor(t.id); return; }
@@ -1887,6 +1942,7 @@ export default function App() {
                         e.preventDefault();
                         e.dataTransfer.dropEffect = "move";
                       }
+                      if (dragOverCard) setDragOverCard(null);
                     }}
                     onDragEnter={e => {
                       if (!isOrphan) {
@@ -1911,11 +1967,9 @@ export default function App() {
                         activeDragRef.current = { type: null, id: null };
                         setDragId(null);
                         setDragCol(null);
-                        const curTask = tasks.find(t => t.id === taskId);
-                        if (curTask && curTask.status === status) return;
-                        // Optimistic local state update for instant card movement
-                        setTasks(prev => prev.map(t => t.id === taskId ? { ...t, status: status as any, updatedAt: new Date().toISOString() } : t));
-                        await patch(taskId, { status });
+                        setDragOverCard(null);
+                        // Dropped on the column body (not on a card): append to the end.
+                        await moveCard(status, taskId);
                         return;
                       }
 

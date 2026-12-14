@@ -78,6 +78,8 @@ export interface Task {
   parentId?: string | null;
   /** Order among siblings. */
   position?: number;
+  /** Manual order of the card inside its board column (0 = never reordered). */
+  boardPosition?: number;
   /** Children not cancelled, and how many of them are done (calculated). */
   childCount?: number;
   childDone?: number;

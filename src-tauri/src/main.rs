@@ -63,6 +63,11 @@ async fn update_task(id: String, patch: TaskPatch) -> Result<Option<Task>, ApiEr
 }
 
 #[tauri::command]
+async fn reorder_tasks(project_id: String, status: String, ordered_ids: Vec<String>) -> Result<(), ApiError> {
+    run_blocking(move || db::reorder_tasks(&project_id, &status, &ordered_ids).map_err(Into::into)).await
+}
+
+#[tauri::command]
 async fn get_task_plan(task_id: String) -> Result<Option<TaskPlan>, ApiError> {
     run_blocking(move || db::get_task_plan(&task_id).map_err(Into::into)).await
 }
@@ -617,6 +622,7 @@ fn main() {
             create_task,
             create_tasks_bulk,
             update_task,
+            reorder_tasks,
             add_task_note,
             get_task_plan,
             set_task_plan,

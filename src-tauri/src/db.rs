@@ -159,6 +159,9 @@ pub struct Task {
     /// Order among siblings.
     #[serde(default)]
     pub position: i64,
+    /// Manual order of the card inside its board column (0 = never reordered).
+    #[serde(default)]
+    pub board_position: i64,
     /// Children not in a cancelled status (progress denominator).
     #[serde(default)]
     pub child_count: i64,
@@ -602,6 +605,7 @@ fn init(conn: &Connection) -> SqlResult<()> {
     let tcols: Vec<String> = conn.prepare("PRAGMA table_info(tasks)")?.query_map([], |r| r.get(1))?.collect::<Result<Vec<_>,_>>()?;
     if !tcols.iter().any(|c| c=="parent_id") { conn.execute("ALTER TABLE tasks ADD COLUMN parent_id TEXT", [])?; }
     if !tcols.iter().any(|c| c=="position") { conn.execute("ALTER TABLE tasks ADD COLUMN position INTEGER NOT NULL DEFAULT 0", [])?; }
+    if !tcols.iter().any(|c| c=="board_position") { conn.execute("ALTER TABLE tasks ADD COLUMN board_position INTEGER NOT NULL DEFAULT 0", [])?; }
     if !tcols.iter().any(|c| c=="archived_at") { conn.execute("ALTER TABLE tasks ADD COLUMN archived_at TEXT", [])?; }
     conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_id)", [])?;
     conn.execute_batch(
@@ -737,6 +741,7 @@ fn row_to_task(row: &Row<'_>) -> SqlResult<Task> {
         completed_at: row.get("completed_at")?,
         parent_id: row.get::<_, Option<String>>("parent_id")?.filter(|p| !p.is_empty()),
         position: row.get("position")?,
+        board_position: row.get("board_position").unwrap_or(0),
         child_count: row.get("child_count").unwrap_or(0),
         child_done: row.get("child_done").unwrap_or(0),
         archived_at: row.get("archived_at").unwrap_or(None),
@@ -967,6 +972,7 @@ pub fn list_tasks(status: Option<String>, repo: Option<String>, q: Option<String
         p.push(Box::new(like));
     }
     sql.push_str(" ORDER BY CASE status WHEN 'in_progress' THEN 0 WHEN 'ready' THEN 1 WHEN 'review' THEN 2 WHEN 'blocked' THEN 3 WHEN 'backlog' THEN 4 WHEN 'done' THEN 5 ELSE 6 END, ");
+    sql.push_str("t.board_position, ");
     sql.push_str(PRIORITY_ORDER_SQL);
     sql.push_str(", updated_at DESC");
     let mut stmt = conn.prepare(&sql)?;
@@ -1306,8 +1312,9 @@ pub fn update_task(id: &str, patch: TaskPatch, actor: &str, harness: &str) -> Sq
         // Parent and children must share a project: moving detaches both directions.
         conn.execute("UPDATE tasks SET parent_id=NULL WHERE id=?1 OR parent_id=?1", params![id])?;
     }
+    let board_position = if from_status != status || project_id != existing.project_id { 0 } else { existing.board_position };
     conn.execute(
-        "UPDATE tasks SET project_id=?1,title=?2,description=?3,status=?4,priority=?5,kind=?6,repo_path=?7,branch=?8,owner=?9,source_harness=?10,session_id=?11,acceptance=?12,notes=?13,claimed_by=?14,lease_expires_at=?15,updated_at=?16,started_at=?17,completed_at=?18 WHERE id=?19",
+        "UPDATE tasks SET project_id=?1,title=?2,description=?3,status=?4,priority=?5,kind=?6,repo_path=?7,branch=?8,owner=?9,source_harness=?10,session_id=?11,acceptance=?12,notes=?13,claimed_by=?14,lease_expires_at=?15,updated_at=?16,started_at=?17,completed_at=?18,board_position=?19 WHERE id=?20",
         params![
             project_id,
             title,
@@ -1327,6 +1334,7 @@ pub fn update_task(id: &str, patch: TaskPatch, actor: &str, harness: &str) -> Sq
             ts,
             started_at,
             completed_at,
+            board_position,
             id
         ],
     )?;
@@ -1703,6 +1711,22 @@ pub fn reorder_projects(project_ids: &[String]) -> SqlResult<Vec<Project>> {
     }
     tx.commit()?;
     list_projects()
+}
+
+/// Save the manual top-to-bottom order of the cards in one board column.
+/// `ordered_ids` are that column's tickets; positions are assigned 0..n so the
+/// board keeps the order a person dragged them into (see `list_tasks`).
+pub fn reorder_tasks(project_id: &str, status: &str, ordered_ids: &[String]) -> SqlResult<()> {
+    let mut conn = open()?;
+    let tx = conn.transaction()?;
+    for (i, id) in ordered_ids.iter().enumerate() {
+        tx.execute(
+            "UPDATE tasks SET board_position=?1 WHERE id=?2 AND project_id=?3 AND status=?4",
+            params![i as i64, id, project_id, status],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
 }
 
 pub fn create_project(input: ProjectInput) -> SqlResult<Project> {
@@ -2472,6 +2496,65 @@ mod tests {
             assert_eq!(events[0].event_type, "updated");
             assert!(events[0].note.contains("priority: normal -> urgent"));
             assert!(events[0].note.contains("branch: feat/JEF-123-updates"));
+        });
+    }
+
+    #[test]
+    fn reorder_tasks_saves_column_order_and_listing_follows_it() {
+        with_temp_db("reorder_tasks", || {
+            let mk = |title: &str, status: &str| create_task(
+                TaskInput {
+                    project_id: None,
+                    title: title.into(),
+                    description: None,
+                    status: Some(status.into()),
+                    priority: None,
+                    kind: None,
+                    repo_path: None,
+                    branch: None,
+                    owner: None,
+                    source_harness: None,
+                    session_id: None,
+                    acceptance: None,
+                    notes: None,
+                    parent_id: None,
+                },
+                "user",
+                "ui",
+            ).expect("create task");
+            let a = mk("Alpha", "backlog");
+            let b = mk("Bravo", "backlog");
+            let c = mk("Charlie", "backlog");
+            let pid = a.project_id.clone();
+
+            // Dragged order: Charlie, Alpha, Bravo.
+            let order = vec![c.id.clone(), a.id.clone(), b.id.clone()];
+            reorder_tasks(&pid, "backlog", &order).expect("reorder");
+
+            let backlog = |pid: &str| -> Vec<String> {
+                list_tasks(None, None, None, Some(pid.to_string()))
+                    .expect("list")
+                    .into_iter()
+                    .filter(|t| t.status == "backlog")
+                    .map(|t| t.id)
+                    .collect()
+            };
+            assert_eq!(backlog(&pid), order, "board keeps the dragged order");
+
+            // Reordering a different column must not disturb this one.
+            reorder_tasks(&pid, "ready", &[]).expect("reorder empty");
+            assert_eq!(backlog(&pid), order, "other columns are independent");
+
+            // Moving a reordered ticket to another column resets its stale board_position.
+            let moved = update_task(
+                &b.id,
+                TaskPatch { status: Some("ready".into()), ..Default::default() },
+                "user",
+                "ui",
+            )
+            .expect("move")
+            .expect("task exists");
+            assert_eq!(moved.board_position, 0, "moving to a new column clears the old column index");
         });
     }
 

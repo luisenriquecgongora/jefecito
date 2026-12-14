@@ -7,6 +7,9 @@ export const api = {
   createTask: (input: Partial<Task> & { title: string }) => invoke<Task>("create_task", { input }),
   createTasksBulk: (inputs: Array<Partial<Task> & { title: string }>) => invoke<Task[]>("create_tasks_bulk", { inputs }),
   updateTask: (id: string, patch: Partial<Task>) => invoke<Task | null>("update_task", { id, patch }),
+  /** Save the manual top-to-bottom order of one board column's cards. */
+  reorderTasks: (projectId: string, status: string, orderedIds: string[]) =>
+    invoke<void>("reorder_tasks", { projectId, status, orderedIds }),
   addTaskNote: (id: string, note: string, append = true, actor = "user", harness = "ui") =>
     invoke<Task | null>("add_task_note", { id, note, append, actor, harness }),
   getTaskPlan: (taskId: string) => invoke<TaskPlan | null>("get_task_plan", { taskId }),

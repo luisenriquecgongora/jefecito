@@ -84,6 +84,10 @@ export const api = {
   dataStamp: () => invoke<string>("data_stamp"),
   terminalTails: (lines: number) => invoke<Record<string, import("./terminalState").TerminalTail>>("terminal_tails", { lines }),
   listLocalModels: () => invoke<string[]>("list_local_models"),
+  listEmilianoModels: () => invoke<Array<{ name: string; size: string; source: string }>>("list_emiliano_models"),
+  pullLocalModel: (model: string) => invoke<string>("pull_local_model", { model }),
+  explainSelection: (selection: string, context: string, taskTitle: string, model?: string) =>
+    invoke<{ explanation: string; model: string; provider: string }>("explain_selection", { selection, context, taskTitle, model }),
   setProjectBoard: (id: string, preset: string, disabledFeatures: string[]) => invoke<import("./types").Project | null>("set_project_board", { id, preset, disabledFeatures }),
   setProjectTerminalPreview: (id: string, lines: number) => invoke<import("./types").Project | null>("set_project_terminal_preview", { id, lines }),
   openTerminalWindow: (taskId: string, title: string) => invoke<void>("open_terminal_window", { taskId, title }),

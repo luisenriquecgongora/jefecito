@@ -286,7 +286,18 @@ fn handle(mut req: tiny_http::Request, token: &str) {
                 Err(e) => json_resp(500, json!({"error":e.to_string()})),
             }
         }
-        (Method::Get, ["api","local-models"]) => json_resp(200, json!(crate::terminal::list_local_models())),
+        (Method::Get, ["api","local-models"]) => json_resp(200, json!(crate::terminal::list_emiliano_models())),
+        (Method::Post, ["api","explain"]) => {
+            let body = read_body(&mut req);
+            let sel = body.get("selection").and_then(|v| v.as_str()).unwrap_or("");
+            let ctx = body.get("context").and_then(|v| v.as_str()).unwrap_or("");
+            let title = body.get("taskTitle").and_then(|v| v.as_str()).unwrap_or("");
+            let model = body.get("model").and_then(|v| v.as_str());
+            match crate::terminal::explain_selection(sel, ctx, title, model) {
+                Ok(r) => json_resp(200, json!(r)),
+                Err(e) => json_resp(400, json!({"error": e})),
+            }
+        }
         (Method::Get, ["api","tasks", id, "plan-comments"]) => match db::list_plan_comments(id) {
             Ok(v) => json_resp(200, json!(v)),
             Err(e) => json_resp(500, json!({"error":e.to_string()})),

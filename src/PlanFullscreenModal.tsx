@@ -29,6 +29,7 @@ interface PlanFullscreenModalProps {
   onDeleteComment: (commentId: string) => Promise<void>;
   onSendToTerminal: () => Promise<void>;
   onCopyPrompt: () => Promise<void>;
+  onExplain?: (quote: string, context: string) => void;
 }
 
 function nearestHeadingText(root: HTMLElement, node: Node): string {
@@ -89,6 +90,7 @@ export function PlanFullscreenModal({
   onDeleteComment,
   onSendToTerminal,
   onCopyPrompt,
+  onExplain,
 }: PlanFullscreenModalProps) {
   const docWrapRef = useRef<HTMLDivElement>(null);
   const [showRail, setShowRail] = useState(true);
@@ -217,7 +219,25 @@ export function PlanFullscreenModal({
       </div>
 
       <div className={`plan-fullscreen-workspace ${showRail ? "with-rail" : ""}`}>
-        <div className="plan-fullscreen-body" onMouseUp={checkSelection} onScroll={() => pending && setPending(null)}>
+        <div
+          className="plan-fullscreen-body"
+          onMouseUp={checkSelection}
+          onContextMenu={e => {
+            if (!onExplain) return;
+            const root = docWrapRef.current;
+            const sel = window.getSelection();
+            if (!root || !sel || sel.isCollapsed || sel.rangeCount === 0) return;
+            const ctx = selectionContext(root, sel.getRangeAt(0));
+            if (!ctx) return;
+            e.preventDefault();
+            setPending({
+              ...ctx,
+              top: Math.max(54, e.clientY - 40),
+              left: Math.min(window.innerWidth - 260, Math.max(16, e.clientX)),
+            });
+          }}
+          onScroll={() => pending && setPending(null)}
+        >
           <div ref={docWrapRef} className="plan-fullscreen-doc-wrap">
             <PlanMarkdown
               className="markdown-body plan-fullscreen-doc"
@@ -231,7 +251,7 @@ export function PlanFullscreenModal({
               }}
             />
             <div className="muted" style={{ fontSize: 11, marginTop: 16 }}>
-              Updated {fmtDate(plan.updatedAt)} by {plan.updatedBy || "?"}/{plan.updatedHarness || "?"} · Highlight any text to add a comment
+              Updated {fmtDate(plan.updatedAt)} by {plan.updatedBy || "?"}/{plan.updatedHarness || "?"} · Highlight any text to add a comment or ask “What is this?”
             </div>
           </div>
         </div>
@@ -341,15 +361,34 @@ export function PlanFullscreenModal({
       </div>
 
       {pending && (
-        <button
-          type="button"
-          className="primary plan-selection-popover"
+        <div
+          className="plan-selection-popover-group"
           style={{ top: pending.top, left: pending.left }}
           onMouseDown={e => e.preventDefault()}
-          onClick={startCommentFromSelection}
         >
-          💬 + Comment
-        </button>
+          <button
+            type="button"
+            className="primary plan-selection-btn"
+            onClick={startCommentFromSelection}
+          >
+            💬 + Comment
+          </button>
+          {onExplain && (
+            <button
+              type="button"
+              className="ghost plan-selection-btn"
+              onClick={() => {
+                const p = pending;
+                setPending(null);
+                window.getSelection()?.removeAllRanges();
+                onExplain(p.quote, `${p.prefix}${p.quote}${p.suffix}`);
+              }}
+              title="Ask Emiliano's fast local model to explain this highlight"
+            >
+              💡 What is this?
+            </button>
+          )}
+        </div>
       )}
     </div>
   );

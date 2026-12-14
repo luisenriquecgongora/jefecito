@@ -1618,3 +1618,10 @@ button.pr-chip:hover { filter: brightness(.95); text-decoration: underline; }
 .office-fallback { padding: 18px; overflow: auto; height: 100%; }
 .office-fallback-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
 .office-fallback-floor { padding: 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); }
+
+/* Highlight selection toolbar & "What is this?" Emiliano local explainer */
+.plan-selection-popover-group { position: fixed; z-index: 88; display: inline-flex; align-items: center; gap: 4px; padding: 3px; background: var(--panel); border: 1px solid var(--border-strong); border-radius: 7px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28); }
+.plan-selection-btn { font-size: 11px; padding: 4px 9px; white-space: nowrap; }
+.explain-modal { width: min(540px, calc(100vw - 24px)); padding: 14px 16px; }
+.explain-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.explain-text { font-size: 13px; line-height: 1.55; white-space: pre-wrap; color: var(--text); }

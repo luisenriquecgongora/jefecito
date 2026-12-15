@@ -3135,11 +3135,11 @@ export default function App() {
             onDragOver={e => { if (feat("screens")) e.preventDefault(); }}
             onDrop={e => { if (!feat("screens")) return; const files = imageFiles(e.dataTransfer.items); if (files.length) { e.preventDefault(); addNewTaskImages(files); } }}
           >
-            <div style={{padding:"12px 16px", borderBottom:"1px solid var(--border)", fontWeight:600, display:"flex", justifyContent:"space-between", alignItems:"center"}}>
+            <div style={{padding:"12px 16px", borderBottom:"1px solid var(--border)", fontWeight:600, display:"flex", justifyContent:"space-between", alignItems:"center", flexShrink:0}}>
               <span>New task</span>
               <span className="pill">{activeProject?.name || "Project"}</span>
             </div>
-            <div style={{padding:16, display:"grid", gap:10}}>
+            <div style={{padding:16, display:"grid", gap:10, overflowY:"auto", minHeight:0, flex:1}}>
               <div className="field"><label>Title</label><input id="quick-title" autoFocus value={newTitle} onChange={e=>setNewTitle(e.target.value)} onKeyDown={e=>e.key==="Enter"&&createTask()} placeholder="Task title..." /></div>
               <div className="field">
                 <label>Description <span style={{color:"var(--muted)", fontWeight:400}}>(optional · Ctrl+Enter to create)</span></label>
@@ -3276,7 +3276,8 @@ export default function App() {
                   </div>
                 )}
               </div>
-              <div style={{display:"flex", gap:8, justifyContent:"flex-end", alignItems:"center", marginTop:4}}>
+            </div>
+            <div style={{display:"flex", gap:8, justifyContent:"flex-end", alignItems:"center", padding:"10px 16px", borderTop:"1px solid var(--border)", background:"var(--panel)", flexShrink:0}}>
                 {hasDraftText({ title: newTitle, description: newDescription, acceptance: newAcceptance }) && (
                   <>
                     <span style={{fontSize:11, color:"var(--muted)"}} title="Unsent text is kept if you close this window">Draft saved</span>
@@ -3289,7 +3290,6 @@ export default function App() {
                 </label>
                 <button className="ghost" onClick={()=>setShowNewTask(false)}>Cancel</button>
                 <button className="primary" onClick={createTask}>Create task</button>
-              </div>
             </div>
           </div>
         </div>

@@ -86,6 +86,8 @@ export class OfficeSceneController implements OfficeRenderer {
   private hoveredCrateId: string | null = null;
   private hoveredCrateTaskId: string | null = null;
   private crateHits: CrateHit[] = [];
+  /** Workers currently walking into the Factory wing — deferred until after the Factory slab & belts render! */
+  private deferredFactoryWalkers: Array<{ desk: OfficeDesk; floor: OfficeFloor }> = [];
   private lastReportedCrateId: string | null = null;
   private bubbleHits: Array<{ desk: OfficeDesk; floor: OfficeFloor; x: number; y: number; w: number; h: number }> = [];
   /** Cached screenshot thumbnails for dominant floating photo bubbles above characters' heads. */
@@ -259,7 +261,8 @@ export class OfficeSceneController implements OfficeRenderer {
         const lead = sorted[0];
         const sig = sorted.map(c => `${c.repo}@${c.stationIndex}`).join("|");
         const worldX = offsetX + lead.x;
-        const worldZ = lead.z;
+        // Stand neatly on the Factory floor aisle right in front of the conveyor belt (not inside the belt frame!)
+        const worldZ = lead.z + 0.72;
         const stateKey = `${fl.projectId}:${taskId}`;
         const prev = this.prevCrateState.get(stateKey);
         this.prevCrateState.set(stateKey, { sig, x: worldX, z: worldZ });
@@ -618,6 +621,32 @@ export class OfficeSceneController implements OfficeRenderer {
       drawBox(ctx, cam, -hw + 0.96, y + 0.76, -hd + 4.05, 0.06, 0.42, 0.52, Math.floor(t * 2) % 2 === 0 ? "#22D3EE" : "#F472B6");
       drawBox(ctx, cam, -hw + 0.96, y + 0.56, -hd + 4.05, 0.16, 0.08, 0.54, "#F59E0B");
 
+      // Recently archived workers hanging out in the Kitchen / Arcade Lounge (never occupying desks!)
+      const leavingIds = new Set(this.leavingAgents.map(l => l.desk.taskId));
+      for (const guest of floor.lounge || []) {
+        if (leavingIds.has(guest.taskId)) continue;
+        const p = t + hashPhase(guest.taskId);
+        const gx = -hw + 1.32;
+        const gz = guest.spot === "coffee" ? -hd + 1.95 : guest.spot === "arcade" ? -hd + 4.05 : -hd + 3.0;
+        const bounce = Math.abs(Math.sin(p * (guest.spot === "arcade" ? 4.5 : 2.0))) * 0.05;
+        const gy = y + 0.52 + bounce;
+        const pers = guest.persona;
+        drawBox(ctx, cam, gx - 0.12, y + 0.02, gz, 0.16, 0.48, 0.18, "#1E293B");
+        drawBox(ctx, cam, gx + 0.12, y + 0.02, gz, 0.16, 0.48, 0.18, "#1E293B");
+        drawBox(ctx, cam, gx, gy, gz, 0.48, 0.52, 0.28, pers.outfit, outline);
+        drawBox(ctx, cam, gx, gy + 0.52, gz, 0.42, 0.38, 0.4, pers.skin, outline);
+        if (guest.spot === "coffee") {
+          drawBox(ctx, cam, gx - 0.26, gy + 0.24, gz - 0.12, 0.14, 0.16, 0.14, "#F8FAFC", "#92400E");
+        }
+        const iconPt = isoProject(gx, gy + 1.25, gz, cam);
+        ctx.save();
+        ctx.font = `700 ${Math.max(10, Math.min(13, Math.round(cam.scale * 0.4)))}px sans-serif`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(guest.spot === "coffee" ? "☕" : guest.spot === "arcade" ? "🎮" : "✨", iconPt.x, iconPt.y);
+        ctx.restore();
+      }
+
       // Front-left office entrance/exit doorway mat (where workers arrive & depart)
       drawBox(ctx, cam, -hw + 1.15, y + 0.01, hd - 0.9, 1.25, 0.04, 0.85, this.dark ? "#334155" : "#C4B5A0", outline);
     }
@@ -693,7 +722,14 @@ export class OfficeSceneController implements OfficeRenderer {
     ctx.restore();
   }
 
-  private drawDesk(desk: OfficeDesk, floor: OfficeFloor, floorY: number, t: number, detailed: boolean) {
+  private drawDesk(
+    desk: OfficeDesk,
+    floor: OfficeFloor,
+    floorY: number,
+    t: number,
+    detailed: boolean,
+    phase: "office" | "factory-walker" = "office",
+  ) {
     const ctx = this.ctx;
     const cam = this.cam;
     const dx = desk.x;
@@ -701,99 +737,106 @@ export class OfficeSceneController implements OfficeRenderer {
     const outline = this.dark ? "rgba(0,0,0,0.4)" : "rgba(31,35,40,0.22)";
     const isHovered = this.hoveredDeskId === desk.taskId;
     const isSelected = this.selectedDeskId === desk.taskId;
-
-    // Selected ticket spotlight ring (persistent while ticket is open!) + hover ring
-    if (isSelected) {
-      const pulse = 0.08 * Math.sin(t * 5);
-      const outer = floorFootprintPoly(2.55 + pulse, 2.45 + pulse, floorY + 0.02, cam);
-      const inner = floorFootprintPoly(2.25, 2.15, floorY + 0.03, cam);
-      const offset = isoProject(dx, floorY + 0.02, dz, cam);
-      const origin = isoProject(0, floorY + 0.02, 0, cam);
-      const shift = (poly: Array<{ x: number; y: number }>) =>
-        poly.map(p => ({ x: p.x + (offset.x - origin.x), y: p.y + (offset.y - origin.y) }));
-      fillPoly(ctx, shift(outer), "rgba(234, 106, 53, 0.14)", "#FDBA74");
-      fillPoly(ctx, shift(inner), "rgba(234, 106, 53, 0.28)", "#EA6A35");
-    } else if (isHovered) {
-      const poly = floorFootprintPoly(2.2, 2.1, floorY + 0.02, cam);
-      const offset = isoProject(dx, floorY + 0.02, dz, cam);
-      const origin = isoProject(0, floorY + 0.02, 0, cam);
-      const shifted = poly.map(p => ({ x: p.x + (offset.x - origin.x), y: p.y + (offset.y - origin.y) }));
-      fillPoly(ctx, shifted, "rgba(234, 106, 53, 0.18)", "#EA6A35");
-    }
-
-    const deskTop = this.dark ? "#6B523F" : "#C59B6D";
-    const deskLeg = this.dark ? "#334155" : "#64748B";
-    const chair = this.dark ? "#374151" : "#475569";
-
-    // Desk legs + tabletop (legs skipped at very low zoom for crisp speed)
-    if (detailed) {
-      drawBox(ctx, cam, dx - 0.78, floorY, dz - 0.5, 0.1, 0.7, 0.1, deskLeg);
-      drawBox(ctx, cam, dx + 0.78, floorY, dz - 0.5, 0.1, 0.7, 0.1, deskLeg);
-      drawBox(ctx, cam, dx - 0.78, floorY, dz + 0.2, 0.1, 0.7, 0.1, deskLeg);
-      drawBox(ctx, cam, dx + 0.78, floorY, dz + 0.2, 0.1, 0.7, 0.1, deskLeg);
-    }
-    drawBox(ctx, cam, dx, floorY + 0.7, dz - 0.15, 1.8, 0.12, 0.92, deskTop, outline);
-
-    // Monitor + animated pixel code/terminal display
-    if (detailed) drawBox(ctx, cam, dx, floorY + 0.82, dz - 0.42, 0.22, 0.18, 0.12, "#1E293B");
-    drawBox(ctx, cam, dx, floorY + 0.98, dz - 0.42, 0.92, 0.56, 0.1, "#0F172A", outline);
     const act = desk.activity;
     const isRestingDone = Boolean(desk.done && !desk.occupied);
     const isActiveWork = desk.occupied && act.kind !== "idle" && act.kind !== "empty";
     const screenAccent = isRestingDone ? "#22C55E" : desk.occupied ? (act.color || stateColorHex(desk.state)) : "#1E293B";
-    drawBox(ctx, cam, dx, floorY + 1.04, dz - 0.36, 0.78, 0.42, 0.04, isActiveWork ? "#0B1220" : screenAccent);
-    if (detailed && isActiveWork) {
-      // Animated scrolling pixel code/command bars on the monitor screen
-      const p = t + hashPhase(desk.taskId);
-      const scrollStep = Math.floor(p * 6);
-      const topLeft = isoProject(dx - 0.34, floorY + 1.4, dz - 0.33, cam);
-      const topRight = isoProject(dx + 0.34, floorY + 1.4, dz - 0.33, cam);
-      const botLeft = isoProject(dx - 0.34, floorY + 1.07, dz - 0.33, cam);
-      ctx.save();
-      ctx.strokeStyle = screenAccent;
-      ctx.lineWidth = Math.max(1.5, cam.scale * 0.08);
-      for (let row = 0; row < 4; row++) {
-        const fracY = (row + 0.5) / 4;
-        const lx = topLeft.x + (botLeft.x - topLeft.x) * fracY;
-        const ly = topLeft.y + (botLeft.y - topLeft.y) * fracY;
-        const rx = topRight.x + (botLeft.x - topLeft.x) * fracY;
-        const ry = topRight.y + (botLeft.y - topLeft.y) * fracY;
-        const len = 0.28 + (((scrollStep + row * 3) % 5) / 5) * 0.62;
-        ctx.beginPath();
-        ctx.moveTo(lx, ly);
-        ctx.lineTo(lx + (rx - lx) * len, ly + (ry - ly) * len);
-        ctx.stroke();
-      }
-      // Blinking pixel cursor on the bottom-most bar
-      if (Math.floor(p * 4) % 2 === 0) {
-        ctx.fillStyle = "#F8FAFC";
-        ctx.fillRect(botLeft.x + 1, botLeft.y - 3, Math.max(2, cam.scale * 0.1), Math.max(2, cam.scale * 0.1));
-      }
-      ctx.restore();
-    }
+    const chair = this.dark ? "#374151" : "#475569";
 
-    // Signature dual monitor for OpenCode
-    if (detailed && desk.occupied && desk.avatar.accessory === "dual-screen") {
-      drawBox(ctx, cam, dx + 0.64, floorY + 0.96, dz - 0.3, 0.52, 0.44, 0.08, "#0F172A", outline);
-      drawBox(ctx, cam, dx + 0.64, floorY + 1.01, dz - 0.25, 0.42, 0.34, 0.04, screenAccent);
-    }
+    if (phase === "office") {
+      // Selected ticket spotlight ring (persistent while ticket is open!) + hover ring
+      if (isSelected) {
+        const pulse = 0.08 * Math.sin(t * 5);
+        const outer = floorFootprintPoly(2.55 + pulse, 2.45 + pulse, floorY + 0.02, cam);
+        const inner = floorFootprintPoly(2.25, 2.15, floorY + 0.03, cam);
+        const offset = isoProject(dx, floorY + 0.02, dz, cam);
+        const origin = isoProject(0, floorY + 0.02, 0, cam);
+        const shift = (poly: Array<{ x: number; y: number }>) =>
+          poly.map(p => ({ x: p.x + (offset.x - origin.x), y: p.y + (offset.y - origin.y) }));
+        fillPoly(ctx, shift(outer), "rgba(234, 106, 53, 0.14)", "#FDBA74");
+        fillPoly(ctx, shift(inner), "rgba(234, 106, 53, 0.28)", "#EA6A35");
+      } else if (isHovered) {
+        const poly = floorFootprintPoly(2.2, 2.1, floorY + 0.02, cam);
+        const offset = isoProject(dx, floorY + 0.02, dz, cam);
+        const origin = isoProject(0, floorY + 0.02, 0, cam);
+        const shifted = poly.map(p => ({ x: p.x + (offset.x - origin.x), y: p.y + (offset.y - origin.y) }));
+        fillPoly(ctx, shifted, "rgba(234, 106, 53, 0.18)", "#EA6A35");
+      }
 
-    // Keyboard & chair
-    if (detailed) {
-      drawBox(ctx, cam, dx, floorY + 0.82, dz + 0.04, 0.64, 0.05, 0.22, "#334155");
-      drawBox(ctx, cam, dx, floorY, dz + 0.68, 0.14, 0.44, 0.14, "#1E293B");
+      const deskTop = this.dark ? "#6B523F" : "#C59B6D";
+      const deskLeg = this.dark ? "#334155" : "#64748B";
+
+      // Desk legs + tabletop (legs skipped at very low zoom for crisp speed)
+      if (detailed) {
+        drawBox(ctx, cam, dx - 0.78, floorY, dz - 0.5, 0.1, 0.7, 0.1, deskLeg);
+        drawBox(ctx, cam, dx + 0.78, floorY, dz - 0.5, 0.1, 0.7, 0.1, deskLeg);
+        drawBox(ctx, cam, dx - 0.78, floorY, dz + 0.2, 0.1, 0.7, 0.1, deskLeg);
+        drawBox(ctx, cam, dx + 0.78, floorY, dz + 0.2, 0.1, 0.7, 0.1, deskLeg);
+      }
+      drawBox(ctx, cam, dx, floorY + 0.7, dz - 0.15, 1.8, 0.12, 0.92, deskTop, outline);
+
+      // Monitor + animated pixel code/terminal display
+      if (detailed) drawBox(ctx, cam, dx, floorY + 0.82, dz - 0.42, 0.22, 0.18, 0.12, "#1E293B");
+      drawBox(ctx, cam, dx, floorY + 0.98, dz - 0.42, 0.92, 0.56, 0.1, "#0F172A", outline);
+      drawBox(ctx, cam, dx, floorY + 1.04, dz - 0.36, 0.78, 0.42, 0.04, isActiveWork ? "#0B1220" : screenAccent);
+      if (detailed && isActiveWork) {
+        // Animated scrolling pixel code/command bars on the monitor screen
+        const p = t + hashPhase(desk.taskId);
+        const scrollStep = Math.floor(p * 6);
+        const topLeft = isoProject(dx - 0.34, floorY + 1.4, dz - 0.33, cam);
+        const topRight = isoProject(dx + 0.34, floorY + 1.4, dz - 0.33, cam);
+        const botLeft = isoProject(dx - 0.34, floorY + 1.07, dz - 0.33, cam);
+        ctx.save();
+        ctx.strokeStyle = screenAccent;
+        ctx.lineWidth = Math.max(1.5, cam.scale * 0.08);
+        for (let row = 0; row < 4; row++) {
+          const fracY = (row + 0.5) / 4;
+          const lx = topLeft.x + (botLeft.x - topLeft.x) * fracY;
+          const ly = topLeft.y + (botLeft.y - topLeft.y) * fracY;
+          const rx = topRight.x + (botLeft.x - topLeft.x) * fracY;
+          const ry = topRight.y + (botLeft.y - topLeft.y) * fracY;
+          const len = 0.28 + (((scrollStep + row * 3) % 5) / 5) * 0.62;
+          ctx.beginPath();
+          ctx.moveTo(lx, ly);
+          ctx.lineTo(lx + (rx - lx) * len, ly + (ry - ly) * len);
+          ctx.stroke();
+        }
+        // Blinking pixel cursor on the bottom-most bar
+        if (Math.floor(p * 4) % 2 === 0) {
+          ctx.fillStyle = "#F8FAFC";
+          ctx.fillRect(botLeft.x + 1, botLeft.y - 3, Math.max(2, cam.scale * 0.1), Math.max(2, cam.scale * 0.1));
+        }
+        ctx.restore();
+      }
+
+      // Signature dual monitor for OpenCode
+      if (detailed && desk.occupied && desk.avatar.accessory === "dual-screen") {
+        drawBox(ctx, cam, dx + 0.64, floorY + 0.96, dz - 0.3, 0.52, 0.44, 0.08, "#0F172A", outline);
+        drawBox(ctx, cam, dx + 0.64, floorY + 1.01, dz - 0.25, 0.42, 0.34, 0.04, screenAccent);
+      }
+
+      // Keyboard & chair
+      if (detailed) {
+        drawBox(ctx, cam, dx, floorY + 0.82, dz + 0.04, 0.64, 0.05, 0.22, "#334155");
+        drawBox(ctx, cam, dx, floorY, dz + 0.68, 0.14, 0.44, 0.14, "#1E293B");
+      }
+      drawBox(ctx, cam, dx, floorY + 0.44, dz + 0.68, 0.6, 0.1, 0.54, chair, outline);
     }
-    drawBox(ctx, cam, dx, floorY + 0.44, dz + 0.68, 0.6, 0.1, 0.54, chair, outline);
 
     // Occupied OR Done-resting desk: diverse, task-adaptive, interactive pixel character
     let bubbleTopScreenY: number | null = null;
-    if (desk.occupied || isRestingDone) {
+    const posKey = `${floor.projectId}:${desk.taskId}`;
+    const pos = this.agentPos.get(posKey);
+    const inFactoryZone = Boolean(pos && pos.walking && pos.x > floor.width / 2 - 0.4);
+    if (phase === "office" && inFactoryZone && (desk.occupied || isRestingDone)) {
+      // Worker has walked across into the Factory wing: draw chair backrest here and defer character until AFTER the Factory slab renders!
+      drawBox(ctx, cam, dx, floorY + 0.54, dz + 0.9, 0.58, 0.56, 0.1, chair, outline);
+      this.deferredFactoryWalkers.push({ desk, floor });
+    } else if (desk.occupied || isRestingDone) {
       const av = desk.avatar;
       const persona = desk.persona;
       const p = t + hashPhase(desk.taskId);
       const kind = act.kind;
-      const posKey = `${floor.projectId}:${desk.taskId}`;
-      const pos = this.agentPos.get(posKey);
       const ax = pos ? pos.x : dx;
       const az = (pos ? pos.z : dz) + (isRestingDone && !pos?.walking ? 0.1 : 0);
       const walking = Boolean(pos?.walking);
@@ -954,8 +997,8 @@ export class OfficeSceneController implements OfficeRenderer {
         }
       }
 
-      // Chair backrest stays anchored at the desk (skip for floating Ghost while seated)
-      if (sp !== "ghost" || walking) {
+      // Chair backrest stays anchored at the desk (skip during factory-walker overlay pass)
+      if (phase === "office" && (sp !== "ghost" || walking)) {
         drawBox(ctx, cam, dx, floorY + 0.54, dz + 0.9, 0.58, 0.56, 0.1, chair, outline);
       }
 
@@ -1145,13 +1188,13 @@ export class OfficeSceneController implements OfficeRenderer {
         ctx.fillText("z", zPt.x, zPt.y);
         ctx.restore();
       }
-    } else {
+    } else if (phase === "office") {
       // Empty reserved desk: backrest visible
       drawBox(ctx, cam, dx, floorY + 0.54, dz + 0.9, 0.58, 0.56, 0.1, chair, outline);
     }
 
     // Persistent ticket ID nameplate + pulsing marker on the currently selected desk!
-    if (isSelected) {
+    if (phase === "office" && isSelected) {
       const tagPt = isoProject(dx, floorY + 0.06, dz + 1.18, cam);
       const label = `▶ ${desk.taskId}`;
       ctx.save();
@@ -1226,8 +1269,9 @@ export class OfficeSceneController implements OfficeRenderer {
     }
     this.bubbleHits = [];
     this.crateHits = [];
+    this.deferredFactoryWalkers = [];
 
-    // Draw floors bottom-to-top (each floor has its Office + Factory wing side-by-side!)
+    // Draw floors bottom-to-top (each floor has its Office + Factory wing seamlessly on the SAME floor!)
     const towerFactoryNodes: TowerFactoryNode[] = [];
     for (const floor of this.visibleFloors) {
       const floorFactory = this.factoryFloors[floor.projectId];
@@ -1236,9 +1280,24 @@ export class OfficeSceneController implements OfficeRenderer {
       const farD = floorFactory ? Math.max(floor.depth, floorFactory.depth) : floor.depth;
       const botPt = isoProject(farX, floor.y - 0.5, farD / 2, this.cam);
       if (this.mode === "tower" && (botPt.y < -120 || topPt.y > h + 120)) continue;
+      this.deferredFactoryWalkers = [];
       this.drawFloor(floor, this.animTime);
 
       if (floorFactory) {
+        // Seamless same-level walkway bridge connecting Office slab -> Factory slab at exact floor.y
+        const bridgeD = Math.min(floor.depth, floorFactory.depth) * 0.72;
+        drawBox(
+          this.ctx,
+          this.cam,
+          floor.width / 2 + 1.3,
+          floor.y - 0.36,
+          0,
+          2.68,
+          0.36,
+          bridgeD,
+          this.dark ? "#1B2230" : "#DAD3C5",
+          this.dark ? "rgba(0,0,0,0.35)" : "rgba(31,35,40,0.16)",
+        );
         const offsetX = this.factoryOffsetFor(floor, floorFactory);
         renderFactoryZone({
           ctx: this.ctx,
@@ -1261,6 +1320,12 @@ export class OfficeSceneController implements OfficeRenderer {
         if (this.mode === "tower") {
           towerFactoryNodes.push({ projectId: floor.projectId, floorY: floor.y, offsetX, factory: floorFactory });
         }
+      }
+
+      // Draw workers currently walking in the Factory wing RIGHT ON TOP OF the Factory floor & belts!
+      const detailed = this.cam.scale >= 14;
+      for (const fw of this.deferredFactoryWalkers) {
+        this.drawDesk(fw.desk, fw.floor, fw.floor.y, this.animTime, detailed, "factory-walker");
       }
     }
 

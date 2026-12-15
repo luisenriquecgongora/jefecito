@@ -44,6 +44,8 @@ export interface RenderFactoryZoneParams {
   showAllLinks: boolean;
   /** Desks on the same floor so active workers stream animated feature boxes onto the rolling belts. */
   desks: readonly OfficeDesk[];
+  /** Right world-X edge of the Office slab so feeder tracks route strictly through the open aisle & walkway corridor. */
+  officeRightX?: number;
   crateHits: CrateHit[];
   /** Compact mode when stacked in full HQ Building tower view (reduces label clutter). */
   compact?: boolean;
@@ -344,6 +346,7 @@ export function renderFactoryZone(params: RenderFactoryZoneParams) {
     selectedTaskId,
     showAllLinks,
     desks,
+    officeRightX = offsetX - factory.width / 2 - 2.6,
     crateHits,
     compact = false,
   } = params;
@@ -368,65 +371,80 @@ export function renderFactoryZone(params: RenderFactoryZoneParams) {
   ctx.fillText(bText, bannerPt.x + 2, bannerPt.y + 0.5);
   ctx.restore();
 
-  // 1. Feeder tracks & animated feature boxes flowing from active workers -> repo conveyor belts!
+  // 1. Feeder tracks & animated feature boxes routed strictly through open row aisles & the Office->Factory corridor
   const entryX = offsetX + (factory.stations[0]?.x ?? -factory.width / 2 + 2) - 1.25;
+  const corridorMinX = officeRightX + 0.4;
+  const corridorSpan = Math.max(0.6, entryX - corridorMinX - 0.35);
+  let laneIdx = 0;
   for (const desk of desks) {
     if (!desk.occupied) continue;
     const activeWork = desk.activity.kind !== "idle" && desk.activity.kind !== "empty";
+    const isHighlighted = selectedTaskId === desk.taskId || hoveredTaskId === desk.taskId;
+    // Only draw tracks for actively working or selected/hovered workers so idle desks never clutter the floor
+    if (!activeWork && !isHighlighted) continue;
     const matchingCrate = factory.crates.find(c => c.taskId === desk.taskId);
     const targetLine = matchingCrate
       ? factory.lines[matchingCrate.lineIndex]
       : factory.lines[0];
     if (!targetLine) continue;
 
-    const startX = desk.x + 0.95;
-    const startZ = desk.z;
+    const slot = laneIdx++;
+    const startX = desk.x + 0.82;
+    const startZ = desk.z + 0.52;
+    // Step cleanly into the open horizontal aisle between desk rows (never cutting across neighboring desks)
+    const aisleZ = desk.z + 1.52 + ((slot % 3) - 1) * 0.14;
+    // Turn vertically inside a unique staggered lane in the open walkway between Office and Factory
+    const corridorX = corridorMinX + (((slot % 5) + 0.5) / 5) * corridorSpan;
     const endX = entryX;
     const endZ = targetLine.z;
-    const midX = (startX + endX) / 2;
 
-    const p0 = isoProject(startX, floorY + 0.28, startZ, cam);
-    const p1 = isoProject(midX, floorY + 0.28, startZ, cam);
-    const p2 = isoProject(midX, floorY + 0.28, endZ, cam);
-    const p3 = isoProject(endX, floorY + 0.28, endZ, cam);
-
-    const isHighlighted = selectedTaskId === desk.taskId || hoveredTaskId === desk.taskId;
+    const pts = [
+      { x: startX, z: startZ },
+      { x: startX, z: aisleZ },
+      { x: corridorX, z: aisleZ },
+      { x: corridorX, z: endZ },
+      { x: endX, z: endZ },
+    ];
+    const screenPts = pts.map(pt => isoProject(pt.x, floorY + 0.06, pt.z, cam));
     const col = ticketColor(desk.taskId);
 
-    // Subtle feeder guide rail connecting worker -> conveyor entry
+    // Subtle aisle-routed feeder guide rail connecting worker -> conveyor entry
     ctx.save();
-    ctx.strokeStyle = isHighlighted ? col : (activeWork ? (dark ? "rgba(56,189,248,0.45)" : "rgba(2,132,199,0.42)") : (dark ? "rgba(148,163,184,0.16)" : "rgba(100,116,139,0.2)"));
-    ctx.lineWidth = isHighlighted ? 2.5 : (activeWork ? 1.8 : 1);
+    ctx.strokeStyle = isHighlighted ? col : (dark ? "rgba(56,189,248,0.48)" : "rgba(2,132,199,0.45)");
+    ctx.lineWidth = isHighlighted ? 2.4 : 1.6;
     ctx.setLineDash([4, 4]);
     ctx.lineDashOffset = activeWork ? -t * 24 : 0;
     ctx.beginPath();
-    ctx.moveTo(p0.x, p0.y);
-    ctx.lineTo(p1.x, p1.y);
-    ctx.lineTo(p2.x, p2.y);
-    ctx.lineTo(p3.x, p3.y);
+    ctx.moveTo(screenPts[0].x, screenPts[0].y);
+    for (let i = 1; i < screenPts.length; i++) ctx.lineTo(screenPts[i].x, screenPts[i].y);
     ctx.stroke();
     ctx.restore();
 
-    // Animated moving pixel feature box riding from the active worker's desk onto the conveyor!
+    // Animated moving pixel feature box riding cleanly along the open aisle & walkway onto the conveyor!
     if (activeWork) {
-      const progress = ((t * 0.45) + hashPhase(desk.taskId)) % 1;
-      let bx: number;
-      let bz: number;
-      if (progress < 0.35) {
-        const u = progress / 0.35;
-        bx = startX + (midX - startX) * u;
-        bz = startZ;
-      } else if (progress < 0.65) {
-        const u = (progress - 0.35) / 0.3;
-        bx = midX;
-        bz = startZ + (endZ - startZ) * u;
-      } else {
-        const u = (progress - 0.65) / 0.35;
-        bx = midX + (endX - midX) * u;
-        bz = endZ;
+      const segLens: number[] = [];
+      let totalLen = 0;
+      for (let i = 0; i < pts.length - 1; i++) {
+        const len = Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].z - pts[i].z);
+        segLens.push(len);
+        totalLen += len;
       }
-      const hop = Math.abs(Math.sin(progress * Math.PI * 4)) * 0.14;
-      drawBox(ctx, cam, bx, floorY + 0.26 + hop, bz, 0.44, 0.36, 0.44, col, "#FFFFFF");
+      const progress = ((t * 0.36) + hashPhase(desk.taskId)) % 1;
+      let targetDist = progress * totalLen;
+      let bx = pts[0].x;
+      let bz = pts[0].z;
+      for (let i = 0; i < segLens.length; i++) {
+        const len = segLens[i] || 0.001;
+        if (targetDist <= len || i === segLens.length - 1) {
+          const u = Math.max(0, Math.min(1, targetDist / len));
+          bx = pts[i].x + (pts[i + 1].x - pts[i].x) * u;
+          bz = pts[i].z + (pts[i + 1].z - pts[i].z) * u;
+          break;
+        }
+        targetDist -= len;
+      }
+      const hop = Math.abs(Math.sin(progress * Math.PI * 5)) * 0.14;
+      drawBox(ctx, cam, bx, floorY + 0.12 + hop, bz, 0.44, 0.36, 0.44, col, "#FFFFFF");
     }
   }
 

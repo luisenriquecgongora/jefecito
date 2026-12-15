@@ -602,8 +602,8 @@ export class OfficeSceneController implements OfficeRenderer {
       drawBox(ctx, cam, hw - 1.0, y + 0.48, -hd + 0.9, 0.72, 0.58, 0.72, "#16A34A", outline);
       drawBox(ctx, cam, hw - 1.0, y + 1.06, -hd + 0.9, 0.42, 0.36, 0.42, "#22C55E", outline);
 
-      // Left-wall Kitchen / Coffee Lounge + cozy rug + Mini Pixel Arcade cabinet!
-      drawBox(ctx, cam, -hw + 1.35, y + 0.01, -hd + 3.1, 1.85, 0.03, 3.3, this.dark ? "#312E81" : "#E0E7FF", outline, 0.72);
+      // Left-wall Kitchen / Coffee Lounge + cozy rug tucked cleanly along the wall + Mini Pixel Arcade cabinet!
+      drawBox(ctx, cam, -hw + 1.02, y + 0.01, -hd + 3.05, 1.24, 0.03, 3.1, this.dark ? "#312E81" : "#E0E7FF", outline, 0.72);
       drawBox(ctx, cam, -hw + 0.65, y, -hd + 2.0, 0.65, 0.8, 1.5, trimColor, outline);
       drawBox(ctx, cam, -hw + 0.65, y + 0.8, -hd + 1.65, 0.38, 0.45, 0.42, "#334155", outline);
       const steamFrac = (t * 0.7) % 1;
@@ -786,6 +786,7 @@ export class OfficeSceneController implements OfficeRenderer {
     drawBox(ctx, cam, dx, floorY + 0.44, dz + 0.68, 0.6, 0.1, 0.54, chair, outline);
 
     // Occupied OR Done-resting desk: diverse, task-adaptive, interactive pixel character
+    let bubbleTopScreenY: number | null = null;
     if (desk.occupied || isRestingDone) {
       const av = desk.avatar;
       const persona = desk.persona;
@@ -1011,6 +1012,7 @@ export class OfficeSceneController implements OfficeRenderer {
           const fh = imgH + pad * 2 + headerH;
           const fx = Math.max(8, Math.min(this.viewW - fw - 8, Math.round(bPt.x - fw / 2)));
           const fy = Math.max(8, Math.min(this.viewH - fh - 14, Math.round(bPt.y - fh - 4)));
+          bubbleTopScreenY = fy;
 
           ctx.save();
           // Subtle drop shadow so the screenshot pops right above the character's head
@@ -1085,6 +1087,7 @@ export class OfficeSceneController implements OfficeRenderer {
           const bh = fontSize + 8;
           const bx = Math.max(8, Math.min(this.viewW - tw - 8, Math.round(bPt.x - tw / 2)));
           const by = Math.max(8, Math.min(this.viewH - bh - 12, Math.round(bPt.y - bh)));
+          bubbleTopScreenY = by;
 
           // Crisp retro speech pill with colored accent border & pointer triangle
           ctx.fillStyle = this.dark ? "rgba(18, 22, 30, 0.95)" : "rgba(255, 253, 250, 0.97)";
@@ -1166,13 +1169,16 @@ export class OfficeSceneController implements OfficeRenderer {
       ctx.textBaseline = "middle";
       ctx.fillText(label, tagPt.x, tagPt.y + 0.5);
 
-      // Subtle pulsing downward arrow above worker head so selection is unmistakable at any zoom
-      const arrowPt = isoProject(dx, floorY + 2.72 + Math.sin(t * 6) * 0.12, dz + 0.55, cam);
+      // Subtle pulsing downward arrow cleanly above any screenshot/speech bubble (never overlapping thumbnails!)
+      const rawArrow = isoProject(dx, floorY + 2.72 + Math.sin(t * 6) * 0.12, dz + 0.55, cam);
+      const arrowY = bubbleTopScreenY !== null
+        ? Math.max(12, Math.min(rawArrow.y, bubbleTopScreenY - 6 + Math.sin(t * 6) * 2.5))
+        : rawArrow.y;
       ctx.fillStyle = "#EA6A35";
       ctx.beginPath();
-      ctx.moveTo(arrowPt.x - 6, arrowPt.y - 7);
-      ctx.lineTo(arrowPt.x + 6, arrowPt.y - 7);
-      ctx.lineTo(arrowPt.x, arrowPt.y + 1);
+      ctx.moveTo(rawArrow.x - 6, arrowY - 7);
+      ctx.lineTo(rawArrow.x + 6, arrowY - 7);
+      ctx.lineTo(rawArrow.x, arrowY + 1);
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
@@ -1248,6 +1254,7 @@ export class OfficeSceneController implements OfficeRenderer {
           selectedTaskId: this.selectedDeskId,
           showAllLinks: this.showAllLinks,
           desks: floor.desks,
+          officeRightX: floor.width / 2,
           crateHits: this.crateHits,
           compact: this.mode === "tower",
         });

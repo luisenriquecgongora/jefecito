@@ -960,6 +960,105 @@ def cmd_project(args):
         ts=now(); conn.execute("INSERT OR IGNORE INTO project_paths(project_id,path,created_at) VALUES(?,?,?)",(r["id"],args.path,ts)); conn.commit()
         print(json.dumps({"ok":True,"project_id":r["id"],"path":args.path}))
 
+def ensure_priority_tables(conn):
+    conn.executescript("""
+    CREATE TABLE IF NOT EXISTS priority_goals (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        color TEXT NOT NULL DEFAULT '#EA6A35',
+        position INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS priority_items (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL DEFAULT 'freeform',
+        task_id TEXT,
+        title TEXT NOT NULL DEFAULT '',
+        note TEXT NOT NULL DEFAULT '',
+        goal_id TEXT,
+        position INTEGER NOT NULL DEFAULT 0,
+        completed INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+        FOREIGN KEY(goal_id) REFERENCES priority_goals(id) ON DELETE SET NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_priority_items_order ON priority_items(completed, position, created_at);
+    """)
+
+def cmd_priority(args):
+    conn = connect()
+    ensure_priority_tables(conn)
+    ts = now()
+    if args.priority_cmd == "list":
+        goals = [row(r) for r in conn.execute("SELECT * FROM priority_goals ORDER BY position ASC, created_at ASC").fetchall()]
+        items = [row(r) for r in conn.execute("SELECT * FROM priority_items ORDER BY completed ASC, position ASC, created_at ASC").fetchall()]
+        if args.format == "json":
+            print(json.dumps({"goals": goals, "items": items}, ensure_ascii=False)); return
+        if goals:
+            print("Goals: " + " | ".join(f"[{g['id']}] {g['title']}" for g in goals))
+        goal_map = {g["id"]: g["title"] for g in goals}
+        active = [it for it in items if not it["completed"]]
+        done = [it for it in items if it["completed"]]
+        if not active:
+            print("No active priorities.")
+        for idx, it in enumerate(active, 1):
+            if idx == 4:
+                print("--- Top 3 Focus Line ---")
+            tag = f" ({it['task_id']})" if it.get("task_id") else " (life)"
+            g = f" [{goal_map[it['goal_id']]}]" if it.get("goal_id") in goal_map else ""
+            print(f"#{idx} {it['id']}{tag}: {it['title']}{g}")
+        if done:
+            print(f"Completed: {len(done)}")
+    elif args.priority_cmd == "add":
+        pos = (conn.execute("SELECT COALESCE(MIN(position), 1) FROM priority_items WHERE completed=0").fetchone()[0] - 1) if args.top else (conn.execute("SELECT COALESCE(MAX(position), 0) FROM priority_items WHERE completed=0").fetchone()[0] + 1)
+        pid = "PRI-" + uuid.uuid4().hex[:8].upper()
+        conn.execute("INSERT INTO priority_items(id,kind,task_id,title,note,goal_id,position,completed,created_at,updated_at) VALUES(?,'freeform',NULL,?,?,?,?,0,?,?)",
+                     (pid, args.title.strip(), (args.note or "").strip(), args.goal or None, pos, ts, ts))
+        conn.commit()
+        print(json.dumps(row(conn.execute("SELECT * FROM priority_items WHERE id=?", (pid,)).fetchone()), ensure_ascii=False))
+    elif args.priority_cmd == "pin":
+        tid = args.task_id.strip().upper()
+        t = conn.execute("SELECT id, title FROM tasks WHERE id=?", (tid,)).fetchone()
+        if not t: print(json.dumps({"error": f"task {tid} not found"}), file=sys.stderr); sys.exit(2)
+        existing = conn.execute("SELECT id FROM priority_items WHERE task_id=? LIMIT 1", (tid,)).fetchone()
+        if existing:
+            pid = existing["id"]
+            if args.top:
+                min_pos = conn.execute("SELECT COALESCE(MIN(position), 1) FROM priority_items WHERE completed=0").fetchone()[0]
+                conn.execute("UPDATE priority_items SET completed=0, position=?, updated_at=? WHERE id=?", (min_pos - 1, ts, pid))
+            else:
+                conn.execute("UPDATE priority_items SET completed=0, updated_at=? WHERE id=?", (ts, pid))
+        else:
+            pos = (conn.execute("SELECT COALESCE(MIN(position), 1) FROM priority_items WHERE completed=0").fetchone()[0] - 1) if args.top else (conn.execute("SELECT COALESCE(MAX(position), 0) FROM priority_items WHERE completed=0").fetchone()[0] + 1)
+            pid = "PRI-" + uuid.uuid4().hex[:8].upper()
+            conn.execute("INSERT INTO priority_items(id,kind,task_id,title,note,goal_id,position,completed,created_at,updated_at) VALUES(?,'ticket',?,?,'',?,?,0,?,?)",
+                         (pid, tid, t["title"], args.goal or None, pos, ts, ts))
+        conn.commit()
+        print(json.dumps(row(conn.execute("SELECT * FROM priority_items WHERE id=?", (pid,)).fetchone()), ensure_ascii=False))
+    elif args.priority_cmd == "done":
+        val = 0 if args.undo else 1
+        conn.execute("UPDATE priority_items SET completed=?, updated_at=? WHERE id=? OR task_id=?", (val, ts, args.id, args.id.upper()))
+        conn.commit()
+        r = conn.execute("SELECT * FROM priority_items WHERE id=? OR task_id=? LIMIT 1", (args.id, args.id.upper())).fetchone()
+        print(json.dumps(row(r) if r else {"error": "not_found"}, ensure_ascii=False))
+    elif args.priority_cmd == "rm":
+        cur = conn.execute("DELETE FROM priority_items WHERE id=? OR task_id=?", (args.id, args.id.upper()))
+        conn.commit()
+        print(json.dumps({"deleted": cur.rowcount > 0}))
+    elif args.priority_cmd == "goal-add":
+        gid = "GOL-" + uuid.uuid4().hex[:8].upper()
+        max_pos = conn.execute("SELECT COALESCE(MAX(position), 0) FROM priority_goals").fetchone()[0]
+        conn.execute("INSERT INTO priority_goals(id,title,color,position,created_at,updated_at) VALUES(?,?,?,?,?,?)",
+                     (gid, args.title.strip(), (args.color or "#EA6A35").strip(), max_pos + 1, ts, ts))
+        conn.commit()
+        print(json.dumps(row(conn.execute("SELECT * FROM priority_goals WHERE id=?", (gid,)).fetchone()), ensure_ascii=False))
+    elif args.priority_cmd == "goal-rm":
+        cur = conn.execute("DELETE FROM priority_goals WHERE id=?", (args.id,))
+        conn.commit()
+        print(json.dumps({"deleted": cur.rowcount > 0}))
+
 def cmd_gate(args):
     if args.gate_cmd == "request":
         api = api_request("POST", f"/api/tasks/{urllib.request.quote(args.id)}/gates/request", {
@@ -1091,6 +1190,14 @@ def main():
     gtl=gtsub.add_parser("list"); gtl.add_argument("id", nargs="?"); gtl.set_defaults(fn=cmd_gate)
     gta=gtsub.add_parser("approve"); gta.add_argument("approval_id"); gta.add_argument("--note", default=""); common(gta); gta.set_defaults(fn=cmd_gate)
     gtj=gtsub.add_parser("reject"); gtj.add_argument("approval_id"); gtj.add_argument("--note", default=""); common(gtj); gtj.set_defaults(fn=cmd_gate)
+    pb=sub.add_parser("priority", help="global cross-board Priority Board (life goals, forced ranking, pinned tickets)"); pbsub=pb.add_subparsers(dest="priority_cmd", required=True)
+    pbl=pbsub.add_parser("list", help="list North Star goals and ranked priorities"); pbl.add_argument("--format", choices=["text","json"], default="text"); pbl.set_defaults(fn=cmd_priority)
+    pba=pbsub.add_parser("add", help="add a freeform life/personal priority"); pba.add_argument("title"); pba.add_argument("--note"); pba.add_argument("--goal", help="optional North Star goal ID"); pba.add_argument("--top", action="store_true", help="insert at #1"); pba.set_defaults(fn=cmd_priority)
+    pbp=pbsub.add_parser("pin", help="pin/import an existing ticket onto the Priority Board"); pbp.add_argument("task_id"); pbp.add_argument("--goal", help="optional North Star goal ID"); pbp.add_argument("--top", action="store_true", help="pin at #1"); pbp.set_defaults(fn=cmd_priority)
+    pbd=pbsub.add_parser("done", help="mark a priority item done (or --undo)"); pbd.add_argument("id"); pbd.add_argument("--undo", action="store_true"); pbd.set_defaults(fn=cmd_priority)
+    pbr=pbsub.add_parser("rm", help="remove a priority item"); pbr.add_argument("id"); pbr.set_defaults(fn=cmd_priority)
+    pbga=pbsub.add_parser("goal-add", help="add a North Star goal"); pbga.add_argument("title"); pbga.add_argument("--color", default="#EA6A35"); pbga.set_defaults(fn=cmd_priority)
+    pbgr=pbsub.add_parser("goal-rm", help="remove a North Star goal"); pbgr.add_argument("id"); pbgr.set_defaults(fn=cmd_priority)
     args=p.parse_args(); args.fn(args)
 
 if __name__ == "__main__": main()

@@ -198,6 +198,41 @@ pub struct Task {
     pub last_activity_at: Option<String>,
 }
 
+/// One North Star / life goal pinned at the top of the Global Priority Board.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct PriorityGoal {
+    pub id: String,
+    pub title: String,
+    pub color: String,
+    pub position: i64,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// One forced-ranked entry in the Global Priority Board (either a freeform life item or a linked ticket).
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct PriorityItem {
+    pub id: String,
+    pub kind: String, // "freeform" | "ticket"
+    pub task_id: Option<String>,
+    pub title: String,
+    pub note: String,
+    pub goal_id: Option<String>,
+    pub position: i64,
+    pub completed: bool,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct PriorityBoardData {
+    pub goals: Vec<PriorityGoal>,
+    pub items: Vec<PriorityItem>,
+}
+
 /// One line of the board's Updates feed: an event plus its ticket's title.
 #[derive(Debug, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -740,7 +775,30 @@ fn init(conn: &Connection) -> SqlResult<()> {
             created_at TEXT NOT NULL,
             FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE
         );
-        CREATE INDEX IF NOT EXISTS idx_screens_task ON task_screens(task_id, created_at);",
+        CREATE INDEX IF NOT EXISTS idx_screens_task ON task_screens(task_id, created_at);
+        CREATE TABLE IF NOT EXISTS priority_goals (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            color TEXT NOT NULL DEFAULT '#EA6A35',
+            position INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS priority_items (
+            id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL DEFAULT 'freeform',
+            task_id TEXT,
+            title TEXT NOT NULL DEFAULT '',
+            note TEXT NOT NULL DEFAULT '',
+            goal_id TEXT,
+            position INTEGER NOT NULL DEFAULT 0,
+            completed INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+            FOREIGN KEY(goal_id) REFERENCES priority_goals(id) ON DELETE SET NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_priority_items_pos ON priority_items(completed, position);",
     )?;
     // migration for existing DBs
     let has_project_id: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name='project_id'", [], |r| r.get(0)).unwrap_or(0);
@@ -1494,6 +1552,265 @@ pub fn delete_plan_comment(comment_id: &str) -> SqlResult<bool> {
         }
     }
     Ok(n > 0)
+}
+
+pub fn get_priority_board() -> SqlResult<PriorityBoardData> {
+    let conn = open()?;
+    priority_board_from(&conn)
+}
+
+fn priority_board_from(conn: &Connection) -> SqlResult<PriorityBoardData> {
+    let mut g_stmt = conn.prepare(
+        "SELECT id, title, color, position, created_at, updated_at
+         FROM priority_goals ORDER BY position ASC, created_at ASC",
+    )?;
+    let goals = g_stmt
+        .query_map([], |r| {
+            Ok(PriorityGoal {
+                id: r.get(0)?,
+                title: r.get(1)?,
+                color: r.get(2)?,
+                position: r.get(3)?,
+                created_at: r.get(4)?,
+                updated_at: r.get(5)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut i_stmt = conn.prepare(
+        "SELECT id, kind, task_id, title, note, goal_id, position, completed, created_at, updated_at
+         FROM priority_items ORDER BY completed ASC, position ASC, created_at ASC",
+    )?;
+    let items = i_stmt
+        .query_map([], |r| {
+            Ok(PriorityItem {
+                id: r.get(0)?,
+                kind: r.get(1)?,
+                task_id: r.get(2)?,
+                title: r.get(3)?,
+                note: r.get(4)?,
+                goal_id: r.get(5)?,
+                position: r.get(6)?,
+                completed: r.get::<_, i64>(7)? != 0,
+                created_at: r.get(8)?,
+                updated_at: r.get(9)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(PriorityBoardData { goals, items })
+}
+
+pub fn add_priority_goal(title: &str, color: Option<&str>) -> SqlResult<PriorityGoal> {
+    let conn = open()?;
+    add_priority_goal_in(&conn, title, color)
+}
+
+fn add_priority_goal_in(conn: &Connection, title: &str, color: Option<&str>) -> SqlResult<PriorityGoal> {
+    let trimmed = title.trim();
+    let ts = now();
+    let id = format!("GOL-{}", &uuid::Uuid::new_v4().simple().to_string()[..8].to_uppercase());
+    let max_pos: i64 = conn
+        .query_row("SELECT COALESCE(MAX(position), 0) FROM priority_goals", [], |r| r.get(0))
+        .unwrap_or(0);
+    let col = color.map(str::trim).filter(|c| !c.is_empty()).unwrap_or("#EA6A35");
+    conn.execute(
+        "INSERT INTO priority_goals (id, title, color, position, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+        params![id, trimmed, col, max_pos + 1, ts],
+    )?;
+    Ok(PriorityGoal {
+        id,
+        title: trimmed.to_string(),
+        color: col.to_string(),
+        position: max_pos + 1,
+        created_at: ts.clone(),
+        updated_at: ts,
+    })
+}
+
+pub fn delete_priority_goal(id: &str) -> SqlResult<bool> {
+    let conn = open()?;
+    let n = conn.execute("DELETE FROM priority_goals WHERE id=?1", params![id])?;
+    Ok(n > 0)
+}
+
+pub fn add_priority_item(
+    kind: &str,
+    task_id: Option<&str>,
+    title: &str,
+    note: Option<&str>,
+    goal_id: Option<&str>,
+    to_top: bool,
+) -> SqlResult<PriorityItem> {
+    let conn = open()?;
+    add_priority_item_in(&conn, kind, task_id, title, note, goal_id, to_top)
+}
+
+fn add_priority_item_in(
+    conn: &Connection,
+    kind: &str,
+    task_id: Option<&str>,
+    title: &str,
+    note: Option<&str>,
+    goal_id: Option<&str>,
+    to_top: bool,
+) -> SqlResult<PriorityItem> {
+    let clean_task = task_id.map(str::trim).filter(|s| !s.is_empty());
+    let clean_goal = goal_id.map(str::trim).filter(|s| !s.is_empty());
+    let clean_note = note.unwrap_or("").trim();
+    let clean_kind = if clean_task.is_some() || kind == "ticket" { "ticket" } else { "freeform" };
+    let ts = now();
+
+    // If this ticket is already pinned, return/uncomplete it cleanly instead of duplicating.
+    if let Some(tid) = clean_task {
+        let existing: Option<String> = conn
+            .query_row("SELECT id FROM priority_items WHERE task_id=?1 LIMIT 1", params![tid], |r| r.get(0))
+            .optional()?;
+        if let Some(eid) = existing {
+            if to_top {
+                let min_pos: i64 = conn
+                    .query_row("SELECT COALESCE(MIN(position), 1) FROM priority_items WHERE completed=0", [], |r| r.get(0))
+                    .unwrap_or(1);
+                conn.execute(
+                    "UPDATE priority_items SET completed=0, position=?1, updated_at=?2 WHERE id=?3",
+                    params![min_pos - 1, ts, eid],
+                )?;
+            } else {
+                conn.execute("UPDATE priority_items SET completed=0, updated_at=?1 WHERE id=?2", params![ts, eid])?;
+            }
+            return conn.query_row(
+                "SELECT id, kind, task_id, title, note, goal_id, position, completed, created_at, updated_at FROM priority_items WHERE id=?1",
+                params![eid],
+                |r| {
+                    Ok(PriorityItem {
+                        id: r.get(0)?,
+                        kind: r.get(1)?,
+                        task_id: r.get(2)?,
+                        title: r.get(3)?,
+                        note: r.get(4)?,
+                        goal_id: r.get(5)?,
+                        position: r.get(6)?,
+                        completed: r.get::<_, i64>(7)? != 0,
+                        created_at: r.get(8)?,
+                        updated_at: r.get(9)?,
+                    })
+                },
+            );
+        }
+    }
+
+    let resolved_title = if !title.trim().is_empty() {
+        title.trim().to_string()
+    } else if let Some(tid) = clean_task {
+        conn.query_row("SELECT title FROM tasks WHERE id=?1", params![tid], |r| r.get::<_, String>(0))
+            .unwrap_or_else(|_| tid.to_string())
+    } else {
+        "Untitled priority".to_string()
+    };
+
+    let pos: i64 = if to_top {
+        let min_pos: i64 = conn
+            .query_row("SELECT COALESCE(MIN(position), 1) FROM priority_items WHERE completed=0", [], |r| r.get(0))
+            .unwrap_or(1);
+        min_pos - 1
+    } else {
+        let max_pos: i64 = conn
+            .query_row("SELECT COALESCE(MAX(position), 0) FROM priority_items WHERE completed=0", [], |r| r.get(0))
+            .unwrap_or(0);
+        max_pos + 1
+    };
+
+    let id = format!("PRI-{}", &uuid::Uuid::new_v4().simple().to_string()[..8].to_uppercase());
+    conn.execute(
+        "INSERT INTO priority_items (id, kind, task_id, title, note, goal_id, position, completed, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?8)",
+        params![id, clean_kind, clean_task, resolved_title, clean_note, clean_goal, pos, ts],
+    )?;
+    Ok(PriorityItem {
+        id,
+        kind: clean_kind.to_string(),
+        task_id: clean_task.map(str::to_string),
+        title: resolved_title,
+        note: clean_note.to_string(),
+        goal_id: clean_goal.map(str::to_string),
+        position: pos,
+        completed: false,
+        created_at: ts.clone(),
+        updated_at: ts,
+    })
+}
+
+pub fn update_priority_item(
+    id: &str,
+    title: Option<&str>,
+    note: Option<&str>,
+    goal_id: Option<&str>,
+    completed: Option<bool>,
+) -> SqlResult<Option<PriorityItem>> {
+    let conn = open()?;
+    let ts = now();
+    if let Some(t) = title {
+        conn.execute("UPDATE priority_items SET title=?1, updated_at=?2 WHERE id=?3", params![t.trim(), ts, id])?;
+    }
+    if let Some(n) = note {
+        conn.execute("UPDATE priority_items SET note=?1, updated_at=?2 WHERE id=?3", params![n.trim(), ts, id])?;
+    }
+    if let Some(g) = goal_id {
+        let clean = Some(g.trim()).filter(|s| !s.is_empty());
+        conn.execute("UPDATE priority_items SET goal_id=?1, updated_at=?2 WHERE id=?3", params![clean, ts, id])?;
+    }
+    if let Some(c) = completed {
+        conn.execute("UPDATE priority_items SET completed=?1, updated_at=?2 WHERE id=?3", params![if c { 1 } else { 0 }, ts, id])?;
+    }
+    conn.query_row(
+        "SELECT id, kind, task_id, title, note, goal_id, position, completed, created_at, updated_at FROM priority_items WHERE id=?1",
+        params![id],
+        |r| {
+            Ok(PriorityItem {
+                id: r.get(0)?,
+                kind: r.get(1)?,
+                task_id: r.get(2)?,
+                title: r.get(3)?,
+                note: r.get(4)?,
+                goal_id: r.get(5)?,
+                position: r.get(6)?,
+                completed: r.get::<_, i64>(7)? != 0,
+                created_at: r.get(8)?,
+                updated_at: r.get(9)?,
+            })
+        },
+    )
+    .optional()
+}
+
+pub fn reorder_priority_items(ordered_ids: &[String]) -> SqlResult<Vec<PriorityItem>> {
+    let mut conn = open()?;
+    reorder_priority_items_in(&mut conn, ordered_ids)?;
+    Ok(priority_board_from(&conn)?.items)
+}
+
+fn reorder_priority_items_in(conn: &mut Connection, ordered_ids: &[String]) -> SqlResult<()> {
+    let ts = now();
+    let tx = conn.transaction()?;
+    for (idx, item_id) in ordered_ids.iter().enumerate() {
+        tx.execute(
+            "UPDATE priority_items SET position=?1, updated_at=?2 WHERE id=?3",
+            params![(idx as i64) + 1, ts, item_id],
+        )?;
+    }
+    tx.commit()
+}
+
+pub fn delete_priority_item(id: &str) -> SqlResult<bool> {
+    let conn = open()?;
+    let n = conn.execute("DELETE FROM priority_items WHERE id=?1", params![id])?;
+    Ok(n > 0)
+}
+
+pub fn clear_completed_priority_items() -> SqlResult<usize> {
+    let conn = open()?;
+    let n = conn.execute("DELETE FROM priority_items WHERE completed=1", [])?;
+    Ok(n)
 }
 
 pub fn add_task_note(id: &str, note: &str, append: bool, actor: &str, harness: &str) -> SqlResult<Option<Task>> {
@@ -2297,7 +2614,7 @@ pub fn set_project_workflow_policy(
 
 /// Tables whose changes the board shows. Harness session links are left out: they change
 /// while agents run and do not affect what the board displays.
-const STAMP_TABLES: &[&str] = &["tasks", "task_events", "projects", "project_statuses", "project_paths", "task_approvals", "task_plans", "task_plan_comments", "task_screens"];
+const STAMP_TABLES: &[&str] = &["tasks", "task_events", "projects", "project_statuses", "project_paths", "task_approvals", "task_plans", "task_plan_comments", "task_screens", "priority_goals", "priority_items"];
 
 /// A cheap fingerprint of everything the board displays: row counts, highest row ids and latest
 /// `updated_at` per table. It changes whenever anyone writes (UI, local API, CLI, or a direct
@@ -3517,4 +3834,41 @@ mod tests {
         });
     }
 
+    #[test]
+    fn priority_board_crud_dedup_and_reorder() {
+        with_temp_db("priority_board", || {
+            let t = new_task("Ship Priority Board", "task", "in_progress", None);
+
+            let g = add_priority_goal("Ship Q1 Product", Some("#0EA5E9")).unwrap();
+            let life = add_priority_item("freeform", None, "Gym & call doctor", Some("Before noon"), Some(&g.id), false).unwrap();
+            let pinned = add_priority_item("ticket", Some(&t.id), "", None, Some(&g.id), false).unwrap();
+            assert_eq!(pinned.kind, "ticket");
+            assert_eq!(pinned.title, "Ship Priority Board");
+
+            // Re-pinning the same ticket with to_top=true deduplicates and moves it to #1.
+            let pinned_again = add_priority_item("ticket", Some(&t.id), "", None, None, true).unwrap();
+            assert_eq!(pinned_again.id, pinned.id);
+
+            let board = get_priority_board().unwrap();
+            assert_eq!(board.goals.len(), 1);
+            assert_eq!(board.items.len(), 2);
+            assert_eq!(board.items[0].id, pinned.id);
+
+            let reordered = reorder_priority_items(&[life.id.clone(), pinned.id.clone()]).unwrap();
+            assert_eq!(reordered[0].id, life.id);
+            assert_eq!(reordered[1].id, pinned.id);
+
+            // Clearing goal_id via empty string sentinel resets goal_id to None while keeping title/note.
+            let unaligned = update_priority_item(&pinned.id, None, None, Some(""), None).unwrap().unwrap();
+            assert!(unaligned.goal_id.is_none());
+
+            let done = update_priority_item(&life.id, None, None, None, Some(true)).unwrap().unwrap();
+            assert!(done.completed);
+            assert_eq!(clear_completed_priority_items().unwrap(), 1);
+            assert_eq!(get_priority_board().unwrap().items.len(), 1);
+
+            assert!(delete_priority_goal(&g.id).unwrap());
+            assert!(delete_priority_item(&pinned.id).unwrap());
+        });
+    }
 }

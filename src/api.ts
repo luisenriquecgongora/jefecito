@@ -116,4 +116,27 @@ export const api = {
   saveTaskBoard: (taskId: string, data: string) => invoke<number>("save_task_board", { taskId, data }),
   updateTaskScreen: (id: string, kind: string, caption: string) => invoke<import("./types").TaskScreen | null>("update_task_screen", { id, kind, caption }),
   deleteTaskScreen: (id: string) => invoke<boolean>("delete_task_screen", { id }),
+  getPriorityBoard: () => invoke<import("./types").PriorityBoardData>("get_priority_board"),
+  addPriorityGoal: (title: string, color?: string) => invoke<import("./types").PriorityGoal>("add_priority_goal", { title, color: color || null }),
+  deletePriorityGoal: (id: string) => invoke<boolean>("delete_priority_goal", { id }),
+  addPriorityItem: (opts: { kind?: string; taskId?: string | null; title?: string; note?: string; goalId?: string | null; toTop?: boolean }) =>
+    invoke<import("./types").PriorityItem>("add_priority_item", {
+      kind: opts.kind || (opts.taskId ? "ticket" : "freeform"),
+      taskId: opts.taskId || null,
+      title: opts.title || "",
+      note: opts.note || null,
+      goalId: opts.goalId || null,
+      toTop: Boolean(opts.toTop),
+    }),
+  updatePriorityItem: (id: string, patch: { title?: string; note?: string; goalId?: string | null; completed?: boolean }) =>
+    invoke<import("./types").PriorityItem | null>("update_priority_item", {
+      id,
+      title: patch.title !== undefined ? patch.title : null,
+      note: patch.note !== undefined ? patch.note : null,
+      goalId: patch.goalId === undefined ? null : (patch.goalId ?? ""),
+      completed: patch.completed !== undefined ? patch.completed : null,
+    }),
+  reorderPriorityItems: (ids: string[]) => invoke<import("./types").PriorityItem[]>("reorder_priority_items", { ids }),
+  deletePriorityItem: (id: string) => invoke<boolean>("delete_priority_item", { id }),
+  clearCompletedPriorityItems: () => invoke<number>("clear_completed_priority_items"),
 };

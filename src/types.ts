@@ -328,4 +328,31 @@ export interface BoardStats {
   byStatus: Record<string, number>;
 }
 
+export interface PriorityGoal {
+  id: string;
+  title: string;
+  color: string;
+  position: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PriorityItem {
+  id: string;
+  kind: "freeform" | "ticket" | string;
+  taskId: string | null;
+  title: string;
+  note: string;
+  goalId: string | null;
+  position: number;
+  completed: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PriorityBoardData {
+  goals: PriorityGoal[];
+  items: PriorityItem[];
+}
+
 export const PRIORITIES: Priority[] = ["urgent", "high", "normal", "low"];

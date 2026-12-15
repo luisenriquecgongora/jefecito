@@ -57,6 +57,121 @@ function hashPhase(s: string): number {
   return (Math.abs(h) % 628) / 100;
 }
 
+type TrackStyle = "dash" | "dots" | "stars" | "chevrons" | "diamonds" | "dash-dot";
+const TRACK_STYLES: TrackStyle[] = ["dash", "dots", "stars", "chevrons", "diamonds", "dash-dot"];
+
+function lineStyleForKey(key: string): TrackStyle {
+  let h = 0;
+  for (let i = 0; i < key.length; i++) h = (h * 33 + key.charCodeAt(i)) | 0;
+  return TRACK_STYLES[Math.abs(h) % TRACK_STYLES.length];
+}
+
+/**
+ * Draws a polyline using a distinct visual pattern (dashes, dots, pixel stars, directional chevrons,
+ * diamond beads, or dash-dot) so parallel/nearby tracks are immediately distinguishable at a glance.
+ */
+function drawStyledPolyline(
+  ctx: CanvasRenderingContext2D,
+  pts: ReadonlyArray<{ x: number; y: number }>,
+  style: TrackStyle,
+  color: string,
+  lineWidth: number,
+  t: number,
+  animated: boolean,
+  alpha = 1,
+) {
+  if (pts.length < 2) return;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineWidth = lineWidth;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+
+  if (style === "dash" || style === "dash-dot") {
+    ctx.setLineDash(style === "dash" ? [6, 5] : [9, 4, 2, 4]);
+    ctx.lineDashOffset = animated ? -t * 24 : 0;
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
+
+  // Subtle translucent base guide thread so glyph tracks remain visually connected
+  ctx.save();
+  ctx.globalAlpha = alpha * 0.28;
+  ctx.lineWidth = Math.max(1, lineWidth * 0.65);
+  ctx.beginPath();
+  ctx.moveTo(pts[0].x, pts[0].y);
+  for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+  ctx.stroke();
+  ctx.restore();
+
+  // Walk evenly spaced glyph markers along the polyline
+  const step = style === "dots" ? 11 : 16;
+  const phase = animated ? (t * 26) % step : 0;
+  let carry = step - phase;
+  const r = Math.max(2.2, lineWidth * 1.15);
+
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const len = Math.hypot(dx, dy);
+    if (len < 0.5) continue;
+    const ux = dx / len;
+    const uy = dy / len;
+    const nx = -uy;
+    const ny = ux;
+    let d = carry;
+    while (d <= len) {
+      const mx = a.x + ux * d;
+      const my = a.y + uy * d;
+      if (style === "dots") {
+        ctx.beginPath();
+        ctx.arc(mx, my, r * 0.78, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (style === "diamonds") {
+        ctx.beginPath();
+        ctx.moveTo(mx + ux * r * 1.25, my + uy * r * 1.25);
+        ctx.lineTo(mx + nx * r * 0.9, my + ny * r * 0.9);
+        ctx.lineTo(mx - ux * r * 1.25, my - uy * r * 1.25);
+        ctx.lineTo(mx - nx * r * 0.9, my - ny * r * 0.9);
+        ctx.closePath();
+        ctx.fill();
+      } else if (style === "chevrons") {
+        ctx.beginPath();
+        ctx.moveTo(mx - ux * r + nx * r * 0.95, my - uy * r + ny * r * 0.95);
+        ctx.lineTo(mx + ux * r * 0.9, my + uy * r * 0.9);
+        ctx.lineTo(mx - ux * r - nx * r * 0.95, my - uy * r - ny * r * 0.95);
+        ctx.stroke();
+      } else if (style === "stars") {
+        // Crisp 4-point pixel sparkle star (✦)
+        const s = r * 1.4;
+        const inner = r * 0.45;
+        ctx.beginPath();
+        ctx.moveTo(mx, my - s);
+        ctx.lineTo(mx + inner, my - inner);
+        ctx.lineTo(mx + s, my);
+        ctx.lineTo(mx + inner, my + inner);
+        ctx.lineTo(mx, my + s);
+        ctx.lineTo(mx - inner, my + inner);
+        ctx.lineTo(mx - s, my);
+        ctx.lineTo(mx - inner, my - inner);
+        ctx.closePath();
+        ctx.fill();
+      }
+      d += step;
+    }
+    carry = d - len;
+  }
+  ctx.restore();
+}
+
 function drawConveyorBelt(
   ctx: CanvasRenderingContext2D,
   cam: IsoCamera,
@@ -407,18 +522,19 @@ export function renderFactoryZone(params: RenderFactoryZoneParams) {
     ];
     const screenPts = pts.map(pt => isoProject(pt.x, floorY + 0.06, pt.z, cam));
     const col = ticketColor(desk.taskId);
+    const style = lineStyleForKey(desk.taskId);
 
-    // Subtle aisle-routed feeder guide rail connecting worker -> conveyor entry
-    ctx.save();
-    ctx.strokeStyle = isHighlighted ? col : (dark ? "rgba(56,189,248,0.48)" : "rgba(2,132,199,0.45)");
-    ctx.lineWidth = isHighlighted ? 2.4 : 1.6;
-    ctx.setLineDash([4, 4]);
-    ctx.lineDashOffset = activeWork ? -t * 24 : 0;
-    ctx.beginPath();
-    ctx.moveTo(screenPts[0].x, screenPts[0].y);
-    for (let i = 1; i < screenPts.length; i++) ctx.lineTo(screenPts[i].x, screenPts[i].y);
-    ctx.stroke();
-    ctx.restore();
+    // Distinct per-ticket aisle-routed feeder track (dashes, dots, stars, chevrons, diamonds, dash-dot)
+    drawStyledPolyline(
+      ctx,
+      screenPts,
+      style,
+      col,
+      isHighlighted ? 2.4 : 1.7,
+      t,
+      activeWork,
+      isHighlighted ? 0.96 : (dark ? 0.72 : 0.68),
+    );
 
     // Animated moving pixel feature box riding cleanly along the open aisle & walkway onto the conveyor!
     if (activeWork) {
@@ -524,7 +640,7 @@ export function renderFactoryZone(params: RenderFactoryZoneParams) {
     drawCrate(ctx, cam, projectId, c, offsetX, floorY, t, dark, hoveredCrateId, hoveredTaskId, selectedTaskId, crateHits);
   }
 
-  // 6. Glowing split-ticket arcs across parallel repo lines
+  // 6. Glowing split-ticket arcs across parallel repo lines (each ticket gets its own distinct pattern + color!)
   for (const link of factory.splitLinks) {
     const active = hoveredTaskId === link.taskId || selectedTaskId === link.taskId;
     if (!active && !showAllLinks) continue;
@@ -532,17 +648,26 @@ export function renderFactoryZone(params: RenderFactoryZoneParams) {
     const p1 = isoProject(offsetX + link.to.x, floorY + link.to.y + 0.72, link.to.z, cam);
     const midX = (p0.x + p1.x) / 2;
     const midY = Math.min(p0.y, p1.y) - (active ? 26 : 16);
-    ctx.save();
-    ctx.strokeStyle = link.color;
-    ctx.lineWidth = active ? 2.5 : 1.5;
-    ctx.globalAlpha = active ? 0.95 : 0.45;
-    ctx.setLineDash([6, 4]);
-    ctx.lineDashOffset = -t * 22;
-    ctx.beginPath();
-    ctx.moveTo(p0.x, p0.y);
-    ctx.quadraticCurveTo(midX, midY, p1.x, p1.y);
-    ctx.stroke();
-    ctx.restore();
+    const arcPts: Array<{ x: number; y: number }> = [];
+    const steps = 14;
+    for (let s = 0; s <= steps; s++) {
+      const u = s / steps;
+      const inv = 1 - u;
+      arcPts.push({
+        x: inv * inv * p0.x + 2 * inv * u * midX + u * u * p1.x,
+        y: inv * inv * p0.y + 2 * inv * u * midY + u * u * p1.y,
+      });
+    }
+    drawStyledPolyline(
+      ctx,
+      arcPts,
+      lineStyleForKey(link.taskId),
+      link.color,
+      active ? 2.4 : 1.6,
+      t,
+      true,
+      active ? 0.96 : 0.52,
+    );
   }
 
   // 7. Station headers (Ground front edge & Cloud sky deck; kept crisp in single-floor or zoomed-in tower mode)

@@ -1064,6 +1064,49 @@ fn subtree_height(conn: &Connection, id: &str) -> SqlResult<usize> {
     Ok(height)
 }
 
+/// Every ticket below `id` (children, grandchildren…), parents before their children.
+fn descendant_ids(conn: &Connection, id: &str) -> SqlResult<Vec<String>> {
+    let mut out: Vec<String> = vec![];
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::from([id.to_string()]);
+    let mut level = vec![id.to_string()];
+    let mut stmt = conn.prepare("SELECT id FROM tasks WHERE parent_id=?1 ORDER BY position, created_at")?;
+    while !level.is_empty() && out.len() < 10_000 {
+        let mut next = vec![];
+        for n in &level {
+            for c in stmt.query_map(params![n], |r| r.get::<_, String>(0))? {
+                let c = c?;
+                if seen.insert(c.clone()) { next.push(c); }
+            }
+        }
+        out.extend(next.iter().cloned());
+        level = next;
+    }
+    Ok(out)
+}
+
+/// Moves every descendant of `id` to `project_id`, mapping each status onto the
+/// target board's columns. Returns how many tickets moved.
+fn move_subtree_project(conn: &Connection, id: &str, project_id: &str, ts: &str, actor: &str, harness: &str) -> SqlResult<usize> {
+    let ids = descendant_ids(conn, id)?;
+    for d in &ids {
+        let (from_project, from_status): (String, String) =
+            conn.query_row("SELECT project_id, status FROM tasks WHERE id=?1", params![d], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        if from_project == project_id { continue; }
+        let status = normalize_status_for_project(conn, project_id, &from_status)?;
+        conn.execute(
+            "UPDATE tasks SET project_id=?1, status=?2, board_position=0, updated_at=?3 WHERE id=?4",
+            params![project_id, status, ts, d],
+        )?;
+        let note = format!("moved project with {id}");
+        if status != from_status {
+            log_event(conn, d, "status_changed", Some(&from_status), Some(&status), actor, harness, &note)?;
+        } else {
+            log_event(conn, d, "updated", Some(&from_status), Some(&status), actor, harness, &note)?;
+        }
+    }
+    Ok(ids.len())
+}
+
 /// Rules for making `parent_id` the parent of `child` (None = a ticket not created yet):
 /// parent exists, same project, no cycle, depth at most MAX_TASK_DEPTH.
 fn check_parent(conn: &Connection, child: Option<&str>, child_project: &str, parent_id: &str) -> SqlResult<()> {
@@ -1947,8 +1990,10 @@ pub fn update_task(id: &str, patch: TaskPatch, actor: &str, harness: &str) -> Sq
         conn.execute("INSERT OR IGNORE INTO project_paths(project_id,path,created_at) VALUES(?1,?2,?3)", params![project_id, repo_path, ts])?;
     }
     if project_id != existing.project_id {
-        // Parent and children must share a project: moving detaches both directions.
-        conn.execute("UPDATE tasks SET parent_id=NULL WHERE id=?1 OR parent_id=?1", params![id])?;
+        // Parent and children must share a project: the ticket leaves its old parent,
+        // and its whole subtree (stories, subtasks) moves with it, links intact.
+        conn.execute("UPDATE tasks SET parent_id=NULL WHERE id=?1", params![id])?;
+        move_subtree_project(&conn, id, &project_id, &ts, actor, harness)?;
     }
     let board_position = if from_status != status || project_id != existing.project_id { 0 } else { existing.board_position };
     conn.execute(
@@ -3481,6 +3526,41 @@ mod tests {
             let cleared = set_task_parent(&loose.id, Some(" ".into()), "t", "test").unwrap().unwrap();
             assert_eq!(cleared.parent_id, None);
             assert!(list_events(&loose.id).unwrap().iter().any(|e| e.note == "parent cleared"));
+        });
+    }
+
+    #[test]
+    fn moving_an_epic_to_another_project_brings_its_subtree() {
+        with_temp_db("epic_move", || {
+            let epic = new_task("Checkout", "epic", "in_progress", None);
+            let story = new_task("API", "task", "ready", Some(&epic.id));
+            let sub = new_task("Endpoint", "task", "done", Some(&story.id));
+            let stays = new_task("Docs", "task", "ready", Some(&epic.id));
+            let bystander = new_task("Unrelated", "task", "ready", None);
+            let other = create_project(ProjectInput { name: "Other".into(), description: None, paths: None, ticket_prefix: None }).unwrap();
+            let other2 = create_project(ProjectInput { name: "Other 2".into(), description: None, paths: None, ticket_prefix: None }).unwrap();
+            let move_to = |id: &str, pid: &str| {
+                let mut patch = empty_patch();
+                patch.project_id = Some(pid.to_string());
+                update_task(id, patch, "user", "ui").unwrap().unwrap()
+            };
+
+            // A story moved alone leaves its epic; its subtask goes with it.
+            let moved = move_to(&story.id, &other2.id);
+            assert_eq!(moved.parent_id, None, "leaves its parent in the old project");
+            let u = get_task(&sub.id).unwrap().unwrap();
+            assert_eq!((u.project_id.as_str(), u.parent_id.as_deref()), (other2.id.as_str(), Some(story.id.as_str())));
+            assert_eq!(get_task(&epic.id).unwrap().unwrap().child_count, 1, "epic keeps only Docs");
+            assert!(list_events(&sub.id).unwrap().iter().any(|e| e.note == format!("moved project with {}", story.id)));
+
+            // Moving the epic brings every remaining child, links intact.
+            let e = move_to(&epic.id, &other.id);
+            assert_eq!(e.project_id, other.id);
+            let d = get_task(&stays.id).unwrap().unwrap();
+            assert_eq!((d.project_id.as_str(), d.parent_id.as_deref()), (other.id.as_str(), Some(epic.id.as_str())));
+            assert_eq!(get_task(&epic.id).unwrap().unwrap().child_count, 1);
+            assert_eq!(get_task(&sub.id).unwrap().unwrap().project_id, other2.id, "already-moved subtree untouched");
+            assert_ne!(get_task(&bystander.id).unwrap().unwrap().project_id, other.id, "unrelated tickets stay");
         });
     }
 

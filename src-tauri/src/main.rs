@@ -601,6 +601,73 @@ async fn update_task_screen(id: String, kind: String, caption: String) -> Result
 }
 
 #[tauri::command]
+async fn get_priority_board() -> Result<db::PriorityBoardData, ApiError> {
+    run_blocking(|| db::get_priority_board().map_err(Into::into)).await
+}
+
+#[tauri::command]
+async fn add_priority_goal(title: String, color: Option<String>) -> Result<db::PriorityGoal, ApiError> {
+    run_blocking(move || db::add_priority_goal(&title, color.as_deref()).map_err(Into::into)).await
+}
+
+#[tauri::command]
+async fn delete_priority_goal(id: String) -> Result<bool, ApiError> {
+    run_blocking(move || db::delete_priority_goal(&id).map_err(Into::into)).await
+}
+
+#[tauri::command]
+async fn add_priority_item(
+    kind: Option<String>,
+    task_id: Option<String>,
+    title: Option<String>,
+    note: Option<String>,
+    goal_id: Option<String>,
+    to_top: Option<bool>,
+) -> Result<db::PriorityItem, ApiError> {
+    run_blocking(move || {
+        db::add_priority_item(
+            kind.as_deref().unwrap_or("freeform"),
+            task_id.as_deref(),
+            title.as_deref().unwrap_or(""),
+            note.as_deref(),
+            goal_id.as_deref(),
+            to_top.unwrap_or(false),
+        )
+        .map_err(Into::into)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn update_priority_item(
+    id: String,
+    title: Option<String>,
+    note: Option<String>,
+    goal_id: Option<String>,
+    completed: Option<bool>,
+) -> Result<Option<db::PriorityItem>, ApiError> {
+    run_blocking(move || {
+        db::update_priority_item(&id, title.as_deref(), note.as_deref(), goal_id.as_deref(), completed).map_err(Into::into)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn reorder_priority_items(ids: Vec<String>) -> Result<Vec<db::PriorityItem>, ApiError> {
+    run_blocking(move || db::reorder_priority_items(&ids).map_err(Into::into)).await
+}
+
+#[tauri::command]
+async fn delete_priority_item(id: String) -> Result<bool, ApiError> {
+    run_blocking(move || db::delete_priority_item(&id).map_err(Into::into)).await
+}
+
+#[tauri::command]
+async fn clear_completed_priority_items() -> Result<usize, ApiError> {
+    run_blocking(|| db::clear_completed_priority_items().map_err(Into::into)).await
+}
+
+#[tauri::command]
 async fn delete_task_screen(id: String) -> Result<bool, ApiError> {
     run_blocking(move || screens::delete_screen(&id, "user", "ui").map_err(Into::into)).await
 }
@@ -683,6 +750,14 @@ fn main() {
             set_plan_comment_status,
             resolve_all_plan_comments,
             delete_plan_comment,
+            get_priority_board,
+            add_priority_goal,
+            delete_priority_goal,
+            add_priority_item,
+            update_priority_item,
+            reorder_priority_items,
+            delete_priority_item,
+            clear_completed_priority_items,
             open_external_url,
             delete_task,
             set_tasks_archived,

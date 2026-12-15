@@ -98,7 +98,8 @@ test("buildOfficeTower stacks one floor per board, orders desks by urgency, and 
   const occupiedOnly = buildOfficeTower(projects, tasks, tails, ["JEF-1", "JEF-2", "TOR-1"], false);
   assert.deepEqual(occupiedOnly[0].desks.map(d => d.taskId), ["JEF-1", "JEF-2"]);
 
-  // Unarchived Done tickets rest at their desk with done=true; archived Done tickets leave the floor.
+  // Unarchived Done tickets rest at their desk with done=true; archived Done tickets leave the desk
+  // (even if a stale terminal tail lingers) and hang out in the Kitchen/Arcade lounge instead!
   const withDoneAndArchived = buildOfficeTower(
     [projects[0]],
     [
@@ -106,8 +107,8 @@ test("buildOfficeTower stacks one floor per board, orders desks by urgency, and 
       makeTask("JEF-5", "P1", "done", "Finished ticket resting"),
       { ...makeTask("JEF-6", "P1", "done", "Archived ticket"), archivedAt: "2026-12-14T10:00:00Z" },
     ],
-    tails,
-    ["JEF-1", "JEF-2"],
+    { ...tails, "JEF-6": { lines: ["stale output"], state: "idle", quietSecs: 30, harness: "Claude" } },
+    ["JEF-1", "JEF-2", "JEF-6"],
     true,
   );
   const doneDesk = withDoneAndArchived[0].desks.find(d => d.taskId === "JEF-5");
@@ -115,6 +116,31 @@ test("buildOfficeTower stacks one floor per board, orders desks by urgency, and 
   assert.equal(doneDesk?.occupied, false);
   assert.equal(withDoneAndArchived[0].counts.done, 1);
   assert.equal(withDoneAndArchived[0].desks.some(d => d.taskId === "JEF-6"), false);
+  assert.equal(withDoneAndArchived[0].lounge.some(g => g.taskId === "JEF-6"), true);
+
+  // Tickets still in To Do (ready / to_do) stay out of the worker area unless an agent is actively working.
+  const projWithPlanning: Project = {
+    ...projects[0],
+    statuses: [
+      { key: "backlog", label: "Backlog", color: "#9AA3AD", description: "", position: 0, isDone: false, isCancelled: false, wipLimit: 0 },
+      { key: "ready", label: "To Do", color: "#9AA3AD", description: "", position: 1, isDone: false, isCancelled: false, wipLimit: 0 },
+      { key: "planning", label: "Planning", color: "#6366F1", description: "", position: 2, isDone: false, isCancelled: false, wipLimit: 0 },
+      { key: "in_progress", label: "In Progress", color: "#C2410C", description: "", position: 3, isDone: false, isCancelled: false, wipLimit: 0 },
+      { key: "done", label: "Done", color: "#2F7A4F", description: "", position: 4, isDone: true, isCancelled: false, wipLimit: 0 },
+    ],
+  };
+  const filteredFloor = buildOfficeTower(
+    [projWithPlanning],
+    [
+      makeTask("JEF-10", "P1", "ready", "Queued To Do with idle shell"),
+      makeTask("JEF-11", "P1", "planning", "Planning ticket"),
+      makeTask("JEF-12", "P1", "in_progress", "In Progress ticket"),
+    ],
+    { "JEF-10": { lines: ["$ "], state: "idle", quietSecs: 60, harness: "Shell" } },
+    ["JEF-10"],
+    true,
+  )[0];
+  assert.deepEqual(filteredFloor.desks.map(d => d.taskId), ["JEF-11", "JEF-12"]);
 });
 
 test("isometric projection and hit testing pick desks and tower floors accurately", () => {

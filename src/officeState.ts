@@ -186,6 +186,14 @@ export interface OfficeDesk {
   z: number;
 }
 
+export interface LoungeGuest {
+  taskId: string;
+  title: string;
+  harness: string | null;
+  persona: DeskPersona;
+  spot: "coffee" | "arcade" | "chill";
+}
+
 export interface OfficeFloor {
   projectId: string;
   name: string;
@@ -195,6 +203,8 @@ export interface OfficeFloor {
   width: number;
   depth: number;
   desks: OfficeDesk[];
+  /** Recently archived tickets relaxing in the left-wall Kitchen / Arcade Lounge (never occupying work desks). */
+  lounge: LoungeGuest[];
   counts: {
     occupied: number;
     reserved: number;
@@ -220,12 +230,25 @@ function isDoneUnarchived(task: Task, project?: Project): boolean {
   return (task.status || "").toLowerCase() === "done";
 }
 
+function normStatus(s: string | undefined | null): string {
+  return (s || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+}
+
+function isTodoOrBacklog(task: Task, project?: Project): boolean {
+  const st = project?.statuses?.find(s => s.key === task.status);
+  const key = normStatus(task.status);
+  const label = normStatus(st?.label);
+  const queued = new Set(["backlog", "ready", "todo", "inbox", "later", "ideas"]);
+  return queued.has(key) || queued.has(label);
+}
+
 function isActiveInMotion(task: Task, project?: Project): boolean {
   if (task.archivedAt) return false;
   const st = project?.statuses?.find(s => s.key === task.status);
   if (st?.isDone || st?.isCancelled) return false;
-  const key = (task.status || "").toLowerCase();
-  if (key === "backlog" || key === "ready" || key === "todo" || key === "done" || key === "cancelled") return false;
+  if (isTodoOrBacklog(task, project)) return false;
+  const key = normStatus(task.status);
+  if (key === "done" || key === "cancelled" || key === "canceled") return false;
   return true;
 }
 
@@ -257,8 +280,14 @@ export function buildFloor(
   const items: Array<Omit<OfficeDesk, "col" | "row" | "x" | "z">> = [];
 
   for (const t of projectTasks) {
+    // Archived tickets NEVER occupy a work desk (even if a stale terminal tail lingered).
+    if (t.archivedAt) continue;
     const tail = tails[t.id];
-    const occupied = Boolean(tail) || runningSet.has(t.id);
+    const hasTerminal = Boolean(tail) || runningSet.has(t.id);
+    // Tickets still in To Do / Backlog stay out of the working area unless an agent is actively running on them.
+    const activelyWorking = Boolean(tail && (tail.state === "working" || tail.state === "waiting" || tail.state === "plan" || tail.state === "limit"));
+    if (isTodoOrBacklog(t, project) && !activelyWorking) continue;
+    const occupied = hasTerminal;
     const done = !occupied && recentDoneIds.has(t.id);
     if (!occupied && !done && !(includeReserved && isActiveInMotion(t, project))) continue;
     if (done && !includeReserved) continue;
@@ -329,6 +358,25 @@ export function buildFloor(
           : counts.working > 0 ? "working"
             : "none";
 
+  // Recently archived tickets relax in the Kitchen / Arcade Lounge (up to 3 guests so the lounge stays cozy).
+  const loungeSpots: Array<LoungeGuest["spot"]> = ["coffee", "arcade", "chill"];
+  const lounge: LoungeGuest[] = projectTasks
+    .filter(t => Boolean(t.archivedAt))
+    .sort((a, b) => (b.archivedAt || b.updatedAt || "").localeCompare(a.archivedAt || a.updatedAt || ""))
+    .slice(0, 3)
+    .map((t, idx) => {
+      const harness = t.preferredHarness || t.sourceHarness || null;
+      const avatar = avatarForHarness(harness);
+      const persona = resolveDeskPersona(t.id, t.title, t.kind, harness, avatar.shirt, avatar.accent, personaMode);
+      return {
+        taskId: t.id,
+        title: t.title,
+        harness,
+        persona,
+        spot: loungeSpots[idx % loungeSpots.length],
+      };
+    });
+
   return {
     projectId: project.id,
     name: project.name,
@@ -338,6 +386,7 @@ export function buildFloor(
     width,
     depth,
     desks,
+    lounge,
     counts,
     alert,
   };

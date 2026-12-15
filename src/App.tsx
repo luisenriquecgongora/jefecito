@@ -67,7 +67,7 @@ import { applyCardMove, computeColumnOrder, dropSide } from "./cardOrder";
 import { cardChips, chipForTab, ensureBaseline, markSeen, readSeen } from "./ticketChips";
 import { buildLatestUpdates, COPY_MODE_INFO, copyModeTooltip, formatRelativeTime, formatTaskCopyText, isCommitLinkedToTask } from "./ticketUpdates";
 import { ColumnMigrationItem, computeColumnMigrations, moveWorkflowStatus, normalizeWorkflowStatuses } from "./workflowMigration";
-import { addPendingImage, buildNewTaskInput, EMPTY_STORED_DRAFT, hasDraftText, imageFiles, NEW_TASK_CREATE_MORE_KEY, NEW_TASK_DRAFT_KEY, parseStoredDraft, PendingImage } from "./newTask";
+import { addPendingImage, buildNewTaskInput, defaultNewTaskParent, EMPTY_STORED_DRAFT, hasDraftText, imageFiles, NEW_TASK_CREATE_MORE_KEY, NEW_TASK_DRAFT_KEY, parseStoredDraft, PendingImage } from "./newTask";
 import { applyTheme, cycleThemePreference, DAY_PHASE_INFO, parseThemePreference, resolveDayPhaseForPref, resolveTheme, THEME_KEY, THEME_OPTIONS, ThemePreference } from "./theme";
 import { detectSoundEvents, parseSoundSettings, playSound, SOUND_EVENT_META, SOUND_MODE_OPTIONS, SOUND_SETTINGS_KEY, SoundMode, SoundSettings, SoundSnapshot } from "./soundFx";
 import { ExplainPopover } from "./ExplainPopover";
@@ -193,6 +193,7 @@ export default function App() {
   const [newTitle, setNewTitle] = useState(storedDraft.title);
   const [newPriority, setNewPriority] = useState<Priority>("normal");
   const [newStatus, setNewStatus] = useState<string>("ready");
+  const [newParentId, setNewParentId] = useState("");
   const [newRepo, setNewRepo] = useState("");
   const [newPreferredHarness, setNewPreferredHarness] = useState("");
   const [newPreferredModel, setNewPreferredModel] = useState("");
@@ -947,7 +948,7 @@ export default function App() {
     const projectId = activeProject?.id || projects[0]?.id || "";
     const proj = projects.find(p=>p.id===projectId);
     const input = buildNewTaskInput(
-      { title: newTitle, description: newDescription, acceptance: newAcceptance, priority: newPriority, status: newStatus, repo: newRepo },
+      { title: newTitle, description: newDescription, acceptance: newAcceptance, priority: newPriority, status: newStatus, repo: newRepo, parentId: newParentId },
       { projectId, statuses, repoFilter, primaryPath: proj?.primaryPath },
     );
     if (!input) return;
@@ -1163,6 +1164,12 @@ export default function App() {
   }
 
   const projectTasks = useMemo(() => (allProjectTasks.length || !tasks.length ? allProjectTasks : tasks), [allProjectTasks, tasks]);
+  useEffect(() => {
+    if (!showNewTask) return;
+    setNewParentId(defaultNewTaskParent(selected, new Map(projectTasks.map(t => [t.id, t])), activeProject?.id || ""));
+    // Only when the dialog opens: picking another epic inside it must stick.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showNewTask]);
   const repos = useMemo(() => {
     const taskRepos = projectTasks.map(t => t.repoPath).filter(Boolean) as string[];
     const projectRepos = activeProject?.paths || [];
@@ -3339,6 +3346,14 @@ export default function App() {
                 <div className="field"><label>Priority</label><select value={newPriority} onChange={e=>setNewPriority(e.target.value as Priority)}>{PRIORITIES.map(p=><option key={p} value={p}>{PRIORITY_LABELS[p]}</option>)}</select></div>
                 <div className="field"><label>Status</label><select value={effectiveNewStatus} onChange={e=>setNewStatus(e.target.value)}>{statuses.map(s=><option key={s.key} value={s.key}>{s.label}</option>)}</select></div>
               </div>
+              {feat("epics") && projectTasks.some(t => t.kind === "epic" && !t.archivedAt) && (
+                <div className="field"><label>Epic <span style={{color:"var(--muted)", fontWeight:400}}>(links the new ticket as its subtask)</span></label>
+                  <select value={newParentId} onChange={e=>setNewParentId(e.target.value)}>
+                    <option value="">None (top level)</option>
+                    {projectTasks.filter(t => t.kind === "epic" && (!t.archivedAt || t.id === newParentId)).map(t => <option key={t.id} value={t.id}>{t.id} · {t.title}</option>)}
+                  </select>
+                </div>
+              )}
               {feat("terminal") && (
                 <div className="grid2">
                   <div className="field">

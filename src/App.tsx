@@ -6,7 +6,7 @@ import { PriorityBoardPanel } from "./PriorityBoardPanel";
 import { parseFocusCap, PRIORITY_DOCK_OPEN_KEY, PRIORITY_FOCUS_CAP_KEY, type FocusCap } from "./priorityBoard";
 import { TicketTracePanel } from "./TicketTracePanel";
 import { TabStrip } from "./TabStrip";
-import { escLeavesFullView } from "./tabStripState";
+import { escLeavesFullView, tabRenameTarget } from "./tabStripState";
 import { CardThumb } from "./CardThumb";
 import { CardMenu, MergeDialog } from "./CardMenu";
 import { ActivityItem, ageLabel, daysSince, feedTab, isStuck, isUnread, loadFeedSeen, prChip, PullRequest, saveFeedSeen } from "./cardSignals";
@@ -449,6 +449,9 @@ export default function App() {
   const [editingCol, setEditingCol] = useState<string | null>(null);
   const [editingColValue, setEditingColValue] = useState("");
   const [tabContextMenu, setTabContextMenu] = useState<{ x: number; y: number; projectId: string } | null>(null);
+  const [renamingTabId, setRenamingTabId] = useState<string | null>(null);
+  const [tabNameDraft, setTabNameDraft] = useState("");
+  const tabRenameCancelled = useRef(false);
   const [showProjectConfig, setShowProjectConfig] = useState(false);
   const [configProjectId, setConfigProjectId] = useState<string>("");
   const [configProjectName, setConfigProjectName] = useState<string>("");
@@ -1329,7 +1332,7 @@ export default function App() {
             <div
               key={pj.id}
               className={`project-tab ${isPjActive ? "active" : ""} ${isDraggingThis ? "tab-dragging" : ""} ${overSide === "left" ? "tab-drag-left" : overSide === "right" ? "tab-drag-right" : ""}`}
-              draggable
+              draggable={renamingTabId !== pj.id}
               onDragStart={e => {
                 activeDragRef.current = { type: "tab", id: pj.id };
                 setDragTabId(pj.id);
@@ -1375,12 +1378,39 @@ export default function App() {
                   await handleTabReorder(fromId, pj.id, side);
                 }
               }}
-              onClick={() => switchProject(pj.id)}
+              onClick={() => { if (renamingTabId !== pj.id) switchProject(pj.id); }}
+              onDoubleClick={() => { tabRenameCancelled.current = false; setRenamingTabId(pj.id); setTabNameDraft(pj.name); }}
               onContextMenu={e => { e.preventDefault(); setTabContextMenu({ x:e.clientX, y:e.clientY, projectId:pj.id }); }}
-              title={`${pj.name}\nPrefix: ${pj.ticketPrefix || "JEF"}-*\nPrimary: ${pj.primaryPath || "(none)"}\nDrag left or right to reorder • Right-click for options`}
+              title={`${pj.name}\nPrefix: ${pj.ticketPrefix || "JEF"}-*\nPrimary: ${pj.primaryPath || "(none)"}\nDrag left or right to reorder • Double-click to rename • Right-click for options`}
             >
               <span className="tab-icon">📁</span>
-              <span className="tab-title">{pj.name}</span>
+              {renamingTabId === pj.id ? (
+                <input
+                  className="tab-rename-input"
+                  autoFocus
+                  aria-label="Project name"
+                  value={tabNameDraft}
+                  size={Math.max(6, tabNameDraft.length + 1)}
+                  onFocus={e => e.currentTarget.select()}
+                  onChange={e => setTabNameDraft(e.target.value)}
+                  onClick={e => e.stopPropagation()}
+                  onDoubleClick={e => e.stopPropagation()}
+                  onKeyDown={e => {
+                    e.stopPropagation();
+                    if (e.key === "Enter") e.currentTarget.blur();
+                    else if (e.key === "Escape") { tabRenameCancelled.current = true; setRenamingTabId(null); }
+                  }}
+                  onBlur={async () => {
+                    if (tabRenameCancelled.current) return;
+                    const name = tabRenameTarget(tabNameDraft, pj.name);
+                    setRenamingTabId(null);
+                    if (!name) return;
+                    try { await api.renameProject(pj.id, name); await refresh(selectedId); } catch (err: any) { setErr(String(err?.message || err)); }
+                  }}
+                />
+              ) : (
+                <span className="tab-title">{pj.name}</span>
+              )}
               {isPjActive && <span className="tab-badge">{stats.total}</span>}
               {isPjActive && (
                 <span

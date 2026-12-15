@@ -32,3 +32,9 @@ export function scrollToReveal(tabLeft: number, tabWidth: number, scrollLeft: nu
 export function escLeavesFullView(ctx: { inTerminal: boolean; inEditable: boolean; overlayOpen: boolean }): boolean {
   return !ctx.inTerminal && !ctx.inEditable && !ctx.overlayOpen;
 }
+
+/** The name to save when an inline tab rename ends, or null when nothing should change (blank or same). */
+export function tabRenameTarget(draft: string, current: string): string | null {
+  const name = draft.replace(/\s+/g, " ").trim();
+  return name && name !== current ? name : null;
+}

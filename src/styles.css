@@ -1746,3 +1746,14 @@ button.pr-chip:hover { filter: brightness(.95); text-decoration: underline; }
 @media (max-width: 1100px) {
   .priority-dock { width: 256px; }
 }
+.project-tab .tab-rename-input {
+  font: inherit;
+  padding: 0 4px;
+  min-width: 0;
+  max-width: 220px;
+  height: 20px;
+  border: 1px solid var(--accent, #4c8bf5);
+  border-radius: 4px;
+  background: var(--panel, #fff);
+  color: inherit;
+}

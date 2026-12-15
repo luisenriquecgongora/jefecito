@@ -1,7 +1,9 @@
 ﻿import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
-import { BoardStats, CopyMode, DetailTab, GitCommit, PlanComment, PRIORITIES, Priority, Project, ProjectStatus, Task, TaskApproval, TaskEvent, TaskPlan } from "./types";
+import { BoardStats, CopyMode, DetailTab, GitCommit, PlanComment, PRIORITIES, Priority, PriorityBoardData, Project, ProjectStatus, Task, TaskApproval, TaskEvent, TaskPlan } from "./types";
+import { PriorityBoardPanel } from "./PriorityBoardPanel";
+import { parseFocusCap, PRIORITY_DOCK_OPEN_KEY, PRIORITY_FOCUS_CAP_KEY, type FocusCap } from "./priorityBoard";
 import { TicketTracePanel } from "./TicketTracePanel";
 import { TabStrip } from "./TabStrip";
 import { escLeavesFullView } from "./tabStripState";
@@ -225,6 +227,62 @@ export default function App() {
     mapping: Record<string, string>;
   } | null>(null);
   const [gitHistory, setGitHistory] = useState<GitCommit[]>([]);
+  const [priorityBoard, setPriorityBoard] = useState<PriorityBoardData>({ goals: [], items: [] });
+  const [globalTasks, setGlobalTasks] = useState<Task[]>([]);
+  const [priorityDockOpen, setPriorityDockOpen] = useState<boolean>(() => {
+    const saved = readLocal(PRIORITY_DOCK_OPEN_KEY);
+    if (saved === "1") return true;
+    if (saved === "0") return false;
+    return typeof window !== "undefined" ? window.innerWidth >= 1280 : true;
+  });
+  const [priorityFocusCap, setPriorityFocusCap] = useState<FocusCap>(() => parseFocusCap(readLocal(PRIORITY_FOCUS_CAP_KEY)));
+  const refreshPriorityBoard = useCallback(async () => {
+    try {
+      const [pb, all] = await Promise.all([api.getPriorityBoard(), api.listTasks()]);
+      setPriorityBoard(pb);
+      setGlobalTasks(all);
+    } catch { /* ignore */ }
+  }, []);
+  useEffect(() => {
+    writeLocal(PRIORITY_DOCK_OPEN_KEY, priorityDockOpen ? "1" : "0");
+  }, [priorityDockOpen]);
+  useEffect(() => {
+    writeLocal(PRIORITY_FOCUS_CAP_KEY, String(priorityFocusCap));
+  }, [priorityFocusCap]);
+  useEffect(() => {
+    void refreshPriorityBoard();
+  }, [refreshPriorityBoard]);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.altKey && (e.key === "p" || e.key === "P")) {
+        e.preventDefault();
+        setPriorityDockOpen(v => !v);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+  const pinnedTaskIds = useMemo(
+    () => new Set(priorityBoard.items.map(i => i.taskId).filter((id): id is string => Boolean(id))),
+    [priorityBoard.items],
+  );
+  const activePriorityCount = useMemo(
+    () => priorityBoard.items.filter(i => !i.completed).length,
+    [priorityBoard.items],
+  );
+  const togglePinTicket = async (task: Task) => {
+    const existing = priorityBoard.items.find(i => i.taskId === task.id);
+    if (existing) {
+      await api.deletePriorityItem(existing.id);
+      showToast(`Unpinned ${task.id} from Priority Board`);
+    } else {
+      await api.addPriorityItem({ kind: "ticket", taskId: task.id, title: task.title, toTop: false });
+      setPriorityDockOpen(true);
+      showToast(`Pinned ${task.id} to Priority Board`);
+    }
+    await refreshPriorityBoard();
+  };
+
   const [themePref, setThemePref] = useState<ThemePreference>(() => parseThemePreference(readLocal(THEME_KEY)));
   const [systemDark, setSystemDark] = useState(() => typeof window.matchMedia === "function" && window.matchMedia("(prefers-color-scheme: dark)").matches);
   const [clockTick, setClockTick] = useState(() => Date.now());
@@ -679,7 +737,7 @@ export default function App() {
         const action = deferred && !typing ? "reload" : liveRefreshAction(last, stamp, typing);
         last = stamp;
         if (action === "defer") { deferred = true; return; }
-        if (action === "reload") { deferred = false; await refresh(selectedRef.current); }
+        if (action === "reload") { deferred = false; await refresh(selectedRef.current); await refreshPriorityBoard(); }
       } catch { /* the next tick retries */ }
     };
     tick();
@@ -1213,6 +1271,7 @@ export default function App() {
 
   const commands = [
     { name: "New task", hint: "modal", run: () => setShowNewTask(true) },
+    { name: "Toggle Priority Board", hint: "Alt+P · right rail", run: () => setPriorityDockOpen(v => !v) },
     { name: "Bulk add / import tasks", hint: "list/csv/json", run: () => openBulkAdd() },
     { name: "Claim next task", hint: "next/claim/start", run: claimNext },
     { name: "New project", hint: "workspace", run: () => setShowProjectForm(true) },
@@ -1338,6 +1397,16 @@ export default function App() {
 
         <button className="add-tab-btn" title="Create new project..." onClick={()=>setShowProjectForm(true)}>+</button>
         <div className="project-tabs-actions" onClick={e => e.stopPropagation()}>
+          <button
+            type="button"
+            className="ghost theme-toggle-btn"
+            style={priorityDockOpen ? { borderColor: "var(--accent)", color: "var(--accent)", background: "var(--accent-soft)" } : undefined}
+            onClick={() => setPriorityDockOpen(v => !v)}
+            title="Toggle global right-side Priority Board across all boards (Alt+P)"
+            aria-pressed={priorityDockOpen}
+          >
+            📌 {activePriorityCount > 0 ? activePriorityCount : "Priorities"}
+          </button>
           <button
             type="button"
             className="ghost theme-toggle-btn"
@@ -1470,6 +1539,7 @@ export default function App() {
         />
       )}
 
+      <div className="workspace-frame">
       <div ref={layoutRef} className={`layout ${selected ? "" : "no-detail"} ${resizingPanel || resizingRail ? "resizing" : ""} ${resizingPanel && panelStacked ? "resizing-rows" : ""}`} style={{ ["--detail-w" as any]: `${panelWidth}px`, ["--rail-w" as any]: `${railWidth}px`, ...(panelHeight === null ? {} : { ["--detail-h" as any]: `${panelHeight}px` }) }}>
         <div
           className="rail-resizer"
@@ -2438,6 +2508,15 @@ export default function App() {
                 )}
               </div>
               <div className="detail-actions">
+                <button
+                  type="button"
+                  className="ghost"
+                  style={pinnedTaskIds.has(selected.id) ? { borderColor: "var(--accent)", color: "var(--accent)", background: "var(--accent-soft)" } : undefined}
+                  onClick={() => void togglePinTicket(selected)}
+                  title={pinnedTaskIds.has(selected.id) ? "Pinned in Priority Board (click to unpin)" : "Pin this ticket to your global Priority Board"}
+                >
+                  {pinnedTaskIds.has(selected.id) ? "📌 Pinned" : "📌 Pin"}
+                </button>
                 {(() => {
                   const close = closeAction(selected.status, projects.find(p => p.id === selected.projectId)?.statuses || statuses, events);
                   return close ? (
@@ -3046,6 +3125,39 @@ export default function App() {
           </aside>
           </>
         )}
+      </div>
+      {priorityDockOpen && (
+        <PriorityBoardPanel
+          board={priorityBoard}
+          allTasks={globalTasks.length > 0 ? globalTasks : projectTasks}
+          projects={projects}
+          terminalTails={terminalTails}
+          selectedTaskId={selectedId}
+          focusCap={priorityFocusCap}
+          onChangeFocusCap={setPriorityFocusCap}
+          onReload={refreshPriorityBoard}
+          onOpenTask={async taskId => {
+            const here = allProjectTasks.find(t => t.id === taskId) || tasks.find(t => t.id === taskId);
+            if (!here) {
+              const fetched = await api.getTask(taskId).catch(() => null);
+              if (fetched) {
+                if (fetched.projectId && fetched.projectId !== activeProjectId) {
+                  await switchProject(fetched.projectId);
+                } else {
+                  setAllProjectTasks(prev => (prev.some(x => x.id === fetched.id) ? prev : [...prev, fetched]));
+                }
+              }
+            }
+            await selectTask(taskId);
+          }}
+          onPromoteToTicket={(title, note) => {
+            setNewTitle(title);
+            setNewDescription(note);
+            setShowNewTask(true);
+          }}
+          onClose={() => setPriorityDockOpen(false)}
+        />
+      )}
       </div>
 
       {planFull && selected && plan && planHtml && (

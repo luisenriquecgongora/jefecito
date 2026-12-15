@@ -1,11 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { PRIORITIES, Priority, ProjectStatus, Task } from "./types";
+import { PRIORITIES, Priority, Project, ProjectStatus, Task } from "./types";
 import { PRIORITY_LABELS } from "./priority";
 
 export interface CardMenuActions {
   setStatus: (status: string) => void;
   setPriority: (p: Priority) => void;
   setEpic: (epicId: string | null) => void;
+  setProject: (projectId: string) => void;
   archive: (() => void) | null;
   merge: (() => void) | null;
   clear: () => void;
@@ -15,11 +16,13 @@ export interface CardMenuActions {
  * Right-click menu on board cards, acting on every selected card (or the clicked one).
  * Closes on Esc, on a click outside or after an action.
  */
-export function CardMenu({ x, y, targets, statuses, epics, actions, onClose }: {
+export function CardMenu({ x, y, targets, statuses, epics, projects = [], actions, onClose }: {
   x: number; y: number;
   targets: Task[];
   statuses: ProjectStatus[];
   epics: Task[];
+  /** Boards the tickets can move to (the current one is skipped). */
+  projects?: Project[];
   actions: CardMenuActions;
   onClose: () => void;
 }) {
@@ -67,6 +70,20 @@ export function CardMenu({ x, y, targets, statuses, epics, actions, onClose }: {
             <option value="">Move under epic…</option>
             <option value="__none__">No epic (top level)</option>
             {epicChoices.map(e => <option key={e.id} value={e.id}>{e.title}</option>)}
+          </select>
+        </>
+      )}
+      {projects.some(p => !targets.every(t => t.projectId === p.id)) && (
+        <>
+          <div className="card-menu-section">Board</div>
+          <select
+            className="card-menu-select"
+            value=""
+            aria-label="Move to board"
+            onChange={e => { const v = e.target.value; if (!v) return; actions.setProject(v); onClose(); }}
+          >
+            <option value="">Move to board…</option>
+            {projects.filter(p => !targets.every(t => t.projectId === p.id)).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
         </>
       )}

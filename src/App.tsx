@@ -38,7 +38,7 @@ import { GraphMode, GraphView } from "./GraphView";
 import { EpicPanel } from "./EpicPanel";
 import { InboxView } from "./InboxView";
 import { EpicsView } from "./EpicsView";
-import { progress as epicProgress } from "./epics";
+import { progress as epicProgress, projectMovePlan } from "./epics";
 import {
   BoardGroupBy,
   EpicFilterValue,
@@ -1123,20 +1123,28 @@ export default function App() {
     } catch (e: any) { setErr(String(e?.message || e)); }
   }
 
-  function moveTaskProject(id: string, nextProjectId: string) {
+  /** Moves tickets to another board; each one takes its subtasks along (see db.rs move_subtree_project). */
+  function moveTasksToProject(ids: string[], nextProjectId: string) {
     const dest = projects.find(x => x.id === nextProjectId);
+    const plan = projectMovePlan(projectTasks, ids);
     // Defer state/DB mutation off WebView2's native <select> change tick so the popup HWND closes cleanly
     setTimeout(async () => {
       try {
-        await api.updateTask(id, { projectId: nextProjectId } as any);
+        for (const id of plan.roots) await api.updateTask(id, { projectId: nextProjectId } as any);
         if (activeProject?.id && activeProject.id !== nextProjectId) {
-          showToast(`Moved ${id} → ${dest?.name || "project"}`);
+          const what = plan.roots.length === 1 ? plan.roots[0] : `${plan.roots.length} tickets`;
+          const extra = plan.total - plan.roots.length;
+          showToast(`Moved ${what}${extra ? ` + ${extra} subtask${extra === 1 ? "" : "s"}` : ""} → ${dest?.name || "project"}`);
+          setMultiIds([]);
         }
-        await refresh(id);
+        await refresh(ids.length === 1 ? ids[0] : selectedId);
       } catch (e: any) {
         setErr(String(e?.message || e));
       }
     }, 0);
+  }
+  function moveTaskProject(id: string, nextProjectId: string) {
+    moveTasksToProject([id], nextProjectId);
   }
   async function del(id: string) {
     if (!confirm(`Delete ${id}?`)) return;
@@ -1516,11 +1524,13 @@ export default function App() {
             targets={targets}
             statuses={statuses}
             epics={feat("epics") ? projectTasks.filter(t => t.kind === "epic" && !t.archivedAt) : []}
+            projects={projects}
             onClose={() => setCardMenu(null)}
             actions={{
               setStatus: status => after(targets.map(t => api.updateTask(t.id, { status }))),
               setPriority: priority => after(targets.map(t => api.updateTask(t.id, { priority }))),
               setEpic: epicId => after(targets.map(t => api.setTaskParent(t.id, epicId))),
+              setProject: projectId => moveTasksToProject(targets.map(t => t.id), projectId),
               archive: canArchiveAll(targets, finished) && !targets.some(t => t.archivedAt)
                 ? () => after([stopTerminalsOf(targets.map(t => t.id)), api.setTasksArchived(targets.map(t => t.id), true)]).then(() => setMultiIds([]))
                 : null,

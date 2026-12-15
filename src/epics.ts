@@ -63,3 +63,24 @@ export function parentCandidates(tasks: Task[], task: Task): Task[] {
     t.projectId === task.projectId && !banned.has(t.id) && depthOf(tasks, t.id) + h <= MAX_TASK_DEPTH,
   );
 }
+
+/**
+ * What a project move of `ids` really touches. A ticket moves with its whole subtree,
+ * so a selected ticket under another selected one is left out (moving it on its own
+ * would cut it from that parent). `roots` are the tickets to move; `total` counts
+ * them plus every descendant that follows.
+ */
+export function projectMovePlan(tasks: Task[], ids: string[]): { roots: string[]; total: number } {
+  const picked = new Set(ids);
+  const byId = new Map(tasks.map(t => [t.id, t]));
+  const underPicked = (id: string) => {
+    const seen = new Set<string>();
+    let cur = byId.get(id)?.parentId;
+    while (cur && !seen.has(cur)) { if (picked.has(cur)) return true; seen.add(cur); cur = byId.get(cur)?.parentId; }
+    return false;
+  };
+  const roots = [...picked].filter(id => !underPicked(id));
+  const moving = new Set(roots);
+  for (const r of roots) for (const d of descendantIds(tasks, r)) moving.add(d);
+  return { roots, total: moving.size };
+}

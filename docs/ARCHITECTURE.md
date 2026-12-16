@@ -141,3 +141,21 @@ flowchart LR
 | Emiliano (Local) harness, Model Hub & “What is this?” | `src-tauri/src/db.rs` (`preferred_harness`, `preferred_model`), `src-tauri/src/terminal.rs` (`list_emiliano_models`, `pull_local_model`, `explain_selection`), `cli/jefecito.py` (`--assign-harness`, `--assign-model`), `src/ExplainPopover.tsx`, `src/PlanFullscreenModal.tsx` | Promotes `Emiliano (Local)` (`emiliano chat / run --policy local --provider ollama --model <m>`) with local model listing & downloads in Settings, per-ticket/sub-ticket routing, and instant highlight/right-click **💡 What is this?** explanations powered by local Ollama/Emiliano (1–2 s, $0 cloud quota). |
 | Diverse interactive 3D personas & Web Audio alerts | `src/officePersonas.ts` (`resolveDeskPersona`), `src/officeScene.ts`, `src/soundFx.ts` (`playSound`, `detectSoundEvents`), `src/App.tsx` | Assigns diverse task-adaptive voxel personas (varied human silhouettes/hairstyles/glasses plus Pixel Cats, Foxes, Owls, Robots, Floating Debug Ghosts, and Plan Wizards) with right-click / button wave-and-pet reactions, plus zero-dependency Web Audio chimes (`Subtle` default / `Retro Pixel` / `Off`) in Settings and a global mute button in the top tab strip. |
 | Global Right-Side Priority Board | `src-tauri/src/db.rs` (`priority_goals`, `priority_items`), `src-tauri/src/main.rs`, `src/priorityBoard.ts`, `src/PriorityBoardPanel.tsx`, `src/App.tsx`, `cli/jefecito.py` (`priority`) | Persistent, collapsible right-side Priority Board (`Alt+P`, top-bar `📌` toggle, `Ctrl+K`) docked across every board. Supports North Star life/work goals with alignment counter, strict 1..N forced ranking (drag-and-drop + `⤒`/`↑`/`↓`), adjustable soft **Top 3 Focus Line** (`Top 3` / `Top 5` / `No cap`), hybrid freeform personal items (inline edit, promote `→ Ticket`), cross-board ticket search/import and Ticket Detail `📌 Pin`, live ticket status/agent sync, cross-board jump on click, and full SQLite + CLI (`jefecito priority`) persistence. |
+| Ticket steps (node flow) | `src-tauri/src/db.rs` (`task_steps`, `TaskStep`, `StepPatch`, `add_task_step`, `update_task_step`, `reorder_task_steps`, `TASK_SELECT` → `step_count`/`step_done`), `src-tauri/src/main.rs`, `src-tauri/src/api.rs` (`/api/tasks/{id}/steps`, `/api/steps/{id}`), `cli/jefecito.py` (`cmd_step`), `src/stepsState.ts`, `src/StepsPanel.tsx`, `src/ticketUpdates.ts` (`appendStepRule`) | A ticket can hold an ordered list of **steps** (todo → doing → done, or skipped), each with an optional agent and note. The Details tab draws them as connected nodes (click to advance; the current step, the first in progress else the first not started, pulses) above an editable list; cards show `◇ done/total` (skipped steps not counted). Agents read and tick them with `jefecito step list|add|start|done|skip|reopen|rm`, and every agent brief tells them to, so a ticket's steps work as a reusable recipe for whoever runs it. Steps are deleted with their ticket. See the diagram below. |
+
+### Ticket steps: who reads and writes them
+
+```mermaid
+flowchart LR
+    User["Person in the app"]:::input --> Panel["StepsPanel (Details tab)"]:::ours
+    Agent["Coding agent in a ticket terminal"]:::input --> CLI["jefecito step"]:::ours
+    Brief["Agent brief (appendStepRule)"]:::ours -.tells.-> Agent
+    Panel -- "Tauri IPC" --> DB[("task_steps")]:::output
+    CLI -- "local HTTP API, else SQLite" --> DB
+    DB -- "step_count / step_done" --> Card["Card chip ◇ 2/5"]:::output
+    DB --> Panel
+    classDef ours fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
+    classDef input fill:#ede9fe,stroke:#7c3aed,color:#3b0764
+    classDef output fill:#dcfce7,stroke:#16a34a,color:#14532d
+```
+Legend: purple = who acts, blue = our code, green = stored data and what it drives.

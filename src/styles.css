@@ -1747,6 +1747,13 @@ button.pr-chip:hover { filter: brightness(.95); text-decoration: underline; }
   .priority-dock { width: 256px; }
 }
 
+/* Priority Board: drag its left edge to resize (priorityDockWidth.ts) */
+.priority-dock { position: relative; }
+.priority-dock-resizer { position: absolute; top: 0; bottom: 0; left: 0; width: 6px; cursor: col-resize; z-index: 6; touch-action: none; }
+.priority-dock-resizer::before { content: ""; position: absolute; inset: 0 2px; border-radius: 2px; background: transparent; transition: background .15s; }
+.priority-dock-resizer:hover::before, .priority-dock-resizer:focus-visible::before { background: var(--accent); opacity: .45; }
+.priority-dock-resizer:focus-visible { outline: none; }
+
 /* Branch tree (click a factory belt): trunk + branches by kind */
 .branch-tree { width: min(720px, calc(100vw - 24px)); max-height: min(78vh, 760px); }
 .branch-tree-head { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--border); font-weight: 600; }

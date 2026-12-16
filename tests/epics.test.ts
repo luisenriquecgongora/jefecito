@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { depthOf, descendantIds, heightOf, isEpicLike, parentCandidates, progress } from "../src/epics.ts";
+import { depthOf, descendantIds, heightOf, isEpicLike, parentCandidates, progress, projectMovePlan } from "../src/epics.ts";
 import { groupByEpic, rollupState } from "../src/matrixState.ts";
 import type { MatrixRow, Task } from "../src/types.ts";
 
@@ -61,4 +61,12 @@ test("groupByEpic groups children under the epic and counts untraced children as
   assert.ok(onlyA[0].kind === "epic");
   assert.deepEqual(onlyA[0].untraced, ["B"]);
   assert.deepEqual(onlyA[0].states, ["partial", "partial"], "B has no commits yet, so the epic is not fully in dev");
+});
+
+test("a project move takes subtrees along and skips tickets under another selected one", () => {
+  const tasks = [task("E"), task("S", "E"), task("U", "S"), task("D", "E"), task("X")];
+  assert.deepEqual(projectMovePlan(tasks, ["E"]), { roots: ["E"], total: 4 });
+  assert.deepEqual(projectMovePlan(tasks, ["U", "E", "X"]), { roots: ["E", "X"], total: 5 }, "U follows E");
+  assert.deepEqual(projectMovePlan(tasks, ["S"]), { roots: ["S"], total: 2 });
+  assert.deepEqual(projectMovePlan(tasks, ["X"]), { roots: ["X"], total: 1 });
 });

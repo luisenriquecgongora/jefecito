@@ -1792,3 +1792,15 @@ button.pr-chip:hover { filter: brightness(.95); text-decoration: underline; }
 .steps-add input { flex: 1; }
 .card-steps { font-family: var(--mono); font-size: 10.5px; color: var(--muted); }
 .card-steps.all-done { color: var(--green); }
+
+.project-tab .tab-rename-input {
+  font: inherit;
+  padding: 0 4px;
+  min-width: 0;
+  max-width: 220px;
+  height: 20px;
+  border: 1px solid var(--accent, #4c8bf5);
+  border-radius: 4px;
+  background: var(--panel, #fff);
+  color: inherit;
+}

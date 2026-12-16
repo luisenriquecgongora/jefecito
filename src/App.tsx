@@ -6,7 +6,7 @@ import { PriorityBoardPanel } from "./PriorityBoardPanel";
 import { parseFocusCap, PRIORITY_DOCK_OPEN_KEY, PRIORITY_FOCUS_CAP_KEY, type FocusCap } from "./priorityBoard";
 import { TicketTracePanel } from "./TicketTracePanel";
 import { TabStrip } from "./TabStrip";
-import { escLeavesFullView } from "./tabStripState";
+import { escLeavesFullView, tabRenameTarget } from "./tabStripState";
 import { CardThumb } from "./CardThumb";
 import { CardMenu, MergeDialog } from "./CardMenu";
 import { ActivityItem, ageLabel, daysSince, feedTab, isStuck, isUnread, loadFeedSeen, prChip, PullRequest, saveFeedSeen } from "./cardSignals";
@@ -38,9 +38,11 @@ import { GraphMode, GraphView } from "./GraphView";
 import { EpicPanel } from "./EpicPanel";
 import { StepsPanel } from "./StepsPanel";
 import { stepChip } from "./stepsState";
+
+import { planIsStale, planSaveBlocked } from "./planGuard";
 import { InboxView } from "./InboxView";
 import { EpicsView } from "./EpicsView";
-import { progress as epicProgress } from "./epics";
+import { progress as epicProgress, projectMovePlan } from "./epics";
 import {
   BoardGroupBy,
   EpicFilterValue,
@@ -69,7 +71,7 @@ import { applyCardMove, computeColumnOrder, dropSide } from "./cardOrder";
 import { cardChips, chipForTab, ensureBaseline, markSeen, readSeen } from "./ticketChips";
 import { buildLatestUpdates, COPY_MODE_INFO, copyModeTooltip, formatRelativeTime, formatTaskCopyText, isCommitLinkedToTask } from "./ticketUpdates";
 import { ColumnMigrationItem, computeColumnMigrations, moveWorkflowStatus, normalizeWorkflowStatuses } from "./workflowMigration";
-import { addPendingImage, buildNewTaskInput, EMPTY_STORED_DRAFT, hasDraftText, imageFiles, NEW_TASK_CREATE_MORE_KEY, NEW_TASK_DRAFT_KEY, parseStoredDraft, PendingImage } from "./newTask";
+import { addPendingImage, buildNewTaskInput, defaultNewTaskParent, EMPTY_STORED_DRAFT, hasDraftText, imageFiles, NEW_TASK_CREATE_MORE_KEY, NEW_TASK_DRAFT_KEY, parseStoredDraft, PendingImage } from "./newTask";
 import { applyTheme, cycleThemePreference, DAY_PHASE_INFO, parseThemePreference, resolveDayPhaseForPref, resolveTheme, THEME_KEY, THEME_OPTIONS, ThemePreference } from "./theme";
 import { detectSoundEvents, parseSoundSettings, playSound, SOUND_EVENT_META, SOUND_MODE_OPTIONS, SOUND_SETTINGS_KEY, SoundMode, SoundSettings, SoundSnapshot } from "./soundFx";
 import { ExplainPopover } from "./ExplainPopover";
@@ -195,6 +197,7 @@ export default function App() {
   const [newTitle, setNewTitle] = useState(storedDraft.title);
   const [newPriority, setNewPriority] = useState<Priority>("normal");
   const [newStatus, setNewStatus] = useState<string>("ready");
+  const [newParentId, setNewParentId] = useState("");
   const [newRepo, setNewRepo] = useState("");
   const [newPreferredHarness, setNewPreferredHarness] = useState("");
   const [newPreferredModel, setNewPreferredModel] = useState("");
@@ -451,6 +454,9 @@ export default function App() {
   const [editingCol, setEditingCol] = useState<string | null>(null);
   const [editingColValue, setEditingColValue] = useState("");
   const [tabContextMenu, setTabContextMenu] = useState<{ x: number; y: number; projectId: string } | null>(null);
+  const [renamingTabId, setRenamingTabId] = useState<string | null>(null);
+  const [tabNameDraft, setTabNameDraft] = useState("");
+  const tabRenameCancelled = useRef(false);
   const [showProjectConfig, setShowProjectConfig] = useState(false);
   const [configProjectId, setConfigProjectId] = useState<string>("");
   const [configProjectName, setConfigProjectName] = useState<string>("");
@@ -876,8 +882,18 @@ export default function App() {
       .catch(() => setPlanComments([]));
   }
 
+  // Opening a ticket any other way than selectTask (card chips, terminal shortcuts) must not leave the
+  // previous ticket's plan, comments or open edit on screen.
+  useEffect(() => {
+    if (!planIsStale(selectedId, selectedIdRef.current)) return;
+    setPlan(null); setPlanComments([]); setPlanDraft(null); setPlanFull(false);
+    if (selectedId) loadPlan(selectedId);
+  }, [selectedId]); // eslint-disable-line react-hooks/exhaustive-deps
+
   async function savePlan() {
     if (!selected || planDraft === null) return;
+    const blocked = planSaveBlocked(selected.id, selectedIdRef.current, plan?.taskId);
+    if (blocked) { setErr(blocked); return; }
     setPlanSaving(true);
     try {
       const saved = await api.setTaskPlan(selected.id, planDraft);
@@ -946,7 +962,7 @@ export default function App() {
     const projectId = activeProject?.id || projects[0]?.id || "";
     const proj = projects.find(p=>p.id===projectId);
     const input = buildNewTaskInput(
-      { title: newTitle, description: newDescription, acceptance: newAcceptance, priority: newPriority, status: newStatus, repo: newRepo },
+      { title: newTitle, description: newDescription, acceptance: newAcceptance, priority: newPriority, status: newStatus, repo: newRepo, parentId: newParentId },
       { projectId, statuses, repoFilter, primaryPath: proj?.primaryPath },
     );
     if (!input) return;
@@ -1122,20 +1138,28 @@ export default function App() {
     } catch (e: any) { setErr(String(e?.message || e)); }
   }
 
-  function moveTaskProject(id: string, nextProjectId: string) {
+  /** Moves tickets to another board; each one takes its subtasks along (see db.rs move_subtree_project). */
+  function moveTasksToProject(ids: string[], nextProjectId: string) {
     const dest = projects.find(x => x.id === nextProjectId);
+    const plan = projectMovePlan(projectTasks, ids);
     // Defer state/DB mutation off WebView2's native <select> change tick so the popup HWND closes cleanly
     setTimeout(async () => {
       try {
-        await api.updateTask(id, { projectId: nextProjectId } as any);
+        for (const id of plan.roots) await api.updateTask(id, { projectId: nextProjectId } as any);
         if (activeProject?.id && activeProject.id !== nextProjectId) {
-          showToast(`Moved ${id} → ${dest?.name || "project"}`);
+          const what = plan.roots.length === 1 ? plan.roots[0] : `${plan.roots.length} tickets`;
+          const extra = plan.total - plan.roots.length;
+          showToast(`Moved ${what}${extra ? ` + ${extra} subtask${extra === 1 ? "" : "s"}` : ""} → ${dest?.name || "project"}`);
+          setMultiIds([]);
         }
-        await refresh(id);
+        await refresh(ids.length === 1 ? ids[0] : selectedId);
       } catch (e: any) {
         setErr(String(e?.message || e));
       }
     }, 0);
+  }
+  function moveTaskProject(id: string, nextProjectId: string) {
+    moveTasksToProject([id], nextProjectId);
   }
   async function del(id: string) {
     if (!confirm(`Delete ${id}?`)) return;
@@ -1154,6 +1178,12 @@ export default function App() {
   }
 
   const projectTasks = useMemo(() => (allProjectTasks.length || !tasks.length ? allProjectTasks : tasks), [allProjectTasks, tasks]);
+  useEffect(() => {
+    if (!showNewTask) return;
+    setNewParentId(defaultNewTaskParent(selected, new Map(projectTasks.map(t => [t.id, t])), activeProject?.id || ""));
+    // Only when the dialog opens: picking another epic inside it must stick.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showNewTask]);
   const repos = useMemo(() => {
     const taskRepos = projectTasks.map(t => t.repoPath).filter(Boolean) as string[];
     const projectRepos = activeProject?.paths || [];
@@ -1331,7 +1361,7 @@ export default function App() {
             <div
               key={pj.id}
               className={`project-tab ${isPjActive ? "active" : ""} ${isDraggingThis ? "tab-dragging" : ""} ${overSide === "left" ? "tab-drag-left" : overSide === "right" ? "tab-drag-right" : ""}`}
-              draggable
+              draggable={renamingTabId !== pj.id}
               onDragStart={e => {
                 activeDragRef.current = { type: "tab", id: pj.id };
                 setDragTabId(pj.id);
@@ -1377,12 +1407,39 @@ export default function App() {
                   await handleTabReorder(fromId, pj.id, side);
                 }
               }}
-              onClick={() => switchProject(pj.id)}
+              onClick={() => { if (renamingTabId !== pj.id) switchProject(pj.id); }}
+              onDoubleClick={() => { tabRenameCancelled.current = false; setRenamingTabId(pj.id); setTabNameDraft(pj.name); }}
               onContextMenu={e => { e.preventDefault(); setTabContextMenu({ x:e.clientX, y:e.clientY, projectId:pj.id }); }}
-              title={`${pj.name}\nPrefix: ${pj.ticketPrefix || "JEF"}-*\nPrimary: ${pj.primaryPath || "(none)"}\nDrag left or right to reorder • Right-click for options`}
+              title={`${pj.name}\nPrefix: ${pj.ticketPrefix || "JEF"}-*\nPrimary: ${pj.primaryPath || "(none)"}\nDrag left or right to reorder • Double-click to rename • Right-click for options`}
             >
               <span className="tab-icon">📁</span>
-              <span className="tab-title">{pj.name}</span>
+              {renamingTabId === pj.id ? (
+                <input
+                  className="tab-rename-input"
+                  autoFocus
+                  aria-label="Project name"
+                  value={tabNameDraft}
+                  size={Math.max(6, tabNameDraft.length + 1)}
+                  onFocus={e => e.currentTarget.select()}
+                  onChange={e => setTabNameDraft(e.target.value)}
+                  onClick={e => e.stopPropagation()}
+                  onDoubleClick={e => e.stopPropagation()}
+                  onKeyDown={e => {
+                    e.stopPropagation();
+                    if (e.key === "Enter") e.currentTarget.blur();
+                    else if (e.key === "Escape") { tabRenameCancelled.current = true; setRenamingTabId(null); }
+                  }}
+                  onBlur={async () => {
+                    if (tabRenameCancelled.current) return;
+                    const name = tabRenameTarget(tabNameDraft, pj.name);
+                    setRenamingTabId(null);
+                    if (!name) return;
+                    try { await api.renameProject(pj.id, name); await refresh(selectedId); } catch (err: any) { setErr(String(err?.message || err)); }
+                  }}
+                />
+              ) : (
+                <span className="tab-title">{pj.name}</span>
+              )}
               {isPjActive && <span className="tab-badge">{stats.total}</span>}
               {isPjActive && (
                 <span
@@ -1488,11 +1545,13 @@ export default function App() {
             targets={targets}
             statuses={statuses}
             epics={feat("epics") ? projectTasks.filter(t => t.kind === "epic" && !t.archivedAt) : []}
+            projects={projects}
             onClose={() => setCardMenu(null)}
             actions={{
               setStatus: status => after(targets.map(t => api.updateTask(t.id, { status }))),
               setPriority: priority => after(targets.map(t => api.updateTask(t.id, { priority }))),
               setEpic: epicId => after(targets.map(t => api.setTaskParent(t.id, epicId))),
+              setProject: projectId => moveTasksToProject(targets.map(t => t.id), projectId),
               archive: canArchiveAll(targets, finished) && !targets.some(t => t.archivedAt)
                 ? () => after([stopTerminalsOf(targets.map(t => t.id)), api.setTasksArchived(targets.map(t => t.id), true)]).then(() => setMultiIds([]))
                 : null,
@@ -3303,6 +3362,14 @@ export default function App() {
                 <div className="field"><label>Priority</label><select value={newPriority} onChange={e=>setNewPriority(e.target.value as Priority)}>{PRIORITIES.map(p=><option key={p} value={p}>{PRIORITY_LABELS[p]}</option>)}</select></div>
                 <div className="field"><label>Status</label><select value={effectiveNewStatus} onChange={e=>setNewStatus(e.target.value)}>{statuses.map(s=><option key={s.key} value={s.key}>{s.label}</option>)}</select></div>
               </div>
+              {feat("epics") && projectTasks.some(t => t.kind === "epic" && !t.archivedAt) && (
+                <div className="field"><label>Epic <span style={{color:"var(--muted)", fontWeight:400}}>(links the new ticket as its subtask)</span></label>
+                  <select value={newParentId} onChange={e=>setNewParentId(e.target.value)}>
+                    <option value="">None (top level)</option>
+                    {projectTasks.filter(t => t.kind === "epic" && (!t.archivedAt || t.id === newParentId)).map(t => <option key={t.id} value={t.id}>{t.id} · {t.title}</option>)}
+                  </select>
+                </div>
+              )}
               {feat("terminal") && (
                 <div className="grid2">
                   <div className="field">

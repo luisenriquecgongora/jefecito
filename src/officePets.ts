@@ -193,7 +193,8 @@ export function petRoomFor(width: number, depth: number, night: boolean): PetRoo
     night,
     door: { x: -hw + 1.15, z: hd - 0.9 },
     kitchen: { x: -hw + 1.25, z: -hd + 2.6 },
-    bed: { x: hw - 1.3, z: hd - 1.0 },
+    // Back-right corner of the chill & game room (chillRoom.ts), clear of the sofa.
+    bed: { x: hw - 0.8, z: hd - 3.4 + 0.8 },
     // Below the back-wall window, which spans x = 0.5 .. hw - 1.7.
     window: { x: Math.max(0.9, (hw - 1.2) / 2), z: -hd + 0.85 },
   };

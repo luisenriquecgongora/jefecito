@@ -19,6 +19,7 @@ import {
 } from "./officeIso";
 import { FLOOR_HEIGHT, OfficeDesk, OfficeFloor, OfficeMode, stateColorHex } from "./officeState";
 import { ticketObject } from "./ticketObjects";
+import { assignBreaks, chillRoomLayout, type BreakSeat, type ChillRoomLayout } from "./chillRoom";
 import { greetArrival, newPet, petRoomFor, stepPet, type Pet, type PetDesk, type PetRoom } from "./officePets";
 import { DAY_PHASE_INFO, type DayPhase, type ResolvedTheme } from "./theme";
 
@@ -131,6 +132,10 @@ export class OfficeSceneController implements OfficeRenderer {
   private prevCrateState = new Map<string, { sig: string; x: number; z: number }>();
   private seededFactories = new Set<string>();
   private hasWalkingAgents = false;
+  /** Workers currently in the chill & game room, drawn after its furniture (see drawFloor). */
+  private deferredRoomGuests: Array<{ desk: OfficeDesk; floor: OfficeFloor; x: number; z: number }> = [];
+  /** Who sits where in each floor's chill & game room (key `${projectId}:${taskId}`). */
+  private breakSeats = new Map<string, BreakSeat>();
   /** The office dog and cat on each floor shown in floor view (officePets.ts decides what they do). */
   private pets = new Map<string, Pet[]>();
   /** Interactive pet/wave reaction timestamps (taskId -> performance.now() start ms). */
@@ -435,14 +440,22 @@ export class OfficeSceneController implements OfficeRenderer {
     const liveKeys = new Set<string>();
     const floorById = new Map(this.visibleFloors.map(f => [f.projectId, f]));
     let anyWalking = this.leavingAgents.length > 0;
+    this.breakSeats.clear();
     for (const fl of this.visibleFloors) {
       const floorSeeded = this.seededFloors.has(fl.projectId) && !modeChanged && !projectChanged;
       const doorX = -fl.width / 2 + 1.15;
       const doorZ = fl.depth / 2 - 0.9;
+      // Workers at their usage limit, idle for a while, or done go to the chill & game room (chillRoom.ts).
+      const seats = mode === "tower"
+        ? new Map<string, BreakSeat>()
+        : assignBreaks(fl.desks.map(d => ({ taskId: d.taskId, occupied: d.occupied, done: d.done, kind: d.activity.kind, quietSecs: d.quietSecs })), chillRoomLayout(fl.width, fl.depth));
       for (const d of fl.desks) {
         if (!d.occupied && !d.done) continue;
         const key = `${fl.projectId}:${d.taskId}`;
         liveKeys.add(key);
+        const seat = seats.get(d.taskId);
+        if (seat) this.breakSeats.set(key, seat);
+        const home = seat ? { x: seat.x, z: seat.z } : { x: d.x, z: d.z };
         const cur = this.agentPos.get(key);
         if (!cur || modeChanged || projectChanged) {
           if (floorSeeded && d.occupied) {
@@ -453,7 +466,7 @@ export class OfficeSceneController implements OfficeRenderer {
               walking: true,
               dirX: 1,
               dirZ: 0,
-              waypoints: [{ x: d.x, z: d.z, carrying: null, label: "🚪 Arriving" }],
+              waypoints: [{ x: home.x, z: home.z, carrying: null, label: "🚪 Arriving" }],
               carrying: null,
               walkLabel: "🚪 Arriving",
               lastDesk: d,
@@ -463,8 +476,8 @@ export class OfficeSceneController implements OfficeRenderer {
             if (floorPets) this.pets.set(fl.projectId, floorPets.map(p => greetArrival(p, this.petRoom(fl), d.title)));
           } else {
             this.agentPos.set(key, {
-              x: d.x,
-              z: d.z,
+              x: home.x,
+              z: home.z,
               walking: false,
               dirX: 0,
               dirZ: 0,
@@ -477,19 +490,20 @@ export class OfficeSceneController implements OfficeRenderer {
         } else {
           cur.lastDesk = d;
           if (cur.waypoints.length > 0) {
-            // Keep the final return waypoint locked onto their permanent desk coordinates.
+            // Keep the final return waypoint locked onto where they belong now (desk or chill-room seat).
             const last = cur.waypoints[cur.waypoints.length - 1];
             if (!last.carrying) {
-              last.x = d.x;
-              last.z = d.z;
+              last.x = home.x;
+              last.z = home.z;
             }
             anyWalking = true;
           } else {
-            const dist = Math.hypot(d.x - cur.x, d.z - cur.z);
+            const dist = Math.hypot(home.x - cur.x, home.z - cur.z);
             if (dist > 0.08) {
-              cur.waypoints = [{ x: d.x, z: d.z, carrying: null, label: "🚶 Moving" }];
+              const label = seat ? seat.label : "🚶 Back to the desk";
+              cur.waypoints = [{ x: home.x, z: home.z, carrying: null, label }];
               cur.walking = true;
-              cur.walkLabel = "🚶 Moving";
+              cur.walkLabel = label;
               anyWalking = true;
             }
           }
@@ -689,7 +703,26 @@ export class OfficeSceneController implements OfficeRenderer {
       while (pi < floorPets.length && floorPets[pi].x + floorPets[pi].z < desk.x + desk.z) this.drawPet(floorPets[pi++], y, t);
       this.drawDesk(desk, floor, y, t, detailed);
     }
-    while (pi < floorPets.length) this.drawPet(floorPets[pi++], y, t);
+    const room = this.mode !== "tower" && detailed ? chillRoomLayout(w, d) : null;
+    // Pets inside the chill room are drawn with its guests, after its furniture.
+    const roomPets: Pet[] = [];
+    while (pi < floorPets.length) {
+      const p = floorPets[pi++];
+      if (room && p.z > room.z0 - 0.2) roomPets.push(p);
+      else this.drawPet(p, y, t);
+    }
+
+    // Furniture only when zoomed in; the workers sitting in the room are drawn at every zoom.
+    if (room) this.drawChillRoom(room, floor, t);
+    {
+      const guests = this.deferredRoomGuests.filter(g => g.floor.projectId === floor.projectId);
+      const items: Array<{ key: number; draw: () => void }> = [
+        ...guests.map(g => ({ key: g.x + g.z, draw: () => this.drawDesk(g.desk, g.floor, y, t, detailed, "factory-walker") })),
+        ...roomPets.map(p => ({ key: p.x + p.z, draw: () => this.drawPet(p, y, t) })),
+      ];
+      for (const it of items.sort((a, b) => a.key - b.key)) it.draw();
+    }
+    this.deferredRoomGuests = this.deferredRoomGuests.filter(g => g.floor.projectId !== floor.projectId);
 
     // Workers currently strolling to the Kitchen/Arcade Lounge or Exit after archiving/finishing
     for (const leaver of this.leavingAgents) {
@@ -865,10 +898,15 @@ export class OfficeSceneController implements OfficeRenderer {
     const posKey = `${floor.projectId}:${desk.taskId}`;
     const pos = this.agentPos.get(posKey);
     const inFactoryZone = Boolean(pos && pos.walking && pos.x > floor.width / 2 - 0.4);
+    const inChillRoom = Boolean(pos && this.mode !== "tower" && pos.z > chillRoomLayout(floor.width, floor.depth).z0 - 0.3);
     if (phase === "office" && inFactoryZone && (desk.occupied || isRestingDone)) {
       // Worker has walked across into the Factory wing: draw chair backrest here and defer character until AFTER the Factory slab renders!
       drawBox(ctx, cam, dx, floorY + 0.54, dz + 0.9, 0.58, 0.56, 0.1, chair, outline);
       this.deferredFactoryWalkers.push({ desk, floor });
+    } else if (phase === "office" && inChillRoom && pos && (desk.occupied || isRestingDone)) {
+      // Worker is in the chill & game room: empty chair here, character drawn after the room's furniture.
+      drawBox(ctx, cam, dx, floorY + 0.54, dz + 0.9, 0.58, 0.56, 0.1, chair, outline);
+      this.deferredRoomGuests.push({ desk, floor, x: pos.x, z: pos.z });
     } else if (desk.occupied || isRestingDone) {
       const av = desk.avatar;
       const persona = desk.persona;
@@ -1417,6 +1455,51 @@ export class OfficeSceneController implements OfficeRenderer {
     // Frame bars: centre mullion and sill.
     put(0, sill, 0.06, paneH, 0.05, frame);
     put(0, sill - 0.08, span + 0.2, 0.06, 0.12, frame, this.dark ? "rgba(0,0,0,0.35)" : "rgba(31,35,40,0.16)");
+  }
+
+  /** Furniture of the chill & game room: rug, low partition, arcade machines, party table, sofa, pet bed, sign. */
+  private drawChillRoom(room: ChillRoomLayout, floor: OfficeFloor, t: number) {
+    const { ctx, cam } = this;
+    const y = floor.y;
+    const outline = this.dark ? "rgba(0,0,0,0.38)" : "rgba(31,35,40,0.18)";
+    const width = room.x1 - room.x0;
+    const depth = room.z1 - room.z0;
+    const cx = (room.x0 + room.x1) / 2;
+    // Rug and a low glass partition between the desks and the room (open at the corridor end).
+    drawBox(ctx, cam, cx, y + 0.005, room.zMid + 0.1, width - 0.2, 0.02, depth - 0.5, this.dark ? "#2E2A4A" : "#EDE4F7");
+    drawBox(ctx, cam, cx + 0.6, y, room.z0, width - 1.2, 0.55, 0.08, this.dark ? "rgba(148,163,184,0.35)" : "rgba(148,163,184,0.45)", outline);
+    // Arcade machines with blinking screens.
+    room.arcades.forEach((a, i) => {
+      drawBox(ctx, cam, a.x, y, a.z, 0.62, 1.38, 0.6, i === 0 ? "#1E1B4B" : "#4C1D95", outline);
+      const blink = Math.floor(t * 2 + i) % 2 === 0;
+      drawBox(ctx, cam, a.x, y + 0.76, a.z + 0.31, 0.5, 0.42, 0.04, blink ? "#22D3EE" : "#F472B6");
+      drawBox(ctx, cam, a.x, y + 0.58, a.z + 0.34, 0.5, 0.08, 0.14, "#F59E0B");
+    });
+    // Party table with a cake and a balloon on a string.
+    drawBox(ctx, cam, room.table.x, y, room.table.z, 0.1, 0.62, 0.1, "#64748B");
+    drawBox(ctx, cam, room.table.x, y + 0.62, room.table.z, 0.9, 0.08, 0.9, this.dark ? "#7C5A3E" : "#D6B48C", outline);
+    drawBox(ctx, cam, room.table.x, y + 0.7, room.table.z, 0.34, 0.16, 0.34, "#FDF2F8", outline);
+    drawBox(ctx, cam, room.table.x, y + 0.86, room.table.z, 0.04, 0.1, 0.04, "#FACC15");
+    const sway = Math.sin(t * 1.4) * 0.06;
+    drawBox(ctx, cam, room.table.x + 0.42 + sway, y + 1.6, room.table.z - 0.3, 0.24, 0.3, 0.24, "#EF4444");
+    drawBox(ctx, cam, room.table.x + 0.42, y + 0.7, room.table.z - 0.3, 0.015, 0.9, 0.015, "#94A3B8");
+    // Sofa: seat, back and arms.
+    const sofaCol = this.dark ? "#3B4A6B" : "#7C9CC9";
+    drawBox(ctx, cam, room.sofa.x, y, room.sofa.z - 0.2, room.sofa.width, 0.36, 0.6, sofaCol, outline);
+    drawBox(ctx, cam, room.sofa.x, y + 0.36, room.sofa.z + 0.05, room.sofa.width, 0.45, 0.16, sofaCol, outline);
+    for (const s of [-1, 1]) drawBox(ctx, cam, room.sofa.x + s * (room.sofa.width / 2 + 0.06), y, room.sofa.z - 0.2, 0.14, 0.52, 0.6, sofaCol, outline);
+    // Pet bed (officePets.ts sends Byte and Pixel here at night).
+    const bed = this.petRoom(floor).bed;
+    drawBox(ctx, cam, bed.x, y, bed.z, 1.05, 0.1, 0.7, "#92400E", outline);
+    drawBox(ctx, cam, bed.x, y + 0.1, bed.z, 0.9, 0.06, 0.55, this.dark ? "#475569" : "#FCA5A5");
+    // Sign.
+    const signPt = isoProject(cx + 0.6, y + 0.85, room.z0, cam);
+    ctx.save();
+    ctx.font = `700 ${Math.max(9, Math.min(12, Math.round(cam.scale * 0.38)))}px monospace`;
+    ctx.textAlign = "center";
+    ctx.fillStyle = this.dark ? "#C4B5FD" : "#6D28D9";
+    ctx.fillText("🛋 CHILL & GAMES", signPt.x, signPt.y);
+    ctx.restore();
   }
 
   private petRoom(floor: OfficeFloor): PetRoom {

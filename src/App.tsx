@@ -36,6 +36,7 @@ const BoardPanel = lazy(() => {
 const OfficeView = lazy(() => import("./OfficeView"));
 import { GraphMode, GraphView } from "./GraphView";
 import { EpicPanel } from "./EpicPanel";
+import { planIsStale, planSaveBlocked } from "./planGuard";
 import { InboxView } from "./InboxView";
 import { EpicsView } from "./EpicsView";
 import { progress as epicProgress } from "./epics";
@@ -874,8 +875,18 @@ export default function App() {
       .catch(() => setPlanComments([]));
   }
 
+  // Opening a ticket any other way than selectTask (card chips, terminal shortcuts) must not leave the
+  // previous ticket's plan, comments or open edit on screen.
+  useEffect(() => {
+    if (!planIsStale(selectedId, selectedIdRef.current)) return;
+    setPlan(null); setPlanComments([]); setPlanDraft(null); setPlanFull(false);
+    if (selectedId) loadPlan(selectedId);
+  }, [selectedId]); // eslint-disable-line react-hooks/exhaustive-deps
+
   async function savePlan() {
     if (!selected || planDraft === null) return;
+    const blocked = planSaveBlocked(selected.id, selectedIdRef.current, plan?.taskId);
+    if (blocked) { setErr(blocked); return; }
     setPlanSaving(true);
     try {
       const saved = await api.setTaskPlan(selected.id, planDraft);

@@ -14,7 +14,7 @@ mod boards;
 mod prs;
 mod workspace;
 
-use db::{BoardStats, GateCheckResult, PlanComment, Project, ProjectInput, Task, TaskApproval, TaskEvent, TaskInput, TaskPatch, TaskPlan};
+use db::{BoardStats, GateCheckResult, PlanComment, Project, ProjectInput, StepPatch, Task, TaskApproval, TaskEvent, TaskInput, TaskPatch, TaskPlan, TaskStep};
 use serde::Serialize;
 use tauri::{Emitter, Manager, menu::{MenuBuilder, SubmenuBuilder}};
 
@@ -75,6 +75,31 @@ async fn get_task_plan(task_id: String) -> Result<Option<TaskPlan>, ApiError> {
 #[tauri::command]
 async fn set_task_plan(task_id: String, content: String) -> Result<Option<TaskPlan>, ApiError> {
     run_blocking(move || db::set_task_plan(&task_id, &content, "user", "ui").map_err(Into::into)).await
+}
+
+#[tauri::command]
+async fn list_task_steps(task_id: String) -> Result<Vec<TaskStep>, ApiError> {
+    run_blocking(move || db::list_task_steps(&task_id).map_err(Into::into)).await
+}
+
+#[tauri::command]
+async fn add_task_step(task_id: String, title: String, step_harness: Option<String>) -> Result<Option<TaskStep>, ApiError> {
+    run_blocking(move || db::add_task_step(&task_id, &title, step_harness.as_deref().unwrap_or(""), "user", "ui").map_err(Into::into)).await
+}
+
+#[tauri::command]
+async fn update_task_step(step_id: String, patch: StepPatch) -> Result<Option<TaskStep>, ApiError> {
+    run_blocking(move || db::update_task_step(&step_id, patch, "user", "ui").map_err(Into::into)).await
+}
+
+#[tauri::command]
+async fn delete_task_step(step_id: String) -> Result<bool, ApiError> {
+    run_blocking(move || db::delete_task_step(&step_id).map_err(Into::into)).await
+}
+
+#[tauri::command]
+async fn reorder_task_steps(task_id: String, ordered_ids: Vec<String>) -> Result<Vec<TaskStep>, ApiError> {
+    run_blocking(move || db::reorder_task_steps(&task_id, &ordered_ids).map_err(Into::into)).await
 }
 
 #[tauri::command]
@@ -750,6 +775,11 @@ fn main() {
             add_task_note,
             get_task_plan,
             set_task_plan,
+            list_task_steps,
+            add_task_step,
+            update_task_step,
+            delete_task_step,
+            reorder_task_steps,
             list_plan_comments,
             add_plan_comment,
             set_plan_comment_status,

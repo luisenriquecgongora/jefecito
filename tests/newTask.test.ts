@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildNewTaskInput, hasDraftText, parseStoredDraft, type NewTaskDraft, type NewTaskContext } from "../src/newTask.ts";
+import { buildNewTaskInput, defaultNewTaskParent, hasDraftText, parseStoredDraft, type NewTaskDraft, type NewTaskContext } from "../src/newTask.ts";
 
 const CTX: NewTaskContext = {
   projectId: "PRJ-1",
@@ -55,4 +55,19 @@ test("parseStoredDraft tolerates missing, malformed and wrongly typed data", () 
 test("hasDraftText ignores whitespace-only fields", () => {
   assert.equal(hasDraftText({ title: " ", description: "\n", acceptance: "" }), false);
   assert.equal(hasDraftText({ title: "", description: "", acceptance: "x" }), true);
+});
+
+test("a ticket created under an epic carries its parentId", () => {
+  assert.equal(buildNewTaskInput(draft({ parentId: "JEF-EPIC" }), CTX)?.parentId, "JEF-EPIC");
+  assert.equal("parentId" in (buildNewTaskInput(draft({ parentId: " " }), CTX) || {}), false, "blank = top level");
+});
+
+test("the New task dialog starts under the open epic", () => {
+  const byId = new Map([["E", { kind: "epic", projectId: "PRJ-1" }], ["T", { kind: "task", projectId: "PRJ-1" }]]);
+  const t = (id: string, kind: string, parentId: string | null, projectId = "PRJ-1") => ({ id, kind, parentId, projectId });
+  assert.equal(defaultNewTaskParent(t("E", "epic", null), byId, "PRJ-1"), "E", "epic open");
+  assert.equal(defaultNewTaskParent(t("C", "task", "E"), byId, "PRJ-1"), "E", "child of an epic open");
+  assert.equal(defaultNewTaskParent(t("S", "task", "T"), byId, "PRJ-1"), "", "subtask of a plain task");
+  assert.equal(defaultNewTaskParent(t("E", "epic", null, "PRJ-2"), byId, "PRJ-1"), "", "other board");
+  assert.equal(defaultNewTaskParent(null, byId, "PRJ-1"), "");
 });

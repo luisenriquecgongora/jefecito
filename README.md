@@ -57,8 +57,13 @@ python cli/jefecito.py plan JEF-ABC123 --file plan.md     # replace the plan wit
 python cli/jefecito.py plan JEF-ABC123 --set "# Plan"      # replace with inline text
 python cli/jefecito.py plan JEF-ABC123 --raw               # print the plan's Markdown
 python cli/jefecito.py plan JEF-ABC123 --clear
+python cli/jefecito.py plan JEF-ABC123 --file plan.md --amend --reason "fix step 3"        # Amend 1.1, 1.2...
+python cli/jefecito.py plan JEF-ABC123 --file plan.md --new-version --reason "new approach" # Plan 2, Plan 3...
+python cli/jefecito.py plan JEF-ABC123 --versions          # list versions and amendments with their reasons
 ```
-Stored in the `task_plans` table (one row per ticket); local API: `GET/POST /api/tasks/<id>/plan` with `{"content": "..."}`.
+**Versions.** Every save is kept, so the plan's history is never lost. The Plan tab shows one subtab per plan (Plan 1, Plan 2...) with its amendments (Amend 1.1, 1.2...) as chips, each with its reason, author and time; **± Changes** shows the lines it added and removed against the version before. Without `--amend` or `--new-version` the save decides by itself: if more than half the lines changed it is a new plan, otherwise an amendment. Saving the same text again, or clearing the plan, adds no version. Plans saved before versions existed show as Plan 1.
+
+Stored in `task_plans` (the current text, one row per ticket) and `task_plan_versions` (every version); local API: `GET/POST /api/tasks/<id>/plan` with `{"content": "...", "reason": "...", "mode": "auto|amend|new"}`, `GET /api/tasks/<id>/plan/versions`, `GET /api/plan-versions/<versionId>`.
 
 ## Epics
 Any ticket can have children (`parentId`), up to 3 levels: epic › task › subtask. Parent and child must be in the same project, and cycles are rejected; the rules live in `db.rs` (and are mirrored in the CLI's direct-DB path). Progress is calculated from the children's statuses (cancelled ones don't count), never stored. `next` never returns an epic or a ticket with children, so agents work on leaves, in parallel; `next --epic` limits the queue to one epic. Deleting an epic, or moving a ticket to another project, detaches children instead of deleting them. In the app: the ticket's **Details** tab has an Epic section (kind, parent, children, "+ Child"), cards show progress and `↳ parent`, and the **Graph** view groups children under their epic, which is ● in a stage only when every child is.

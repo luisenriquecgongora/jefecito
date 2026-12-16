@@ -1,5 +1,8 @@
 ﻿import { invoke } from "@tauri-apps/api/core";
-import { BoardStats, GitCommit, PlanComment, StepStatus, Task, TaskEvent, TaskPlan, TaskStep } from "./types";
+import { BoardStats, GitCommit, PlanComment, PlanVersion, StepStatus, Task, TaskEvent, TaskPlan, TaskStep } from "./types";
+
+/** How a plan save is filed: decided by how much changed, a correction (Amend N.k), or a new plan (Plan N+1). */
+export type PlanSaveMode = "auto" | "amend" | "new";
 
 export const api = {
   listTasks: (status?: string, repo?: string, q?: string, projectId?: string) => invoke<Task[]>("list_tasks", { status, repo, q, projectId }),
@@ -13,7 +16,10 @@ export const api = {
   addTaskNote: (id: string, note: string, append = true, actor = "user", harness = "ui") =>
     invoke<Task | null>("add_task_note", { id, note, append, actor, harness }),
   getTaskPlan: (taskId: string) => invoke<TaskPlan | null>("get_task_plan", { taskId }),
-  setTaskPlan: (taskId: string, content: string) => invoke<TaskPlan | null>("set_task_plan", { taskId, content }),
+  setTaskPlan: (taskId: string, content: string, reason = "", mode: PlanSaveMode = "auto") =>
+    invoke<TaskPlan | null>("set_task_plan", { taskId, content, reason, mode }),
+  listPlanVersions: (taskId: string) => invoke<PlanVersion[]>("list_plan_versions", { taskId }),
+  getPlanVersion: (id: number) => invoke<PlanVersion | null>("get_plan_version", { id }),
   listTaskSteps: (taskId: string) => invoke<TaskStep[]>("list_task_steps", { taskId }),
   addTaskStep: (taskId: string, title: string, stepHarness = "") => invoke<TaskStep | null>("add_task_step", { taskId, title, stepHarness }),
   updateTaskStep: (stepId: string, patch: { title?: string; status?: StepStatus; harness?: string; note?: string }) =>

@@ -1,6 +1,6 @@
 ﻿import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { api } from "./api";
+import { api, PlanSaveMode } from "./api";
 import { BoardStats, CopyMode, DetailTab, GitCommit, PlanComment, PRIORITIES, Priority, PriorityBoardData, Project, ProjectStatus, Task, TaskApproval, TaskEvent, TaskPlan } from "./types";
 import { PriorityBoardPanel } from "./PriorityBoardPanel";
 import { parseFocusCap, PRIORITY_DOCK_OPEN_KEY, PRIORITY_FOCUS_CAP_KEY, type FocusCap } from "./priorityBoard";
@@ -61,6 +61,7 @@ import {
 } from "./viewState";
 import { archiveAction, archivableIds, archivePrompt, collapseFinishedColumn, DONE_COLUMN_LIMIT, newestFinishedFirst } from "./doneColumn";
 import { renderMarkdown } from "./markdown";
+import { PlanHistory } from "./PlanHistory";
 import { PlanMarkdown } from "./PlanMarkdown";
 import { PlanFullscreenModal } from "./PlanFullscreenModal";
 import { formatPlanCommentsPrompt, formatTerminalReviewLine, openPlanComments } from "./planComments";
@@ -427,6 +428,8 @@ export default function App() {
   const [plan, setPlan] = useState<TaskPlan | null>(null);
   const [planComments, setPlanComments] = useState<PlanComment[]>([]);
   const [planDraft, setPlanDraft] = useState<string | null>(null); // null = viewing, string = editing
+  const [planReason, setPlanReason] = useState("");
+  const [planMode, setPlanMode] = useState<PlanSaveMode>("auto");
   const [planSaving, setPlanSaving] = useState(false);
   const [planFull, setPlanFull] = useState(false); // full-window reading view of the plan
   useEffect(() => { if (!selectedId) setDetailFull(false); }, [selectedId]);
@@ -894,7 +897,7 @@ export default function App() {
     setNoteDraft("");
     api.events(id).then(ev => setEvents(ev)).catch(() => setEvents([]));
     api.gitHistory(id).then(gh => setGitHistory(gh)).catch(() => setGitHistory([]));
-    if (id !== selectedId) { setPlan(null); setPlanComments([]); setPlanDraft(null); setPlanFull(false); }
+    if (id !== selectedId) { setPlan(null); setPlanComments([]); setPlanDraft(null); setPlanReason(""); setPlanFull(false); }
     loadPlan(id);
   }
 
@@ -912,7 +915,7 @@ export default function App() {
   // previous ticket's plan, comments or open edit on screen.
   useEffect(() => {
     if (!planIsStale(selectedId, selectedIdRef.current)) return;
-    setPlan(null); setPlanComments([]); setPlanDraft(null); setPlanFull(false);
+    setPlan(null); setPlanComments([]); setPlanDraft(null); setPlanReason(""); setPlanFull(false);
     if (selectedId) loadPlan(selectedId);
   }, [selectedId]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -922,9 +925,11 @@ export default function App() {
     if (blocked) { setErr(blocked); return; }
     setPlanSaving(true);
     try {
-      const saved = await api.setTaskPlan(selected.id, planDraft);
+      const saved = await api.setTaskPlan(selected.id, planDraft, planReason, planMode);
       setPlan(saved);
       setPlanDraft(null);
+      setPlanReason("");
+      setPlanMode("auto");
       api.events(selected.id).then(ev => setEvents(ev)).catch(() => {});
     } catch (e: any) {
       setErr(String(e?.message || e));
@@ -3095,11 +3100,28 @@ export default function App() {
                     </span>
                   ) : (
                     <span style={{display:"flex",gap:6}}>
-                      <button className="ghost" style={{padding:"2px 8px",fontSize:11}} disabled={planSaving} onClick={() => setPlanDraft(null)}>Cancel</button>
+                      <button className="ghost" style={{padding:"2px 8px",fontSize:11}} disabled={planSaving} onClick={() => { setPlanDraft(null); setPlanReason(""); setPlanMode("auto"); }}>Cancel</button>
                       <button className="primary" style={{padding:"2px 8px",fontSize:11}} disabled={planSaving} onClick={savePlan}>{planSaving ? "Saving…" : "Save"}</button>
                     </span>
                   )}
                 </div>
+                {planDraft !== null && plan?.content.trim() && (
+                  <div className="plan-save-row">
+                    <input
+                      className="plan-reason"
+                      value={planReason}
+                      maxLength={500}
+                      placeholder="Why does the plan change? (kept with this version)"
+                      onChange={e => setPlanReason(e.target.value)}
+                    />
+                    <select className="plan-mode" value={planMode} onChange={e => setPlanMode(e.target.value as PlanSaveMode)}
+                      title="Amend: a correction of the current plan (1.1, 1.2). New plan: a different approach (Plan 2). Auto: by how much changed.">
+                      <option value="auto">Auto</option>
+                      <option value="amend">Amendment</option>
+                      <option value="new">New plan</option>
+                    </select>
+                  </div>
+                )}
                 {planDraft !== null ? (
                   <textarea
                     className="plan-editor mono"
@@ -3111,7 +3133,7 @@ export default function App() {
                     onKeyDown={e => { if ((e.ctrlKey || e.metaKey) && e.key === "s") { e.preventDefault(); savePlan(); } }}
                   />
                 ) : planHtml ? (
-                  <>
+                  <PlanHistory taskId={selected.id} stamp={`${plan!.updatedAt}:${plan!.content.length}`}>
                     <PlanMarkdown
                       className="markdown-body"
                       html={planHtml}
@@ -3122,7 +3144,7 @@ export default function App() {
                     <div className="muted" style={{fontSize:11, marginTop:8}}>
                       Updated {fmtDate(plan!.updatedAt)} by {plan!.updatedBy || "?"}/{plan!.updatedHarness || "?"}
                     </div>
-                  </>
+                  </PlanHistory>
                 ) : (
                   <div className="muted" style={{fontSize:12, lineHeight:1.5}}>
                     No plan yet. Write one here, or attach a Markdown file from a terminal:

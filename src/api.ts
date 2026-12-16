@@ -68,6 +68,7 @@ export const api = {
   gitHistory: (taskId: string) => invoke<GitCommit[]>("git_history", { taskId }),
   projectRepos: (projectId: string) => invoke<import("./types").ProjectRepos>("project_repos", { projectId }),
   projectMatrix: (projectId: string) => invoke<import("./types").PromotionMatrix>("project_matrix", { projectId }),
+  repoBranches: (projectId: string, repo?: string) => invoke<import("./types").RepoBranches>("repo_branches", { projectId, repo }),
   projectGraph: (projectId: string, repo?: string, limit?: number, allBranches?: boolean) =>
     invoke<import("./types").RepoGraph>("project_graph", { projectId, repo, limit, allBranches }),
   syncDeployments: (projectId: string) => invoke<import("./types").DeploySyncReport>("sync_deployments", { projectId }),

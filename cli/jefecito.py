@@ -130,6 +130,18 @@ def init(conn):
         updated_at TEXT NOT NULL,
         FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE
     );
+    CREATE TABLE IF NOT EXISTS task_plan_versions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL,
+        major INTEGER NOT NULL, minor INTEGER NOT NULL DEFAULT 0, content TEXT NOT NULL,
+        reason TEXT NOT NULL DEFAULT '', author TEXT NOT NULL DEFAULT '', harness TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_plan_versions_task ON task_plan_versions(task_id, major, minor);
+    INSERT INTO task_plan_versions (task_id, major, minor, content, reason, author, harness, created_at)
+        SELECT p.task_id, 1, 0, p.content, 'Plan written before versions were kept', p.updated_by, p.updated_harness, p.updated_at
+        FROM task_plans p
+        WHERE trim(p.content) <> '' AND NOT EXISTS (SELECT 1 FROM task_plan_versions v WHERE v.task_id = p.task_id);
     CREATE TABLE IF NOT EXISTS task_plan_comments (
         id TEXT PRIMARY KEY, task_id TEXT NOT NULL, quote TEXT NOT NULL,
         prefix TEXT NOT NULL DEFAULT '', suffix TEXT NOT NULL DEFAULT '',
@@ -580,6 +592,48 @@ def plan_row(r):
     return {"taskId": r["task_id"], "content": r["content"], "updatedBy": r["updated_by"],
             "updatedHarness": r["updated_harness"], "updatedAt": r["updated_at"]}
 
+NEW_VERSION_SHARE = 0.5
+
+def plan_change_share(old, new):
+    """Share of non-blank lines that differ (0 = same, 1 = nothing in common); same rule as db.rs."""
+    pool = {}
+    for l in (x.strip() for x in old.splitlines()):
+        if l: pool[l] = pool.get(l, 0) + 1
+    old_n = sum(pool.values()); kept = 0; new_n = 0
+    for l in (x.strip() for x in new.splitlines()):
+        if not l: continue
+        new_n += 1
+        if pool.get(l, 0) > 0:
+            pool[l] -= 1; kept += 1
+    total = old_n + new_n
+    return 0.0 if total == 0 else (total - 2 * kept) / total
+
+def plan_version_label(major, minor):
+    return f"Plan {major}" if minor == 0 else f"Amend {major}.{minor}"
+
+def plan_version_row(r, with_content=False):
+    d = {"id": r["id"], "taskId": r["task_id"], "major": r["major"], "minor": r["minor"], "reason": r["reason"],
+         "author": r["author"], "harness": r["harness"], "createdAt": r["created_at"], "chars": r["chars"]}
+    if with_content: d["content"] = r["content"]
+    return d
+
+def next_plan_version(latest, content, mode):
+    """(major, minor) for a save, or None when it adds no version (cleared or unchanged)."""
+    if not content.strip(): return None
+    if latest is None: return (1, 0)
+    if latest["content"] == content: return None
+    new = mode == "new" or (mode == "auto" and plan_change_share(latest["content"], content) > NEW_VERSION_SHARE)
+    return (latest["major"] + 1, 0) if new else (latest["major"], latest["minor"] + 1)
+
+def print_plan_versions(rows, fmt):
+    if fmt == "json":
+        print(json.dumps(rows, ensure_ascii=False)); return
+    if not rows:
+        print("No plan versions yet."); return
+    for v in rows:
+        why = f" - {v['reason']}" if v["reason"] else ""
+        print(f"{plan_version_label(v['major'], v['minor']):<11} {v['createdAt'][:16]}  {v['author']}/{v['harness']}  {v['chars']} chars{why}")
+
 def read_plan_input(args):
     """Return the new plan text from --file (use '-' for stdin) or --set, or None to just read."""
     if args.file is not None:
@@ -594,8 +648,17 @@ def read_plan_input(args):
     return None
 
 def cmd_plan(args):
-    content = read_plan_input(args)
     qid = urllib.request.quote(args.id)
+    if getattr(args, "versions", False):
+        api = api_request("GET", f"/api/tasks/{qid}/plan/versions")
+        if api is None:
+            conn = connect()
+            api = [plan_version_row(r) for r in conn.execute(
+                "SELECT id, task_id, major, minor, reason, author, harness, created_at, length(content) AS chars FROM task_plan_versions WHERE task_id=? ORDER BY major, minor, id", (args.id,))]
+        print_plan_versions(api, getattr(args, "format", "text")); return
+    content = read_plan_input(args)
+    mode = getattr(args, "mode", None) or "auto"
+    reason = (getattr(args, "reason", None) or "").strip()[:500]
     if content is None:
         api = api_request("GET", f"/api/tasks/{qid}/plan")
         if api is not None:
@@ -604,18 +667,25 @@ def cmd_plan(args):
         r = conn.execute("SELECT * FROM task_plans WHERE task_id=?", (args.id,)).fetchone()
         if not r: print("" if args.raw else "null"); return
         print(r["content"] if args.raw else json.dumps(plan_row(r), ensure_ascii=False)); return
-    api = api_request("POST", f"/api/tasks/{qid}/plan", {"content": content, "actor": args.actor, "harness": args.harness})
+    api = api_request("POST", f"/api/tasks/{qid}/plan", {"content": content, "actor": args.actor, "harness": args.harness, "reason": reason, "mode": mode})
     if api is not None: print(json.dumps(api, ensure_ascii=False)); return
     conn = connect()
     t = conn.execute("SELECT * FROM tasks WHERE id=?", (args.id,)).fetchone()
     if not t: print(json.dumps({"error":"not_found"})); return
     ts = now()
+    latest = conn.execute("SELECT major, minor, content FROM task_plan_versions WHERE task_id=? ORDER BY major DESC, minor DESC, id DESC LIMIT 1", (args.id,)).fetchone()
+    version = next_plan_version(latest, content, mode)
+    if version:
+        conn.execute("INSERT INTO task_plan_versions (task_id, major, minor, content, reason, author, harness, created_at) VALUES (?,?,?,?,?,?,?,?)",
+                     (args.id, version[0], version[1], content, reason, args.actor, args.harness, ts))
     conn.execute("""INSERT INTO task_plans(task_id,content,updated_by,updated_harness,updated_at) VALUES(?,?,?,?,?)
                  ON CONFLICT(task_id) DO UPDATE SET content=excluded.content, updated_by=excluded.updated_by,
                  updated_harness=excluded.updated_harness, updated_at=excluded.updated_at""",
                  (args.id, content, args.actor, args.harness, ts))
     conn.execute("UPDATE tasks SET updated_at=? WHERE id=?", (ts, args.id))
-    note = "plan cleared" if not content.strip() else f"plan updated ({len(content)} chars)"
+    if not content.strip(): note = "plan cleared"
+    elif version: note = f"plan updated, {plan_version_label(*version)} ({len(content)} chars)" + (f": {reason}" if reason else "")
+    else: note = f"plan updated ({len(content)} chars)"
     log_event(conn, args.id, "plan", t["status"], t["status"], args.actor, args.harness, note)
     conn.commit()
     r = conn.execute("SELECT * FROM task_plans WHERE task_id=?", (args.id,)).fetchone()
@@ -1224,7 +1294,14 @@ def main():
     no=sub.add_parser("note"); no.add_argument("id"); no.add_argument("--note", required=True); no.add_argument("--append", action="store_true"); common(no); no.set_defaults(fn=cmd_note)
     pl=sub.add_parser("plan", help="show or replace a ticket's Markdown plan (Plan tab)"); pl.add_argument("id")
     plg=pl.add_mutually_exclusive_group(); plg.add_argument("--file", help="Markdown file to store as the plan ('-' reads stdin)"); plg.add_argument("--set", help="plan text to store"); plg.add_argument("--clear", action="store_true", help="empty the plan")
-    pl.add_argument("--raw", action="store_true", help="when reading, print only the Markdown"); common(pl); pl.set_defaults(fn=cmd_plan)
+    pl.add_argument("--raw", action="store_true", help="when reading, print only the Markdown")
+    pl.add_argument("--reason", help="why the plan changed (shown with the version in the Plan tab)")
+    plm=pl.add_mutually_exclusive_group()
+    plm.add_argument("--amend", dest="mode", action="store_const", const="amend", help="file the change as a correction of the current plan (Amend N.k)")
+    plm.add_argument("--new-version", dest="mode", action="store_const", const="new", help="file the change as a new plan (Plan N+1)")
+    pl.add_argument("--versions", action="store_true", help="list the plan's versions and amendments")
+    pl.add_argument("--format", choices=["text","json"], default="text", help="with --versions")
+    common(pl); pl.set_defaults(fn=cmd_plan, mode=None)
     plc=sub.add_parser("plan-comments", help="list, add, or resolve inline review comments on a ticket's plan")
     plc.add_argument("id", help="ticket id")
     plc.add_argument("--all", action="store_true", help="include resolved comments when listing")

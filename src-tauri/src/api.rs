@@ -274,13 +274,20 @@ fn handle(mut req: tiny_http::Request, token: &str) {
                 Err(e) => json_resp(500, json!({"error":e.to_string()})),
             }
         }
+        (Method::Get, ["api","tasks", id, "plan", "versions"]) => match db::list_plan_versions(id) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e.to_string()})) },
+        (Method::Get, ["api","plan-versions", vid]) => match vid.parse::<i64>() {
+            Ok(n) => match db::get_plan_version(n) { Ok(Some(v))=>json_resp(200,json!(v)), Ok(None)=>not_found(), Err(e)=>json_resp(500,json!({"error":e.to_string()})) },
+            Err(_) => { let _=req.respond(bad("version id must be a number")); return; }
+        },
         (Method::Get, ["api","tasks", id, "plan"]) => match db::get_task_plan(id) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e.to_string()})) },
         (Method::Post, ["api","tasks", id, "plan"]) => {
             let body = read_body(&mut req);
             let Some(content) = body.get("content").and_then(|v|v.as_str()) else { let _=req.respond(bad("content (string) is required")); return; };
             let actor = body.get("actor").and_then(|v|v.as_str()).unwrap_or("agent");
             let harness = body.get("harness").and_then(|v|v.as_str()).unwrap_or("api");
-            match db::set_task_plan(id, content, actor, harness) {
+            let reason = body.get("reason").and_then(|v|v.as_str()).unwrap_or("");
+            let mode = match db::PlanSaveMode::parse(body.get("mode").and_then(|v|v.as_str()).unwrap_or("")) { Ok(m) => m, Err(e) => { let _=req.respond(bad(&e)); return; } };
+            match db::set_task_plan_with(id, content, actor, harness, reason, mode) {
                 Ok(Some(v)) => json_resp(200, json!(v)),
                 Ok(None) => not_found(),
                 Err(e) => json_resp(500, json!({"error":e.to_string()})),

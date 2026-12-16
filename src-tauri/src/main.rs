@@ -73,8 +73,21 @@ async fn get_task_plan(task_id: String) -> Result<Option<TaskPlan>, ApiError> {
 }
 
 #[tauri::command]
-async fn set_task_plan(task_id: String, content: String) -> Result<Option<TaskPlan>, ApiError> {
-    run_blocking(move || db::set_task_plan(&task_id, &content, "user", "ui").map_err(Into::into)).await
+async fn set_task_plan(task_id: String, content: String, reason: Option<String>, mode: Option<String>) -> Result<Option<TaskPlan>, ApiError> {
+    run_blocking(move || {
+        let mode = db::PlanSaveMode::parse(mode.as_deref().unwrap_or(""))?;
+        db::set_task_plan_with(&task_id, &content, "user", "ui", reason.as_deref().unwrap_or(""), mode).map_err(Into::into)
+    }).await
+}
+
+#[tauri::command]
+async fn list_plan_versions(task_id: String) -> Result<Vec<db::PlanVersion>, ApiError> {
+    run_blocking(move || db::list_plan_versions(&task_id).map_err(Into::into)).await
+}
+
+#[tauri::command]
+async fn get_plan_version(id: i64) -> Result<Option<db::PlanVersion>, ApiError> {
+    run_blocking(move || db::get_plan_version(id).map_err(Into::into)).await
 }
 
 #[tauri::command]
@@ -775,6 +788,8 @@ fn main() {
             add_task_note,
             get_task_plan,
             set_task_plan,
+            list_plan_versions,
+            get_plan_version,
             list_task_steps,
             add_task_step,
             update_task_step,

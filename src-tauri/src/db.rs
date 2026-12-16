@@ -1605,7 +1605,6 @@ pub fn delete_plan_comment(comment_id: &str) -> SqlResult<bool> {
     Ok(n > 0)
 }
 
-pub const STEP_STATUSES: [&str; 4] = ["todo", "doing", "done", "skipped"];
 
 /// Stored step status for raw input (a few synonyms accepted), or None if unknown.
 pub fn normalize_step_status(raw: &str) -> Option<&'static str> {

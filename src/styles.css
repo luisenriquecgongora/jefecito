@@ -1843,3 +1843,4 @@ button.pr-chip:hover { filter: brightness(.95); text-decoration: underline; }
   background: var(--panel, #fff);
   color: inherit;
 }
+.markdown-body img.md-img { display: block; max-width: 100%; height: auto; margin: 8px 0; border: 1px solid var(--border); border-radius: 6px; }

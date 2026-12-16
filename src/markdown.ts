@@ -8,7 +8,9 @@
  *
  * Supported: # headings (1-6), paragraphs, - / * / 1. lists (one level, with
  * [ ] / [x] checkboxes), > quotes, ``` code fences, | tables |, --- rules,
- * **bold**, *italic*, `code`, [text](url) and bare https:// links.
+ * **bold**, *italic*, `code`, [text](url), bare https:// links, and embedded
+ * images ![alt](data:image/png|jpeg|gif|webp;base64,...). Images are only
+ * allowed as base64 data URLs: nothing is fetched from the network.
  */
 
 const ESCAPES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
@@ -19,6 +21,14 @@ export function escapeHtml(text: string): string {
 
 export function isSafeUrl(url: string): boolean {
   return /^https?:\/\/[^\s"<>]+$/i.test(url);
+}
+
+/** Largest embedded image accepted, as base64 text (about 6 MB of image). */
+export const MAX_IMAGE_DATA_URL = 8 * 1024 * 1024;
+
+/** Only base64 PNG, JPEG, GIF or WebP data URLs; the payload must be plain base64. */
+export function isSafeImageDataUrl(url: string): boolean {
+  return url.length <= MAX_IMAGE_DATA_URL && /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(url);
 }
 
 /** Inline formatting. Input is raw text; output is safe HTML. */
@@ -34,6 +44,10 @@ export function renderInline(raw: string): string {
   // Pull out `code` first so nothing inside it is formatted.
   text = text.replace(/`([^`]+)`/g, (_m, code: string) => park(`<code>${escapeHtml(code)}</code>`));
   text = escapeHtml(text);
+  // ![alt](data:image/...;base64,...): base64 has no characters escapeHtml changes, so the URL is intact.
+  text = text.replace(/!\[([^\]]*)\]\((data:[^)\s]+)\)/g, (m, alt: string, url: string) =>
+    isSafeImageDataUrl(url) ? park(`<img class="md-img" src="${url}" alt="${alt}" loading="lazy" />`) : m,
+  );
   // [label](url) — the URL was escaped too, so check it in its escaped form.
   text = text.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (m, label: string, url: string) =>
     isSafeUrl(url) ? link(url, label) : m,

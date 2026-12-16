@@ -10,7 +10,7 @@ import {
 import { drawBox } from "./isoDraw";
 import { IsoCamera, isoProject } from "./officeIso";
 import type { OfficeDesk } from "./officeState";
-import { objectVoxels, ticketObject, type TicketObjectKind } from "./ticketObjects";
+import { objectFor, objectVoxels, type TicketObjectKind } from "./ticketObjects";
 
 export interface HoverCrateInfo {
   crate: FactoryCrate;
@@ -454,7 +454,7 @@ function drawCrate(
 
   // A low pallet in the ticket's colour carrying the ticket's object (the same one on its agent's desk).
   drawBox(ctx, cam, cx + beltSlide, cy + bob, crate.z, 0.78, 0.12, 0.78, crate.color, outline);
-  drawTicketObject(ctx, cam, ticketObject(crate.taskId), cx + beltSlide, cy + 0.12 + bob, crate.z, 0.72, crate.color, isHovered || isSibling ? outline : undefined);
+  drawTicketObject(ctx, cam, objectFor(crate.taskId), cx + beltSlide, cy + 0.12 + bob, crate.z, 0.72, crate.color, isHovered || isSibling ? outline : undefined);
 
   const centerPt = isoProject(cx + beltSlide, cy + 0.38 + bob, crate.z, cam);
   const hitEntry: CrateHit = { crate, projectId, x: centerPt.x, y: centerPt.y, r: Math.max(15, cam.scale * 0.72) };

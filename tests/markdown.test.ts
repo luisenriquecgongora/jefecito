@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { escapeHtml, isSafeUrl, renderInline, renderMarkdown } from "../src/markdown.ts";
+import { escapeHtml, isSafeImageDataUrl, isSafeUrl, renderInline, renderMarkdown } from "../src/markdown.ts";
 
 test("escapes raw HTML instead of passing it through", () => {
   const html = renderMarkdown('<script>alert(1)</script>\n\n<img src=x onerror="x()">');
@@ -81,4 +81,24 @@ test("paragraph lines join and stop at the next block", () => {
 
 test("escapeHtml covers all five characters", () => {
   assert.equal(escapeHtml(`&<>"'`), "&amp;&lt;&gt;&quot;&#39;");
+});
+
+const PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+test("embedded base64 images render as <img>", () => {
+  const html = renderMarkdown(`#### Mockup 1\n\n![Setup wizard](${PNG})`);
+  assert.ok(html.includes(`<img class="md-img" src="${PNG}" alt="Setup wizard" loading="lazy" />`), html);
+  assert.ok(renderInline(`![x](${PNG.replace("png", "webp")})`).includes("<img"), "webp");
+});
+
+test("only base64 png/jpeg/gif/webp data URLs become images; nothing remote, nothing scriptable", () => {
+  assert.equal(isSafeImageDataUrl(PNG), true);
+  assert.equal(isSafeImageDataUrl("data:image/svg+xml;base64,PHN2Zz48L3N2Zz4="), false, "SVG can carry script");
+  assert.equal(isSafeImageDataUrl("data:text/html;base64,PGI+"), false);
+  assert.equal(isSafeImageDataUrl("data:image/png;base64,abc\"onerror=x"), false);
+  assert.equal(isSafeImageDataUrl("https://example.com/a.png"), false);
+  assert.ok(!renderInline("![x](https://example.com/a.png)").includes("<img"), "remote images stay text");
+  assert.ok(!renderInline("![x](data:image/svg+xml;base64,PHN2Zz4=)").includes("<img"));
+  const alt = renderInline(`![a "quote" <b>](${PNG})`);
+  assert.ok(alt.includes('alt="a &quot;quote&quot; &lt;b&gt;"'), alt);
 });

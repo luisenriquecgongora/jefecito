@@ -85,6 +85,9 @@ export interface Task {
   /** Children not cancelled, and how many of them are done (calculated). */
   childCount?: number;
   childDone?: number;
+  /** Steps on the ticket (skipped excluded) and how many are done (calculated). */
+  stepCount?: number;
+  stepDone?: number;
   /** Set when a person sent this finished ticket to Archive; null while it is on the board. */
   archivedAt?: string | null;
   /** Latest plan / screenshot / note event made outside the app (calculated; 0 = none). Drives card chips. */
@@ -109,6 +112,23 @@ export interface TaskEvent {
   harness: string;
   note: string;
   createdAt: string;
+}
+
+export type StepStatus = "todo" | "doing" | "done" | "skipped";
+
+/** One step (node) in a ticket's flow. */
+export interface TaskStep {
+  id: string;
+  taskId: string;
+  title: string;
+  status: StepStatus;
+  position: number;
+  /** Agent meant to run this step ("" = whoever runs the ticket). */
+  harness: string;
+  note: string;
+  createdAt: string;
+  updatedAt: string;
+  doneAt: string | null;
 }
 
 export interface PlanComment {
@@ -255,6 +275,37 @@ export interface GraphCommit {
   subject: string;
   refs: string[];
   tickets: string[];
+}
+
+/** One branch of a repo compared with its trunk (see workspace.rs branches_for_repo). */
+export interface BranchInfo {
+  name: string;
+  gitRef: string;
+  local: boolean;
+  remote: boolean;
+  head: string;
+  subject: string;
+  lastCommitAt: string;
+  ahead: number;
+  behind: number;
+  mergedInto: string[];
+  isStage: boolean;
+  forkSha: string;
+  forkAt: string;
+  tickets: string[];
+}
+
+export interface RepoBranches {
+  projectId: string;
+  repo: string;
+  repos: string[];
+  trunk: string;
+  trunkRef: string;
+  trunkHead: string;
+  trunkLastCommitAt: string;
+  branches: BranchInfo[];
+  truncated: boolean;
+  warnings: string[];
 }
 
 export interface RepoGraph {

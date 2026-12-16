@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildFactoryFloor } from "../src/factoryState.ts";
+import { buildFactoryFloor, pointInPolygon } from "../src/factoryState.ts";
 import type { PromotionMatrix, Task } from "../src/types.ts";
 
 const makeTask = (id: string, title: string, status = "in_progress"): Task => ({
@@ -86,4 +86,12 @@ test("buildFactoryFloor creates parallel repo lines, separates local vs cloud la
   const prodCrate = withShipped.crates.find(c => c.taskId === "JEF-2222BBBB")!;
   assert.equal(prodCrate.stationKey, "prod");
   assert.equal(prodCrate.layer, "cloud");
+});
+
+test("belt clicks hit inside the belt's screen quad only", () => {
+  const diamond = [{ x: 0, y: -10 }, { x: 20, y: 0 }, { x: 0, y: 10 }, { x: -20, y: 0 }];
+  assert.equal(pointInPolygon(0, 0, diamond), true);
+  assert.equal(pointInPolygon(15, 0, diamond), true);
+  assert.equal(pointInPolygon(15, 8, diamond), false, "outside a slanted edge");
+  assert.equal(pointInPolygon(0, 0, []), false);
 });

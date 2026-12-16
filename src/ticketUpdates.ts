@@ -334,6 +334,22 @@ export function appendPlanRule(lines: string[], t: Task) {
   );
 }
 
+/** Steps (nodes) on the ticket: agents work through them in order and tick them off, so progress shows on the card. */
+export function appendStepRule(lines: string[], t: Task) {
+  const total = t.stepCount || 0;
+  lines.push("", "Steps: Work Step by Step (shown as nodes on the ticket and card):");
+  if (total > 0) {
+    lines.push(
+      `- This ticket has ${total} step${total === 1 ? "" : "s"} (${t.stepDone || 0} done). Read them first:  jefecito step list ${t.id}`,
+      "- Do them in order. Mark each one as you go:  jefecito step start <ST-id>   then   jefecito step done <ST-id> --note \"what changed\"",
+    );
+  } else {
+    lines.push(`- For work with several parts, add the steps before you start:  jefecito step add ${t.id} "<step>"`);
+    lines.push("- Mark each one as you go:  jefecito step start <ST-id>   then   jefecito step done <ST-id> --note \"what changed\"");
+  }
+  lines.push("- Skip a step that turned out unnecessary (jefecito step skip <ST-id> --note \"why\"); add steps you discover.");
+}
+
 function appendWorkflowGuardrails(lines: string[], t: Task, p?: Project | null) {
   const protBranches = (p?.protectedBranches || "")
     .split(",")
@@ -538,6 +554,7 @@ function formatContinuationPrompt(t: Task, ctx: CopyPromptContext): string {
 
   appendWorkflowGuardrails(lines, t, p);
   appendPlanRule(lines, t);
+  appendStepRule(lines, t);
   appendUiScreenshotRule(lines, t);
 
   lines.push(
@@ -633,6 +650,7 @@ export function formatTaskCopyText(t: Task, mode: CopyMode, ctx: CopyPromptConte
 
   appendWorkflowGuardrails(lines, t, p);
   appendPlanRule(lines, t);
+  appendStepRule(lines, t);
   appendUiScreenshotRule(lines, t);
 
   lines.push(

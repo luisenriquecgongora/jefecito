@@ -1,5 +1,5 @@
 ﻿import { invoke } from "@tauri-apps/api/core";
-import { BoardStats, GitCommit, PlanComment, Task, TaskEvent, TaskPlan } from "./types";
+import { BoardStats, GitCommit, PlanComment, StepStatus, Task, TaskEvent, TaskPlan, TaskStep } from "./types";
 
 export const api = {
   listTasks: (status?: string, repo?: string, q?: string, projectId?: string) => invoke<Task[]>("list_tasks", { status, repo, q, projectId }),
@@ -14,6 +14,12 @@ export const api = {
     invoke<Task | null>("add_task_note", { id, note, append, actor, harness }),
   getTaskPlan: (taskId: string) => invoke<TaskPlan | null>("get_task_plan", { taskId }),
   setTaskPlan: (taskId: string, content: string) => invoke<TaskPlan | null>("set_task_plan", { taskId, content }),
+  listTaskSteps: (taskId: string) => invoke<TaskStep[]>("list_task_steps", { taskId }),
+  addTaskStep: (taskId: string, title: string, stepHarness = "") => invoke<TaskStep | null>("add_task_step", { taskId, title, stepHarness }),
+  updateTaskStep: (stepId: string, patch: { title?: string; status?: StepStatus; harness?: string; note?: string }) =>
+    invoke<TaskStep | null>("update_task_step", { stepId, patch }),
+  deleteTaskStep: (stepId: string) => invoke<boolean>("delete_task_step", { stepId }),
+  reorderTaskSteps: (taskId: string, orderedIds: string[]) => invoke<TaskStep[]>("reorder_task_steps", { taskId, orderedIds }),
   listPlanComments: (taskId: string) => invoke<PlanComment[]>("list_plan_comments", { taskId }),
   addPlanComment: (taskId: string, quote: string, prefix: string, suffix: string, section: string, body: string) =>
     invoke<PlanComment | null>("add_plan_comment", { taskId, quote, prefix, suffix, section, body }),
@@ -68,6 +74,7 @@ export const api = {
   gitHistory: (taskId: string) => invoke<GitCommit[]>("git_history", { taskId }),
   projectRepos: (projectId: string) => invoke<import("./types").ProjectRepos>("project_repos", { projectId }),
   projectMatrix: (projectId: string) => invoke<import("./types").PromotionMatrix>("project_matrix", { projectId }),
+  repoBranches: (projectId: string, repo?: string) => invoke<import("./types").RepoBranches>("repo_branches", { projectId, repo }),
   projectGraph: (projectId: string, repo?: string, limit?: number, allBranches?: boolean) =>
     invoke<import("./types").RepoGraph>("project_graph", { projectId, repo, limit, allBranches }),
   syncDeployments: (projectId: string) => invoke<import("./types").DeploySyncReport>("sync_deployments", { projectId }),

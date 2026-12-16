@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { edgeFades, escLeavesFullView, scrollToReveal, wheelScroll } from "../src/tabStripState.ts";
+import { edgeFades, escLeavesFullView, scrollToReveal, tabRenameTarget, wheelScroll } from "../src/tabStripState.ts";
 
 test("fades only the edges that hide tabs", () => {
   assert.deepEqual(edgeFades(0, 530, 366), { left: false, right: true });
@@ -29,4 +29,11 @@ test("Esc leaves full view only when nothing else owns it", () => {
   assert.equal(escLeavesFullView({ inTerminal: true, inEditable: false, overlayOpen: false }), false, "vim / claude need Esc");
   assert.equal(escLeavesFullView({ inTerminal: false, inEditable: true, overlayOpen: false }), false);
   assert.equal(escLeavesFullView({ inTerminal: false, inEditable: false, overlayOpen: true }), false);
+});
+
+test("an inline tab rename saves only a new, non-blank name", () => {
+  assert.equal(tabRenameTarget("  Jefecito HQ ", "Jefecito"), "Jefecito HQ");
+  assert.equal(tabRenameTarget("Jefecito\n  HQ", "Jefecito"), "Jefecito HQ", "whitespace collapses");
+  assert.equal(tabRenameTarget("Jefecito", "Jefecito"), null, "unchanged");
+  assert.equal(tabRenameTarget("   ", "Jefecito"), null, "blank keeps the old name");
 });

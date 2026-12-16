@@ -12,3 +12,13 @@ test("agent prompts ask to save plans to the ticket's Plan tab", () => {
   }
   assert.ok(!formatTaskCopyText(task, "ref", ctx).includes("jefecito plan"), "ref has no agent instructions");
 });
+
+test("agent prompts tell the agent to work through the ticket's steps", () => {
+  for (const mode of ["prompt", "continuation"] as const) {
+    assert.ok(formatTaskCopyText(task, mode, ctx).includes('jefecito step add PLA-1 "<step>"'), `${mode}: no steps yet`);
+    const withSteps = formatTaskCopyText({ ...task, stepCount: 3, stepDone: 1 }, mode, ctx);
+    assert.ok(withSteps.includes("This ticket has 3 steps (1 done)"), mode);
+    assert.ok(withSteps.includes("jefecito step list PLA-1"), mode);
+  }
+  assert.ok(!formatTaskCopyText(task, "ref", ctx).includes("jefecito step"), "ref has no agent instructions");
+});

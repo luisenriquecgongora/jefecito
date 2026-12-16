@@ -7,6 +7,8 @@ export interface NewTaskDraft {
   priority: string;
   status: string;
   repo: string;
+  /** Epic (or parent ticket) to create it under; empty for top level. */
+  parentId?: string;
 }
 
 export interface NewTaskContext {
@@ -35,6 +37,7 @@ export function buildNewTaskInput(
     || "";
   const description = draft.description.trim();
   const acceptance = draft.acceptance.trim();
+  const parentId = (draft.parentId || "").trim();
   return {
     title,
     ...(description ? { description } : {}),
@@ -43,6 +46,7 @@ export function buildNewTaskInput(
     status,
     repoPath,
     projectId: ctx.projectId,
+    ...(parentId ? { parentId } : {}),
   };
 }
 
@@ -105,4 +109,19 @@ export function addPendingImage(list: PendingImage[], img: PendingImage): { list
   if (img.bytes > NEW_TASK_MAX_IMAGE_BYTES) return { list, error: `${img.name || "Image"} is over 20 MB` };
   if (list.length >= NEW_TASK_MAX_IMAGES) return { list, error: `At most ${NEW_TASK_MAX_IMAGES} images per new task` };
   return { list: [...list, img], error: "" };
+}
+
+/**
+ * Epic the New task dialog starts with: the open ticket when it is an epic, or the
+ * open ticket's epic when it is one of its children. Empty means top level.
+ */
+export function defaultNewTaskParent(
+  selected: Pick<Task, "id" | "kind" | "parentId" | "projectId"> | null,
+  byId: Map<string, Pick<Task, "kind" | "projectId">>,
+  projectId: string,
+): string {
+  if (!selected || selected.projectId !== projectId) return "";
+  if (selected.kind === "epic") return selected.id;
+  const parent = selected.parentId ? byId.get(selected.parentId) : undefined;
+  return parent?.kind === "epic" && selected.parentId ? selected.parentId : "";
 }

@@ -18,6 +18,7 @@ import {
 import type { TerminalTail } from "./terminalState";
 import type { DayPhase, ResolvedTheme } from "./theme";
 import type { DetailTab, Project, PromotionMatrix, Task } from "./types";
+import { ticketObject, ticketObjectLabel } from "./ticketObjects";
 
 /** Last Factory matrices per board, kept for the whole session so reopening the office paints at once. */
 const matrixMemo: Record<string, PromotionMatrix> = {};
@@ -570,6 +571,7 @@ export default function OfficeView({
             <div className="office-tooltip-head">
               <span className="mono" style={{ fontWeight: 700, color: crateHover.crate.color }}>{crateHover.crate.taskId}</span>
               <span className="pill" style={{ fontSize: 10, padding: "1px 6px" }}>{crateHover.crate.repo}</span>
+              <span className="pill" style={{ fontSize: 10, padding: "1px 6px" }} title="The same object sits on this ticket's desk in the office">{ticketObjectLabel(ticketObject(crateHover.crate.taskId))}</span>
             </div>
             <div className="office-tooltip-title">{crateHover.crate.title}</div>
             <div className="office-tooltip-meta">

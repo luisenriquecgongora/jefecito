@@ -3,6 +3,7 @@ import {
   CrateHit,
   HoverCrateInfo,
   renderFactoryZone,
+  drawTicketObject,
   renderInterFloorCloudFlows,
   TowerFactoryNode,
 } from "./factoryScene";
@@ -17,6 +18,7 @@ import {
   isoProject,
 } from "./officeIso";
 import { FLOOR_HEIGHT, OfficeDesk, OfficeFloor, OfficeMode, stateColorHex } from "./officeState";
+import { ticketObject } from "./ticketObjects";
 import { greetArrival, newPet, petRoomFor, stepPet, type Pet, type PetDesk, type PetRoom } from "./officePets";
 import { DAY_PHASE_INFO, type DayPhase, type ResolvedTheme } from "./theme";
 
@@ -807,6 +809,8 @@ export class OfficeSceneController implements OfficeRenderer {
         drawBox(ctx, cam, dx + 0.78, floorY, dz + 0.2, 0.1, 0.7, 0.1, deskLeg);
       }
       drawBox(ctx, cam, dx, floorY + 0.7, dz - 0.15, 1.8, 0.12, 0.92, deskTop, outline);
+      // The ticket's object on the right of the desk; the same object rides this ticket's box on the factory belt.
+      if (detailed && desk.taskId) drawTicketObject(ctx, cam, ticketObject(desk.taskId), dx + 0.62, floorY + 0.82, dz + 0.05, 0.34, ticketColor(desk.taskId));
 
       // Monitor + animated pixel code/terminal display
       if (detailed) drawBox(ctx, cam, dx, floorY + 0.82, dz - 0.42, 0.22, 0.18, 0.12, "#1E293B");
@@ -963,8 +967,9 @@ export class OfficeSceneController implements OfficeRenderer {
 
         // Glowing pixel feature box carried by the worker to/across the Factory production line!
         if (carryingBox) {
-          drawBox(ctx, cam, ax, baseY + 0.24, az + 0.16, 0.56, 0.46, 0.56, carryingBox, "#FFFFFF");
-          drawBox(ctx, cam, ax, baseY + 0.7, az + 0.16, 0.16, 0.03, 0.56, "#FEF3C7");
+          // Carrying the ticket's object (on a small pallet in its colour) out to the factory.
+          drawBox(ctx, cam, ax, baseY + 0.24, az + 0.16, 0.56, 0.08, 0.56, carryingBox, "#FFFFFF");
+          drawTicketObject(ctx, cam, ticketObject(desk.taskId), ax, baseY + 0.32, az + 0.16, 0.5, carryingBox);
         }
 
         // Plan-ready prop: worker holds up a bright pixel plan sheet

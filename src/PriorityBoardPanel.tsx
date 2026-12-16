@@ -25,6 +25,11 @@ interface PriorityBoardPanelProps {
   onOpenTask: (taskId: string) => void;
   onPromoteToTicket: (title: string, note: string) => void;
   onClose: () => void;
+  /** Current width in px; the left edge can be dragged to change it. */
+  width?: number;
+  onResizeStart?: (e: React.PointerEvent<HTMLDivElement>) => void;
+  onResizeKey?: (key: string) => boolean;
+  onResetWidth?: () => void;
 }
 
 export function PriorityBoardPanel({
@@ -39,6 +44,10 @@ export function PriorityBoardPanel({
   onOpenTask,
   onPromoteToTicket,
   onClose,
+  width,
+  onResizeStart,
+  onResizeKey,
+  onResetWidth,
 }: PriorityBoardPanelProps) {
   const [newTitle, setNewTitle] = useState("");
   const [showImport, setShowImport] = useState(false);
@@ -154,7 +163,21 @@ export function PriorityBoardPanel({
   };
 
   return (
-    <aside className="priority-dock" aria-label="Global Priority Board">
+    <aside className="priority-dock" aria-label="Global Priority Board" style={width ? { width } : undefined}>
+      {onResizeStart && (
+        <div
+          className="priority-dock-resizer"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize the Priority Board"
+          aria-valuenow={width}
+          tabIndex={0}
+          title="Drag to resize · double-click to reset · ←/→ when focused"
+          onPointerDown={onResizeStart}
+          onDoubleClick={onResetWidth}
+          onKeyDown={e => { if (onResizeKey?.(e.key)) e.preventDefault(); }}
+        />
+      )}
       <div className="priority-dock-head">
         <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
           <span style={{ fontWeight: 700, fontSize: 13 }}>📌 Priority Board</span>

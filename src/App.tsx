@@ -16,6 +16,7 @@ import { ScreenPreview } from "./ScreenPreviewModal";
 import { CARD_SCREENS_CHOICES, CardScreensMode, cardThumbIds, loadCardScreens, saveCardScreens } from "./screenThumbs";
 import { DEFAULT_PANEL_WIDTH, PANEL_HEIGHT_KEY, PANEL_WIDTH_KEY, STACKED_MAX_WIDTH, clampPanelHeight, clampPanelWidth, heightFromPointer, parseSavedHeight, parseSavedWidth, widthFromPointer } from "./panelWidth";
 import { DEFAULT_RAIL_WIDTH, RAIL_WIDTH_KEY, parseSavedRailWidth, railWidthFromPointer } from "./railWidth";
+import { clampDockWidth, DEFAULT_DOCK_WIDTH, DOCK_WIDTH_KEY, dockWidthFromKey, dockWidthFromPointer, parseSavedDockWidth } from "./priorityDockWidth";
 import { PriorityBadge } from "./PriorityBadge";
 import { PRIORITY_LABELS } from "./priority";
 import { TerminalPanel } from "./TerminalPanel";
@@ -236,6 +237,29 @@ export default function App() {
     return typeof window !== "undefined" ? window.innerWidth >= 1280 : true;
   });
   const [priorityFocusCap, setPriorityFocusCap] = useState<FocusCap>(() => parseFocusCap(readLocal(PRIORITY_FOCUS_CAP_KEY)));
+  // The Priority Board's left edge can be dragged (priorityDockWidth.ts); remembered per device.
+  const [dockWidth, setDockWidth] = useState(() => parseSavedDockWidth(readLocal(DOCK_WIDTH_KEY), window.innerWidth));
+  const [resizingDock, setResizingDock] = useState(false);
+  useEffect(() => { writeLocal(DOCK_WIDTH_KEY, String(dockWidth)); }, [dockWidth]);
+  useEffect(() => {
+    const fit = () => setDockWidth(w => clampDockWidth(w, window.innerWidth));
+    window.addEventListener("resize", fit);
+    return () => window.removeEventListener("resize", fit);
+  }, []);
+  const startDockResize = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setResizingDock(true);
+    document.body.style.cursor = "col-resize";
+    const move = (ev: PointerEvent) => setDockWidth(dockWidthFromPointer(ev.clientX, window.innerWidth));
+    const up = () => {
+      setResizingDock(false);
+      document.body.style.cursor = "";
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
   const refreshPriorityBoard = useCallback(async () => {
     try {
       const [pb, all] = await Promise.all([api.getPriorityBoard(), api.listTasks()]);
@@ -346,7 +370,7 @@ export default function App() {
     setResizingPanel(true);
     const move = panelStacked
       ? (ev: PointerEvent) => setPanelHeight(heightFromPointer(ev.clientY, bottom, height))
-      : (ev: PointerEvent) => setPanelWidth(widthFromPointer(ev.clientX, right, window.innerWidth, railWidth));
+      : (ev: PointerEvent) => setPanelWidth(widthFromPointer(ev.clientX, right, window.innerWidth, sideWidth));
     const up = () => { setResizingPanel(false); window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
@@ -354,18 +378,20 @@ export default function App() {
   // The left rail can be dragged wider or narrower too (railWidth.ts); remembered per device.
   const [railWidth, setRailWidth] = useState(() => parseSavedRailWidth(localStorage.getItem(RAIL_WIDTH_KEY)));
   const [resizingRail, setResizingRail] = useState(false);
+  /** Width the ticket panel must leave for the rail and, when open, the Priority Board. */
+  const sideWidth = railWidth + (priorityDockOpen ? dockWidth : 0);
   useEffect(() => { localStorage.setItem(RAIL_WIDTH_KEY, String(railWidth)); }, [railWidth]);
   // Keep the panel inside the window when the window or the rail changes size.
   useEffect(() => {
     const fit = () => {
-      setPanelWidth(w => clampPanelWidth(w, window.innerWidth, railWidth));
+      setPanelWidth(w => clampPanelWidth(w, window.innerWidth, sideWidth));
       const h = layoutRef.current?.getBoundingClientRect().height;
       if (h) setPanelHeight(v => v === null ? null : clampPanelHeight(v, h));
     };
     fit();
     window.addEventListener("resize", fit);
     return () => window.removeEventListener("resize", fit);
-  }, [railWidth]);
+  }, [sideWidth]);
   const startRailResize = (e: React.PointerEvent<HTMLDivElement>) => {
     const left = layoutRef.current?.getBoundingClientRect().left ?? 0;
     e.preventDefault();
@@ -1540,7 +1566,7 @@ export default function App() {
       )}
 
       <div className="workspace-frame">
-      <div ref={layoutRef} className={`layout ${selected ? "" : "no-detail"} ${resizingPanel || resizingRail ? "resizing" : ""} ${resizingPanel && panelStacked ? "resizing-rows" : ""}`} style={{ ["--detail-w" as any]: `${panelWidth}px`, ["--rail-w" as any]: `${railWidth}px`, ...(panelHeight === null ? {} : { ["--detail-h" as any]: `${panelHeight}px` }) }}>
+      <div ref={layoutRef} className={`layout ${selected ? "" : "no-detail"} ${resizingPanel || resizingRail || resizingDock ? "resizing" : ""} ${resizingPanel && panelStacked ? "resizing-rows" : ""}`} style={{ ["--detail-w" as any]: `${panelWidth}px`, ["--rail-w" as any]: `${railWidth}px`, ...(panelHeight === null ? {} : { ["--detail-h" as any]: `${panelHeight}px` }) }}>
         <div
           className="rail-resizer"
           role="separator"
@@ -2442,7 +2468,7 @@ export default function App() {
               aria-valuenow={panelStacked ? panelHeight ?? undefined : panelWidth}
               title={panelStacked ? "Drag to make the ticket taller or shorter · double-click to reset" : "Drag to make the ticket wider or narrower · double-click to reset"}
               onPointerDown={startPanelResize}
-              onDoubleClick={() => panelStacked ? setPanelHeight(null) : setPanelWidth(clampPanelWidth(DEFAULT_PANEL_WIDTH, window.innerWidth, railWidth))}
+              onDoubleClick={() => panelStacked ? setPanelHeight(null) : setPanelWidth(clampPanelWidth(DEFAULT_PANEL_WIDTH, window.innerWidth, sideWidth))}
             />
           )}
           <aside
@@ -3156,6 +3182,10 @@ export default function App() {
             setShowNewTask(true);
           }}
           onClose={() => setPriorityDockOpen(false)}
+          width={dockWidth}
+          onResizeStart={startDockResize}
+          onResetWidth={() => setDockWidth(clampDockWidth(DEFAULT_DOCK_WIDTH, window.innerWidth))}
+          onResizeKey={key => { const w = dockWidthFromKey(key, dockWidth, window.innerWidth); if (w === null) return false; setDockWidth(w); return true; }}
         />
       )}
       </div>

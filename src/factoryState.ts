@@ -324,3 +324,13 @@ export function buildFactoryFloor(
     },
   };
 }
+
+/** Even-odd test: is (x, y) inside the polygon? Used to hit-test belts drawn as screen-space quads. */
+export function pointInPolygon(x: number, y: number, poly: ReadonlyArray<{ x: number; y: number }>): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const a = poly[i], b = poly[j];
+    if ((a.y > y) !== (b.y > y) && x < ((b.x - a.x) * (y - a.y)) / (b.y - a.y) + a.x) inside = !inside;
+  }
+  return inside;
+}

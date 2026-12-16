@@ -277,6 +277,37 @@ export interface GraphCommit {
   tickets: string[];
 }
 
+/** One branch of a repo compared with its trunk (see workspace.rs branches_for_repo). */
+export interface BranchInfo {
+  name: string;
+  gitRef: string;
+  local: boolean;
+  remote: boolean;
+  head: string;
+  subject: string;
+  lastCommitAt: string;
+  ahead: number;
+  behind: number;
+  mergedInto: string[];
+  isStage: boolean;
+  forkSha: string;
+  forkAt: string;
+  tickets: string[];
+}
+
+export interface RepoBranches {
+  projectId: string;
+  repo: string;
+  repos: string[];
+  trunk: string;
+  trunkRef: string;
+  trunkHead: string;
+  trunkLastCommitAt: string;
+  branches: BranchInfo[];
+  truncated: boolean;
+  warnings: string[];
+}
+
 export interface RepoGraph {
   projectId: string;
   repo: string;

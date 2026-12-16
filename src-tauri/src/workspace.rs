@@ -771,6 +771,162 @@ pub fn project_graph(project_id: &str, repo: Option<String>, limit: Option<usize
     Ok(g)
 }
 
+/// One branch of a repo, compared with the repo's trunk (its last promotion stage).
+#[derive(Debug, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct BranchInfo {
+    /// Branch name without the remote prefix (`feat/x`, not `origin/feat/x`).
+    pub name: String,
+    /// Ref used for the numbers: the local branch when there is one, else the remote one.
+    pub git_ref: String,
+    pub local: bool,
+    pub remote: bool,
+    pub head: String,
+    pub subject: String,
+    pub last_commit_at: String,
+    /// Commits on the branch that the trunk lacks, and trunk commits the branch lacks.
+    pub ahead: u32,
+    pub behind: u32,
+    /// Stages (e.g. dev, master) whose branch already contains this one.
+    pub merged_into: Vec<String>,
+    /// This branch is one of the repo's stages (not the trunk).
+    pub is_stage: bool,
+    /// Where it left the trunk (merge base) and when that commit was made.
+    pub fork_sha: String,
+    pub fork_at: String,
+    pub tickets: Vec<String>,
+}
+
+#[derive(Debug, Serialize, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoBranches {
+    pub project_id: String,
+    pub repo: String,
+    pub repos: Vec<String>,
+    /// Trunk branch name and the ref it resolved to (`origin/master` or `master`).
+    pub trunk: String,
+    pub trunk_ref: String,
+    pub trunk_head: String,
+    pub trunk_last_commit_at: String,
+    pub branches: Vec<BranchInfo>,
+    /// True when more branches exist than were compared.
+    pub truncated: bool,
+    pub warnings: Vec<String>,
+}
+
+const MAX_BRANCHES: usize = 120;
+
+/// Branches of one repo against its trunk: what each one has that the trunk lacks,
+/// which stages already contain it, and where it forked. Newest branches first.
+pub fn branches_for_repo(project_id: &str, repo: &WorkspaceRepo, prefixes: &[String]) -> RepoBranches {
+    let path = Path::new(&repo.path);
+    let mut out = RepoBranches { project_id: project_id.to_string(), repo: repo.name.clone(), ..Default::default() };
+    let mut candidates: Vec<String> = repo.stages.iter().rev().cloned().collect();
+    for c in ["main", "master"] { if !candidates.iter().any(|x| x == c) { candidates.push(c.to_string()); } }
+    let Some((trunk, trunk_ref)) = candidates.iter().find_map(|c| stage_ref(path, c).map(|r| (c.clone(), r))) else {
+        out.warnings.push(format!("{} has no main, master or stage branch", repo.name));
+        return out;
+    };
+    out.trunk = trunk.clone();
+    out.trunk_ref = trunk_ref.clone();
+    if let Some(l) = git_out(path, &["log", "-1", "--format=%h%x1f%cI", &trunk_ref]) {
+        let p: Vec<&str> = l.split(FIELD_SEP).collect();
+        out.trunk_head = p.first().unwrap_or(&"").to_string();
+        out.trunk_last_commit_at = p.get(1).unwrap_or(&"").to_string();
+    }
+    let stage_refs: Vec<(String, String)> = repo.stages.iter().filter_map(|s| stage_ref(path, s).map(|r| (s.clone(), r))).collect();
+    let merged_sets: Vec<(String, HashSet<String>)> = stage_refs
+        .iter()
+        .map(|(stage, r)| {
+            let set = git_out(path, &["for-each-ref", &format!("--merged={r}"), "--format=%(refname)", "refs/heads", "refs/remotes"])
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_string)
+                .collect();
+            (stage.clone(), set)
+        })
+        .collect();
+    let listing = git_out(path, &[
+        "for-each-ref", "--sort=-committerdate",
+        "--format=%(refname)%1f%(refname:short)%1f%(objectname:short)%1f%(committerdate:iso-strict)%1f%(contents:subject)",
+        "refs/heads", "refs/remotes",
+    ]).unwrap_or_default();
+    // name -> index in out.branches; a local branch wins over its remote copy.
+    let mut by_name: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut full_refs: Vec<String> = vec![];
+    for line in listing.lines() {
+        let p: Vec<&str> = line.split(FIELD_SEP).collect();
+        if p.len() < 5 { continue; }
+        let (full, short) = (p[0], p[1]);
+        let is_remote = full.starts_with("refs/remotes/");
+        if short.ends_with("/HEAD") || short == "HEAD" || (is_remote && !short.contains('/')) { continue; }
+        let name = if is_remote { short.split_once('/').map(|(_, n)| n).unwrap_or(short).to_string() } else { short.to_string() };
+        if name == trunk { continue; }
+        if let Some(&i) = by_name.get(&name) {
+            let b = &mut out.branches[i];
+            if is_remote { b.remote = true; } else {
+                b.local = true; b.git_ref = short.into(); b.head = p[2].into(); b.last_commit_at = p[3].into(); b.subject = p[4].into();
+                full_refs[i] = full.into();
+            }
+            continue;
+        }
+        if out.branches.len() >= MAX_BRANCHES { out.truncated = true; continue; }
+        by_name.insert(name.clone(), out.branches.len());
+        full_refs.push(full.into());
+        out.branches.push(BranchInfo {
+            tickets: extract_ticket_ids(&name, prefixes),
+            is_stage: repo.stages.iter().any(|s| *s == name),
+            name,
+            git_ref: short.into(),
+            local: !is_remote,
+            remote: is_remote,
+            head: p[2].into(),
+            subject: p[4].into(),
+            last_commit_at: p[3].into(),
+            ahead: 0, behind: 0, merged_into: vec![], fork_sha: String::new(), fork_at: String::new(),
+        });
+    }
+    for (i, b) in out.branches.iter_mut().enumerate() {
+        b.merged_into = merged_sets.iter().filter(|(_, set)| set.contains(&full_refs[i])).map(|(s, _)| s.clone()).collect();
+        if let Some(c) = git_out(path, &["rev-list", "--left-right", "--count", &format!("{trunk_ref}...{}", b.git_ref)]) {
+            let mut it = c.split_whitespace().filter_map(|x| x.parse::<u32>().ok());
+            b.behind = it.next().unwrap_or(0);
+            b.ahead = it.next().unwrap_or(0);
+        }
+        if let Some(base) = git_out(path, &["merge-base", &trunk_ref, &b.git_ref]) {
+            b.fork_at = git_out(path, &["show", "-s", "--format=%cI", &base]).unwrap_or_default();
+            b.fork_sha = base.chars().take(7).collect();
+        }
+    }
+    out
+}
+
+pub fn repo_branches(project_id: &str, repo: Option<String>) -> Result<RepoBranches, String> {
+    let projects = db::list_projects().map_err(|e| e.to_string())?;
+    let Some(p) = projects.into_iter().find(|p| p.id == project_id) else {
+        return Ok(RepoBranches { project_id: project_id.to_string(), warnings: vec![format!("project {project_id} not found")], ..Default::default() });
+    };
+    let repos = repos_for_paths(&p.id, &p.paths, &p.dev_branch, &p.protected_branches);
+    let present: Vec<&WorkspaceRepo> = repos.repos.iter().filter(|r| r.present).collect();
+    let names: Vec<String> = present.iter().map(|r| r.name.clone()).collect();
+    let wanted = repo.filter(|r| !r.trim().is_empty());
+    let Some(chosen) = present.iter().find(|r| Some(&r.name) == wanted.as_ref()).or(present.first()) else {
+        let mut warnings = repos.warnings;
+        warnings.push("no git repos in this project".into());
+        return Ok(RepoBranches { project_id: p.id, warnings, ..Default::default() });
+    };
+    let mut prefixes = vec![p.ticket_prefix.to_ascii_uppercase()];
+    for x in repos.manifest_path.as_deref().map(|m| manifest_prefixes(Path::new(m))).unwrap_or_default() {
+        if !prefixes.contains(&x) { prefixes.push(x); }
+    }
+    let mut b = branches_for_repo(&p.id, chosen, &prefixes);
+    b.repos = names;
+    if let Some(w) = wanted.filter(|w| *w != chosen.name) {
+        b.warnings.push(format!("repo {w} not found; showing {}", chosen.name));
+    }
+    Ok(b)
+}
+
 pub fn project_matrix(project_id: &str) -> Result<PromotionMatrix, String> {
     let projects = db::list_projects().map_err(|e| e.to_string())?;
     let Some(p) = projects.into_iter().find(|p| p.id == project_id) else {
@@ -863,6 +1019,32 @@ mod tests {
 
     fn paths(root: &Path, names: &[&str]) -> Vec<String> {
         names.iter().map(|n| root.join(n).to_string_lossy().to_string()).collect()
+    }
+
+    #[test]
+    fn branches_compare_with_the_trunk_and_name_their_tickets() {
+        let root = fixture(true);
+        let res = repos_for_paths("P", &paths(&root, &["a"]), "dev", "master");
+        let a = res.repos.iter().find(|r| r.name == "a").unwrap();
+        g(&root.join("a"), &["checkout", "-q", "-b", "spike/old-idea", "master"]);
+        commit(&root.join("a"), "spike.txt", "wip: spike");
+        g(&root.join("a"), &["checkout", "-q", "master"]);
+        let out = branches_for_repo("P", a, &["PLA".to_string()]);
+        assert_eq!((out.trunk.as_str(), out.trunk_ref.as_str()), ("master", "master"), "last stage is the trunk");
+        assert!(!out.branches.iter().any(|b| b.name == "master"), "the trunk is not listed as a branch");
+        let by = |n: &str| out.branches.iter().find(|b| b.name == n).unwrap_or_else(|| panic!("{n} missing"));
+        let dev = by("dev");
+        assert!(dev.is_stage && dev.local && !dev.remote);
+        assert_eq!(dev.ahead, 2, "ticket commit + merge commit");
+        let feat = by("feat/PLA-1234ABCD-thing");
+        assert_eq!(feat.tickets, vec!["PLA-1234ABCD"]);
+        assert_eq!(feat.merged_into, vec!["dev"], "in dev, not yet in master");
+        assert_eq!((feat.ahead, feat.behind), (1, 0));
+        assert!(!feat.fork_sha.is_empty() && !feat.fork_at.is_empty());
+        let spike = by("spike/old-idea");
+        assert!(spike.merged_into.is_empty() && spike.tickets.is_empty() && !spike.is_stage);
+        assert_eq!(spike.subject, "wip: spike");
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

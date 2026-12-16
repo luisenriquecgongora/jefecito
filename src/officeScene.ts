@@ -1,11 +1,12 @@
 import {
+  BeltHit,
   CrateHit,
   HoverCrateInfo,
   renderFactoryZone,
   renderInterFloorCloudFlows,
   TowerFactoryNode,
 } from "./factoryScene";
-import { ticketColor, type FactoryCrate, type FactoryFloor } from "./factoryState";
+import { pointInPolygon, ticketColor, type FactoryCrate, type FactoryFloor } from "./factoryState";
 import { drawBox, fillPoly } from "./isoDraw";
 import {
   computeFitCamera,
@@ -33,6 +34,8 @@ export interface OfficeSceneCallbacks {
   onClickFloor: (projectId: string) => void;
   onHoverCrate?: (info: HoverCrateInfo | null) => void;
   onClickCrate?: (crate: FactoryCrate) => void;
+  /** A repo's conveyor belt was clicked (opens its branch tree). */
+  onClickBelt?: (projectId: string, repo: string) => void;
   loadScreenImage?: (screenId: string) => Promise<string>;
 }
 
@@ -86,6 +89,7 @@ export class OfficeSceneController implements OfficeRenderer {
   private hoveredCrateId: string | null = null;
   private hoveredCrateTaskId: string | null = null;
   private crateHits: CrateHit[] = [];
+  private beltHits: BeltHit[] = [];
   /** Workers currently walking into the Factory wing — deferred until after the Factory slab & belts render! */
   private deferredFactoryWalkers: Array<{ desk: OfficeDesk; floor: OfficeFloor }> = [];
   private lastReportedCrateId: string | null = null;
@@ -236,6 +240,7 @@ export class OfficeSceneController implements OfficeRenderer {
       this.hoveredCrateId = null;
       this.hoveredCrateTaskId = null;
       this.crateHits = [];
+      this.beltHits = [];
       this.reportCrateHover(null);
       this.dirty = true;
       return;
@@ -1269,6 +1274,7 @@ export class OfficeSceneController implements OfficeRenderer {
     }
     this.bubbleHits = [];
     this.crateHits = [];
+    this.beltHits = [];
     this.deferredFactoryWalkers = [];
 
     // Draw floors bottom-to-top (each floor has its Office + Factory wing seamlessly on the SAME floor!)
@@ -1315,6 +1321,7 @@ export class OfficeSceneController implements OfficeRenderer {
           desks: floor.desks,
           officeRightX: floor.width / 2,
           crateHits: this.crateHits,
+          beltHits: this.beltHits,
           compact: this.mode === "tower",
         });
         if (this.mode === "tower") {
@@ -1449,6 +1456,14 @@ export class OfficeSceneController implements OfficeRenderer {
     this.callbacks.onHoverCrate?.(info);
   }
 
+  private hitTestBelt(x: number, y: number): BeltHit | null {
+    if (!this.callbacks.onClickBelt) return null;
+    for (let i = this.beltHits.length - 1; i >= 0; i--) {
+      if (pointInPolygon(x, y, this.beltHits[i].poly)) return this.beltHits[i];
+    }
+    return null;
+  }
+
   private hitTestCrate(x: number, y: number): CrateHit | null {
     for (let i = this.crateHits.length - 1; i >= 0; i--) {
       const h = this.crateHits[i];
@@ -1579,7 +1594,7 @@ export class OfficeSceneController implements OfficeRenderer {
         this.hoveredFloorId = null;
         this.dirty = true;
       }
-      this.canvas.style.cursor = "grab";
+      this.canvas.style.cursor = this.hitTestBelt(pt.x, pt.y) ? "pointer" : "grab";
     }
   };
 
@@ -1612,6 +1627,11 @@ export class OfficeSceneController implements OfficeRenderer {
     const deskHit = hitTestDesks(pt.x, pt.y, this.visibleFloors, this.cam);
     if (deskHit) {
       this.callbacks.onClickDesk(deskHit.desk);
+      return;
+    }
+    const beltHit = this.mode !== "tower" ? this.hitTestBelt(pt.x, pt.y) : null;
+    if (beltHit) {
+      this.callbacks.onClickBelt?.(beltHit.projectId, beltHit.repo);
       return;
     }
     if (this.mode === "tower") {

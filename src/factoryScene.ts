@@ -10,6 +10,7 @@ import {
 import { drawBox } from "./isoDraw";
 import { IsoCamera, isoProject } from "./officeIso";
 import type { OfficeDesk } from "./officeState";
+import { objectVoxels, ticketObject, type TicketObjectKind } from "./ticketObjects";
 
 export interface HoverCrateInfo {
   crate: FactoryCrate;
@@ -406,6 +407,25 @@ function drawCloudPad(
   }
 }
 
+/** Draws the object standing at (x, y, z), `size` world units tall-and-wide. */
+export function drawTicketObject(
+  ctx: CanvasRenderingContext2D,
+  cam: IsoCamera,
+  kind: TicketObjectKind,
+  x: number,
+  y: number,
+  z: number,
+  size: number,
+  tint: string,
+  outline?: string,
+) {
+  // Lower voxels first so upper parts paint over them.
+  const voxels = objectVoxels(kind, tint).sort((a, b) => a[1] - b[1]);
+  for (const [vx, vy, vz, w, h, d, color] of voxels) {
+    drawBox(ctx, cam, x + vx * size, y + vy * size, z + vz * size, w * size, h * size, d * size, color, outline);
+  }
+}
+
 function drawCrate(
   ctx: CanvasRenderingContext2D,
   cam: IsoCamera,
@@ -432,8 +452,9 @@ function drawCrate(
   const beltSlide = crate.layer === "ground" && !isHovered ? Math.sin(t * 2 + crate.lineIndex) * 0.06 : 0;
   const outline = isHovered || isSibling ? "#FFFFFF" : (dark ? "rgba(0,0,0,0.45)" : "rgba(31,35,40,0.28)");
 
-  drawBox(ctx, cam, cx + beltSlide, cy + bob, crate.z, 0.78, 0.62, 0.78, crate.color, outline);
-  drawBox(ctx, cam, cx + beltSlide, cy + 0.62 + bob, crate.z, 0.22, 0.03, 0.78, "#FEF3C7");
+  // A low pallet in the ticket's colour carrying the ticket's object (the same one on its agent's desk).
+  drawBox(ctx, cam, cx + beltSlide, cy + bob, crate.z, 0.78, 0.12, 0.78, crate.color, outline);
+  drawTicketObject(ctx, cam, ticketObject(crate.taskId), cx + beltSlide, cy + 0.12 + bob, crate.z, 0.72, crate.color, isHovered || isSibling ? outline : undefined);
 
   const centerPt = isoProject(cx + beltSlide, cy + 0.38 + bob, crate.z, cam);
   const hitEntry: CrateHit = { crate, projectId, x: centerPt.x, y: centerPt.y, r: Math.max(15, cam.scale * 0.72) };

@@ -1,5 +1,6 @@
 import { CSSProperties, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
+import { BranchTreePanel } from "./BranchTreePanel";
 import type { HoverCrateInfo } from "./factoryScene";
 import { buildFactoryFloor, FactoryFloor } from "./factoryState";
 import { PERSONA_MODE_KEY, PersonaStyleMode } from "./officePersonas";
@@ -105,6 +106,7 @@ export default function OfficeView({
   const [matrixLoading, setMatrixLoading] = useState(false);
   const [hover, setHover] = useState<HoverDeskInfo | null>(null);
   const [crateHover, setCrateHover] = useState<HoverCrateInfo | null>(null);
+  const [branchTree, setBranchTree] = useState<{ projectId: string; repo: string } | null>(null);
   const [webglError, setWebglError] = useState("");
   const prevThemeRef = useRef<string>(`${theme}:${dayPhase || ""}`);
   const pendingFocusFactoryRef = useRef(initialMode === "factory");
@@ -270,6 +272,7 @@ export default function OfficeView({
               callbacksRef.current.onOpenTicketTerminal(crate.taskId);
             }
           },
+          onClickBelt: (projectId: string, repo: string) => setBranchTree({ projectId, repo }),
           loadScreenImage: (screenId: string) => api.readTaskScreen(screenId),
         },
         theme,
@@ -607,10 +610,22 @@ export default function OfficeView({
             </>
           )}
           <span className="muted" style={{ marginLeft: 6 }}>
-            Drag: pan · Wheel: zoom · Right-click worker: pet/wave · Click desk/crate: open ticket{mode === "tower" ? " · Click floor: enter board" : ""}
+            Drag: pan · Wheel: zoom · Right-click worker: pet/wave · Click desk/crate: open ticket · Click belt: branch tree{mode === "tower" ? " · Click floor: enter board" : ""}
           </span>
         </div>
       </div>
+      {branchTree && (
+        <BranchTreePanel
+          projectId={branchTree.projectId}
+          repo={branchTree.repo}
+          onClose={() => setBranchTree(null)}
+          onOpenTicket={taskId => {
+            setBranchTree(null);
+            if (callbacksRef.current.onOpenTaskTab) callbacksRef.current.onOpenTaskTab(taskId, "git");
+            else callbacksRef.current.onOpenTicketTerminal(taskId);
+          }}
+        />
+      )}
     </div>
   );
 }

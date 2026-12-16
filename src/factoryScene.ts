@@ -27,6 +27,13 @@ export interface CrateHit {
   labelRect?: { x: number; y: number; w: number; h: number };
 }
 
+/** Screen-space top face of a repo's conveyor belt, for click tests (pointInPolygon). */
+export interface BeltHit {
+  projectId: string;
+  repo: string;
+  poly: { x: number; y: number }[];
+}
+
 export interface RenderFactoryZoneParams {
   ctx: CanvasRenderingContext2D;
   cam: IsoCamera;
@@ -47,6 +54,8 @@ export interface RenderFactoryZoneParams {
   /** Right world-X edge of the Office slab so feeder tracks route strictly through the open aisle & walkway corridor. */
   officeRightX?: number;
   crateHits: CrateHit[];
+  /** Filled with one quad per belt so a click on a belt can open its branch tree. */
+  beltHits?: BeltHit[];
   /** Compact mode when stacked in full HQ Building tower view (reduces label clutter). */
   compact?: boolean;
 }
@@ -181,6 +190,7 @@ function drawConveyorBelt(
   floorY: number,
   t: number,
   dark: boolean,
+  hit?: { projectId: string; hits: BeltHit[] },
 ) {
   const groundStations = stations.filter(s => s.hasLocal);
   if (groundStations.length === 0) return;
@@ -193,6 +203,19 @@ function drawConveyorBelt(
 
   // Steel rolling-machine conveyor frame + dark moving track
   drawBox(ctx, cam, centerX, floorY, line.z, beltW, 0.24, 1.8, dark ? "#293241" : "#94A3B8", outline);
+  if (hit) {
+    const yTop = floorY + 0.32;
+    hit.hits.push({
+      projectId: hit.projectId,
+      repo: line.repo,
+      poly: [
+        isoProject(minX, yTop, line.z - 0.9, cam),
+        isoProject(maxX, yTop, line.z - 0.9, cam),
+        isoProject(maxX, yTop, line.z + 0.9, cam),
+        isoProject(minX, yTop, line.z + 0.9, cam),
+      ].map(p => ({ x: p.x, y: p.y })),
+    });
+  }
   drawBox(ctx, cam, centerX, floorY + 0.24, line.z, beltW - 0.16, 0.08, 1.46, dark ? "#171C24" : "#334155");
 
   // Animated belt rollers & moving chevrons (left -> right)
@@ -463,6 +486,7 @@ export function renderFactoryZone(params: RenderFactoryZoneParams) {
     desks,
     officeRightX = offsetX - factory.width / 2 - 2.6,
     crateHits,
+    beltHits,
     compact = false,
   } = params;
 
@@ -566,7 +590,7 @@ export function renderFactoryZone(params: RenderFactoryZoneParams) {
 
   // 2. Parallel conveyor belts (back to front)
   for (const line of factory.lines) {
-    drawConveyorBelt(ctx, cam, line, factory.stations, offsetX, floorY, t, dark);
+    drawConveyorBelt(ctx, cam, line, factory.stations, offsetX, floorY, t, dark, beltHits ? { projectId, hits: beltHits } : undefined);
   }
 
   // 3. Ground crates

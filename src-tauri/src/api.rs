@@ -298,6 +298,49 @@ fn handle(mut req: tiny_http::Request, token: &str) {
                 Err(e) => json_resp(400, json!({"error": e})),
             }
         }
+        (Method::Get, ["api","tasks", id, "steps"]) => match db::list_task_steps(id) {
+            Ok(v) => json_resp(200, json!(v)),
+            Err(e) => json_resp(500, json!({"error":e.to_string()})),
+        },
+        (Method::Post, ["api","tasks", id, "steps"]) => {
+            // Body: {"title": "...", "stepHarness"?: "claude", "actor"?, "harness"?}
+            let body = read_body(&mut req);
+            let Some(title) = body.get("title").and_then(|v|v.as_str()) else { let _=req.respond(bad("title is required")); return; };
+            let step_harness = body.get("stepHarness").and_then(|v|v.as_str()).unwrap_or("");
+            let actor = body.get("actor").and_then(|v|v.as_str()).unwrap_or("agent");
+            let harness = body.get("harness").and_then(|v|v.as_str()).unwrap_or("api");
+            match db::add_task_step(id, title, step_harness, actor, harness) {
+                Ok(Some(v)) => json_resp(201, json!(v)),
+                Ok(None) => not_found(),
+                Err(e) => json_resp(500, json!({"error":e.to_string()})),
+            }
+        }
+        (Method::Post, ["api","tasks", id, "steps", "reorder"]) => {
+            let body = read_body(&mut req);
+            let ids: Vec<String> = body.get("orderedIds").and_then(|v|v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
+            match db::reorder_task_steps(id, &ids) {
+                Ok(v) => json_resp(200, json!(v)),
+                Err(e) => json_resp(500, json!({"error":e.to_string()})),
+            }
+        }
+        (Method::Patch, ["api","steps", sid]) => {
+            // Body: any of {"title","status","stepHarness","note"} plus actor/harness.
+            let body = read_body(&mut req);
+            let s = |k: &str| body.get(k).and_then(|v|v.as_str()).map(str::to_string);
+            let patch = db::StepPatch { title: s("title"), status: s("status"), harness: s("stepHarness"), note: s("note") };
+            let actor = body.get("actor").and_then(|v|v.as_str()).unwrap_or("agent");
+            let harness = body.get("harness").and_then(|v|v.as_str()).unwrap_or("api");
+            match db::update_task_step(sid, patch, actor, harness) {
+                Ok(Some(v)) => json_resp(200, json!(v)),
+                Ok(None) => not_found(),
+                Err(e) => json_resp(400, json!({"error":e.to_string()})),
+            }
+        }
+        (Method::Delete, ["api","steps", sid]) => match db::delete_task_step(sid) {
+            Ok(true) => json_resp(200, json!({"deleted": true})),
+            Ok(false) => not_found(),
+            Err(e) => json_resp(500, json!({"error":e.to_string()})),
+        },
         (Method::Get, ["api","tasks", id, "plan-comments"]) => match db::list_plan_comments(id) {
             Ok(v) => json_resp(200, json!(v)),
             Err(e) => json_resp(500, json!({"error":e.to_string()})),

@@ -36,6 +36,9 @@ const BoardPanel = lazy(() => {
 const OfficeView = lazy(() => import("./OfficeView"));
 import { GraphMode, GraphView } from "./GraphView";
 import { EpicPanel } from "./EpicPanel";
+import { StepsPanel } from "./StepsPanel";
+import { stepChip } from "./stepsState";
+
 import { planIsStale, planSaveBlocked } from "./planGuard";
 import { InboxView } from "./InboxView";
 import { EpicsView } from "./EpicsView";
@@ -2030,6 +2033,7 @@ export default function App() {
                     );
                   })()}
                   <div className="card-meta">
+                    {stepChip(t) && <span className={`card-steps ${t.stepDone === t.stepCount ? "all-done" : ""}`} title={`${t.stepDone || 0} of ${t.stepCount} steps done`}>{stepChip(t)}</span>}
                     {t.parentId && groupBy !== "epic" && <span className="card-parent" title={`Part of ${t.parentId}${taskById.get(t.parentId)?.title ? ": " + taskById.get(t.parentId)?.title : ""}`}>{parentLabel(t, taskById)}</span>}
                     <PriorityBadge priority={t.priority} quiet />
                     <span className="mono">{t.id}</span>
@@ -2854,6 +2858,7 @@ export default function App() {
                     {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
                   </select>
                 </div>
+                <StepsPanel task={selected} onChanged={() => refresh(selected.id)} />
                 <EpicPanel
                   task={selected}
                   statusMeta={smap}

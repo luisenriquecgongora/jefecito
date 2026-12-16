@@ -85,6 +85,9 @@ export interface Task {
   /** Children not cancelled, and how many of them are done (calculated). */
   childCount?: number;
   childDone?: number;
+  /** Steps on the ticket (skipped excluded) and how many are done (calculated). */
+  stepCount?: number;
+  stepDone?: number;
   /** Set when a person sent this finished ticket to Archive; null while it is on the board. */
   archivedAt?: string | null;
   /** Latest plan / screenshot / note event made outside the app (calculated; 0 = none). Drives card chips. */
@@ -109,6 +112,23 @@ export interface TaskEvent {
   harness: string;
   note: string;
   createdAt: string;
+}
+
+export type StepStatus = "todo" | "doing" | "done" | "skipped";
+
+/** One step (node) in a ticket's flow. */
+export interface TaskStep {
+  id: string;
+  taskId: string;
+  title: string;
+  status: StepStatus;
+  position: number;
+  /** Agent meant to run this step ("" = whoever runs the ticket). */
+  harness: string;
+  note: string;
+  createdAt: string;
+  updatedAt: string;
+  doneAt: string | null;
 }
 
 export interface PlanComment {

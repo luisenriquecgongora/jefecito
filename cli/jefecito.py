@@ -139,6 +139,14 @@ def init(conn):
         FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE
     );
     CREATE INDEX IF NOT EXISTS idx_plan_comments_task ON task_plan_comments(task_id, status, created_at);
+    CREATE TABLE IF NOT EXISTS task_steps (
+        id TEXT PRIMARY KEY, task_id TEXT NOT NULL, title TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'todo', position INTEGER NOT NULL DEFAULT 0,
+        harness TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL, done_at TEXT,
+        FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_steps_task ON task_steps(task_id, position);
     CREATE TABLE IF NOT EXISTS task_screens (
         id TEXT PRIMARY KEY, task_id TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'after',
         caption TEXT NOT NULL DEFAULT '', file_name TEXT NOT NULL, mime TEXT NOT NULL,
@@ -690,6 +698,79 @@ def cmd_plan_comments(args):
         print(f"   > \"{c['quote']}\"")
         print(f"   Comment: {c['body']}")
 
+STEP_ACTION_STATUS = {"start": "doing", "done": "done", "skip": "skipped", "reopen": "todo"}
+STEP_MARK = {"todo": "[ ]", "doing": "[>]", "done": "[x]", "skipped": "[-]"}
+
+def step_row(r):
+    return {"id": r["id"], "taskId": r["task_id"], "title": r["title"], "status": r["status"], "position": r["position"],
+            "harness": r["harness"], "note": r["note"], "createdAt": r["created_at"], "updatedAt": r["updated_at"], "doneAt": r["done_at"]}
+
+def cmd_step(args):
+    """Steps (nodes) on a ticket: list ID, add ID TITLE, start|done|skip|reopen STEP_ID, rm STEP_ID. Same rules as db.rs."""
+    act = args.action
+    if act == "list":
+        qid = urllib.request.quote(args.id)
+        items = api_request("GET", f"/api/tasks/{qid}/steps")
+        if items is None:
+            conn = connect()
+            items = [step_row(r) for r in conn.execute("SELECT * FROM task_steps WHERE task_id=? ORDER BY position, created_at", (args.id,)).fetchall()]
+        if args.format == "json":
+            print(json.dumps(items, ensure_ascii=False, indent=2)); return
+        if not items:
+            print(f"No steps on {args.id}. Add one: jefecito step add {args.id} \"<what to do>\""); return
+        counted = [x for x in items if x["status"] != "skipped"]
+        print(f"{args.id}: {sum(1 for x in counted if x['status'] == 'done')}/{len(counted)} steps done")
+        for i, x in enumerate(items, 1):
+            who = f" ({x['harness']})" if x.get("harness") else ""
+            print(f"{i}. {STEP_MARK.get(x['status'], '[ ]')} {x['title']}{who}  {x['id']}")
+            if x.get("note"): print(f"     {x['note']}")
+        return
+    if act == "add":
+        title = (args.title or "").strip()
+        if not title: print(json.dumps({"error": "a step title is required: jefecito step add ID \"title\""})); return
+        qid = urllib.request.quote(args.id)
+        api = api_request("POST", f"/api/tasks/{qid}/steps", {"title": title, "stepHarness": args.agent or "", "actor": args.actor, "harness": args.harness})
+        if api is not None: print(json.dumps(api, ensure_ascii=False)); return
+        conn = connect()
+        t = conn.execute("SELECT * FROM tasks WHERE id=?", (args.id,)).fetchone()
+        if not t: print(json.dumps({"error": "not_found"})); return
+        ts = now(); sid = f"ST-{uuid.uuid4().hex[:8].upper()}"
+        pos = conn.execute("SELECT COALESCE(MAX(position)+1,0) FROM task_steps WHERE task_id=?", (args.id,)).fetchone()[0]
+        conn.execute("INSERT INTO task_steps(id,task_id,title,status,position,harness,note,created_at,updated_at,done_at) VALUES(?,?,?,'todo',?,?,'',?,?,NULL)",
+                     (sid, args.id, title[:300], pos, (args.agent or "").strip(), ts, ts))
+        conn.execute("UPDATE tasks SET updated_at=? WHERE id=?", (ts, args.id))
+        log_event(conn, args.id, "updated", t["status"], t["status"], args.actor, args.harness, f"step added: {title[:80]}")
+        conn.commit()
+        print(json.dumps(step_row(conn.execute("SELECT * FROM task_steps WHERE id=?", (sid,)).fetchone()), ensure_ascii=False)); return
+    if act == "rm":
+        qsid = urllib.request.quote(args.id)
+        api = api_request("DELETE", f"/api/steps/{qsid}")
+        if api is not None: print(json.dumps(api, ensure_ascii=False)); return
+        conn = connect()
+        r = conn.execute("SELECT task_id FROM task_steps WHERE id=?", (args.id,)).fetchone()
+        if not r: print(json.dumps({"error": "not_found"})); return
+        conn.execute("DELETE FROM task_steps WHERE id=?", (args.id,))
+        conn.execute("UPDATE tasks SET updated_at=? WHERE id=?", (now(), r["task_id"]))
+        conn.commit()
+        print(json.dumps({"deleted": True})); return
+    status = STEP_ACTION_STATUS[act]
+    body = {"status": status, "actor": args.actor, "harness": args.harness}
+    if args.note is not None: body["note"] = args.note
+    api = api_request("PATCH", f"/api/steps/{urllib.request.quote(args.id)}", body)
+    if api is not None: print(json.dumps(api, ensure_ascii=False)); return
+    conn = connect()
+    r = conn.execute("SELECT * FROM task_steps WHERE id=?", (args.id,)).fetchone()
+    if not r: print(json.dumps({"error": "not_found"})); return
+    ts = now()
+    done_at = (r["done_at"] or ts) if status == "done" else None
+    note = args.note if args.note is not None else r["note"]
+    conn.execute("UPDATE task_steps SET status=?, note=?, updated_at=?, done_at=? WHERE id=?", (status, note, ts, done_at, args.id))
+    conn.execute("UPDATE tasks SET updated_at=? WHERE id=?", (ts, r["task_id"]))
+    if status != r["status"]:
+        log_event(conn, r["task_id"], "updated", None, None, args.actor, args.harness, f"step {status}: {r['title'][:80]}")
+    conn.commit()
+    print(json.dumps(step_row(conn.execute("SELECT * FROM task_steps WHERE id=?", (args.id,)).fetchone()), ensure_ascii=False))
+
 SCREEN_MAX_BYTES = 20 * 1024 * 1024
 
 def sniff_image(data):
@@ -1157,6 +1238,9 @@ def main():
     plc.add_argument("--resolve-all", action="store_true", help="mark all open comments on this ticket resolved")
     plc.add_argument("--delete", help="delete comment ID")
     common(plc); plc.set_defaults(fn=cmd_plan_comments)
+    stp=sub.add_parser("step", help="steps (nodes) on a ticket: list ID, add ID TITLE, start|done|skip|reopen STEP_ID, rm STEP_ID")
+    stp.add_argument("action", choices=["list","add","start","done","skip","reopen","rm"]); stp.add_argument("id", help="ticket id (list, add) or step id (ST-...)"); stp.add_argument("title", nargs="?", help="step title for add")
+    stp.add_argument("--agent", help="agent meant to run this step (add)"); stp.add_argument("--note", help="note to save with start/done/skip/reopen"); stp.add_argument("--format", choices=["text","json"], default="text"); common(stp); stp.set_defaults(fn=cmd_step)
     sh=sub.add_parser("shot", help="screenshots on a ticket (Screens tab): add ID FILE, list ID, rm SCREEN_ID")
     sh.add_argument("action", choices=["add","list","rm"]); sh.add_argument("id", help="ticket id (screen id for rm)"); sh.add_argument("file", nargs="?", help="image file for add (PNG, JPEG, GIF, WebP)")
     shk=sh.add_mutually_exclusive_group(); shk.add_argument("--before", action="store_true", help="shot of the UI before the change"); shk.add_argument("--after", action="store_true", help="shot after the change (default)"); shk.add_argument("--other", action="store_true")

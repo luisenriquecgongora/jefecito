@@ -28,3 +28,32 @@ test("every object has a name, fits its cell and carries the ticket colour", () 
     }
   }
 });
+
+import { assignTicketObjects, giveTicketObjects, objectFor } from "../src/ticketObjects.ts";
+
+test("no two tickets on a floor share an object (up to 20)", () => {
+  const ids = Array.from({ length: 20 }, (_, i) => `JEF-${(0xA00000 + i * 977).toString(16).toUpperCase()}`);
+  const got = assignTicketObjects(ids, {});
+  assert.equal(new Set(Object.values(got)).size, 20);
+  const more = assignTicketObjects([...ids, "JEF-EXTRA"], {});
+  assert.equal(Object.keys(more).length, 21, "the 21st repeats rather than going without");
+});
+
+test("a ticket keeps its object when others join; duplicates from before get split", () => {
+  const first = assignTicketObjects(["A", "B"], {});
+  const later = assignTicketObjects(["A", "B", "C", "D"], first);
+  assert.equal(later.A, first.A);
+  assert.equal(later.B, first.B);
+  const clash = assignTicketObjects(["X", "Y"], { X: "duck", Y: "duck" });
+  assert.equal(clash.X, "duck", "first by ID keeps it");
+  assert.notEqual(clash.Y, "duck");
+});
+
+test("given objects are remembered and shared by every view", () => {
+  const mem = new Map<string, string>();
+  const store = { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => { mem.set(k, v); } };
+  giveTicketObjects([["P-1", "P-2", "P-3"]], store);
+  const saved = JSON.parse(mem.get("jefecito.ticketObjects")!);
+  assert.equal(saved["P-1"], objectFor("P-1"));
+  assert.equal(new Set(["P-1", "P-2", "P-3"].map(objectFor)).size, 3);
+});

@@ -18,7 +18,7 @@ import {
   isoProject,
 } from "./officeIso";
 import { FLOOR_HEIGHT, OfficeDesk, OfficeFloor, OfficeMode, stateColorHex } from "./officeState";
-import { ticketObject } from "./ticketObjects";
+import { giveTicketObjects, objectFor } from "./ticketObjects";
 import { boardMoves, carHeight, elevatorDoor, elevatorTrip, type BoardMove } from "./elevator";
 import { assignBreaks, chillRoomLayout, type BreakSeat, type ChillRoomLayout } from "./chillRoom";
 import { greetArrival, newPet, petRoomFor, stepPet, type Pet, type PetDesk, type PetRoom } from "./officePets";
@@ -252,6 +252,7 @@ export class OfficeSceneController implements OfficeRenderer {
     const hasAny = Object.keys(factories).length > 0;
     this.factoryFloors = factories;
     this.showAllLinks = showAllLinks;
+    this.giveObjects();
     if (!hasAny) {
       this.hoveredCrateId = null;
       this.hoveredCrateTaskId = null;
@@ -588,6 +589,7 @@ export class OfficeSceneController implements OfficeRenderer {
       this.agentPos.delete(k);
     }
     this.hasWalkingAgents = anyWalking;
+    this.giveObjects();
     this.dirty = true;
 
     // Only auto-frame the very first time a board/mode is opened (never auto-zoom on refreshes or panel opens).
@@ -888,7 +890,7 @@ export class OfficeSceneController implements OfficeRenderer {
       }
       drawBox(ctx, cam, dx, floorY + 0.7, dz - 0.15, 1.8, 0.12, 0.92, deskTop, outline);
       // The ticket's object on the right of the desk; the same object rides this ticket's box on the factory belt.
-      if (detailed && desk.taskId) drawTicketObject(ctx, cam, ticketObject(desk.taskId), dx + 0.62, floorY + 0.82, dz + 0.05, 0.34, ticketColor(desk.taskId));
+      if (detailed && desk.taskId) drawTicketObject(ctx, cam, objectFor(desk.taskId), dx + 0.62, floorY + 0.82, dz + 0.05, 0.34, ticketColor(desk.taskId));
 
       // Monitor + animated pixel code/terminal display
       if (detailed) drawBox(ctx, cam, dx, floorY + 0.82, dz - 0.42, 0.22, 0.18, 0.12, "#1E293B");
@@ -1056,7 +1058,7 @@ export class OfficeSceneController implements OfficeRenderer {
         if (carryingBox) {
           // Carrying the ticket's object (on a small pallet in its colour) out to the factory.
           drawBox(ctx, cam, ax, baseY + 0.24, az + 0.16, 0.56, 0.08, 0.56, carryingBox, "#FFFFFF");
-          drawTicketObject(ctx, cam, ticketObject(desk.taskId), ax, baseY + 0.32, az + 0.16, 0.5, carryingBox);
+          drawTicketObject(ctx, cam, objectFor(desk.taskId), ax, baseY + 0.32, az + 0.16, 0.5, carryingBox);
         }
 
         // Plan-ready prop: worker holds up a bright pixel plan sheet
@@ -1579,6 +1581,15 @@ export class OfficeSceneController implements OfficeRenderer {
     ctx.fillStyle = this.dark ? "#C4B5FD" : "#6D28D9";
     ctx.fillText("🛋 CHILL & GAMES", signPt.x, signPt.y);
     ctx.restore();
+  }
+
+  /** One object per ticket on each visible floor, desks and belt boxes together (ticketObjects.ts). */
+  private giveObjects() {
+    const groups = this.visibleFloors.map(f => [
+      ...f.desks.map(d => d.taskId),
+      ...(this.factoryFloors[f.projectId]?.crates || []).map(c => c.taskId),
+    ].filter(Boolean));
+    giveTicketObjects(groups, typeof localStorage === "undefined" ? undefined : localStorage);
   }
 
   private petRoom(floor: OfficeFloor): PetRoom {

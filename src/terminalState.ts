@@ -88,9 +88,25 @@ export function presetPrompt(mode: PromptMode, format: (m: "ref" | "prompt" | "c
   return mode === "verify" ? verificationPrompt(format("ref"), taskId) : format(mode);
 }
 
-/** Continue a ticket that has been started or has notes; otherwise start fresh. */
-export function defaultPromptMode(t: { startedAt?: string | null; notes?: string }): PromptMode {
-  return t.startedAt || (t.notes || "").trim() ? "continuation" : "prompt";
+/** A ticket started at least this long after it was created was picked up later, not born in progress. */
+const STARTED_LATER_MS = 60_000;
+
+/**
+ * "Continue" only when someone has actually worked on the ticket: an agent session ran on it,
+ * a step is done, it was started some time after it was created, or a note leaves a resume point.
+ * A ticket created already in progress (for example to carry over uncommitted work found elsewhere)
+ * with only background notes has nothing to resume yet, so it starts fresh.
+ */
+export function defaultPromptMode(
+  t: { startedAt?: string | null; createdAt?: string; notes?: string; stepDone?: number },
+  sessionCount = 0,
+): PromptMode {
+  if (sessionCount > 0 || (t.stepDone ?? 0) > 0) return "continuation";
+  if (/resume point/i.test(t.notes || "")) return "continuation";
+  const started = t.startedAt ? Date.parse(t.startedAt) : NaN;
+  const created = t.createdAt ? Date.parse(t.createdAt) : NaN;
+  if (Number.isFinite(started) && (!Number.isFinite(created) || started - created >= STARTED_LATER_MS)) return "continuation";
+  return "prompt";
 }
 
 /** `text` as one argument for the given shell (PowerShell, cmd or a Unix shell). */

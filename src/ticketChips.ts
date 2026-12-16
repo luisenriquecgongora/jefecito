@@ -30,8 +30,12 @@ export const CHIPS: { kind: ChipKind; tab: DetailTab; label: string; title: stri
   { kind: "updates", tab: "updates", label: "new update", title: "New notes since you last opened the Updates tab" },
 ];
 
-/** The chip a detail tab clears, if any. */
+/**
+ * The chip a detail tab clears, if any. Updates are notes agents post while they work, and the
+ * Terminal is where the user watches that work, so opening the Terminal clears "new update" too.
+ */
 export function chipForTab(tab: DetailTab): ChipKind | null {
+  if (tab === "terminal") return "updates";
   return CHIPS.find(c => c.tab === tab)?.kind ?? null;
 }
 

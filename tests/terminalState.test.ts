@@ -37,8 +37,15 @@ test("terminal windows carry their ticket in the label", async () => {
 test("start-with-prompt quotes the instruction for each shell and harness", async () => {
   const { defaultPromptMode, promptLaunchCommand, quoteForShell } = await import("../src/terminalState.ts");
   assert.equal(defaultPromptMode({ startedAt: null, notes: "" }), "prompt");
-  assert.equal(defaultPromptMode({ startedAt: "2026-12-09", notes: "" }), "continuation");
-  assert.equal(defaultPromptMode({ startedAt: null, notes: "[x] did y" }), "continuation");
+  assert.equal(defaultPromptMode({ startedAt: "2026-12-09", notes: "" }), "continuation", "started, creation time unknown");
+  assert.equal(defaultPromptMode({ createdAt: "2026-12-09T08:00:00Z", startedAt: "2026-12-09T09:30:00Z" }), "continuation", "picked up later");
+  // Born in progress with only background notes (e.g. carrying over uncommitted work): nothing to resume yet.
+  const carried = { createdAt: "2026-12-16T08:40:28.867Z", startedAt: "2026-12-16T08:40:28.867Z", notes: "Recovered from the uncommitted checkout; real branch feat/x" };
+  assert.equal(defaultPromptMode(carried), "prompt");
+  assert.equal(defaultPromptMode(carried, 1), "continuation", "an agent session already ran on it");
+  assert.equal(defaultPromptMode({ ...carried, stepDone: 2 }), "continuation", "steps already done");
+  assert.equal(defaultPromptMode({ ...carried, notes: "Resume point: finish the migration test" }), "continuation");
+  assert.equal(defaultPromptMode({ startedAt: null, notes: "[x] did y" }), "prompt", "notes alone are context, not progress");
 
   assert.equal(quoteForShell("it's", "powershell.exe"), "'it''s'");
   assert.equal(quoteForShell("it's", "/bin/bash"), "'it'\\''s'");

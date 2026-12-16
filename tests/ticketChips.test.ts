@@ -45,6 +45,7 @@ test("tabs map to the chip they clear", () => {
   assert.equal(chipForTab("plan"), "plan");
   assert.equal(chipForTab("screens"), "screens");
   assert.equal(chipForTab("updates"), "updates");
+  assert.equal(chipForTab("terminal"), "updates", "watching the agent's terminal counts as seeing its updates");
   assert.equal(chipForTab("git"), null);
 });
 

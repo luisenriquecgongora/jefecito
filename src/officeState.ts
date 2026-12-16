@@ -1,3 +1,4 @@
+import { CHILL_ROOM_DEPTH } from "./chillRoom.ts";
 import type { Project, Task } from "./types";
 import type { TerminalState, TerminalTail } from "./terminalState";
 import { resolveDeskPersona, type DeskPersona, type PersonaStyleMode } from "./officePersonas.ts";
@@ -326,13 +327,14 @@ export function buildFloor(
   const cols = Math.max(2, Math.min(5, Math.ceil(Math.sqrt(Math.max(items.length, 4)))));
   const rows = Math.max(2, Math.ceil(Math.max(items.length, 1) / cols));
   const width = Math.max(10, cols * DESK_SPACING_X + 3.6);
-  const depth = Math.max(9, rows * DESK_SPACING_Z + 3.6);
+  // The front strip of every floor is the chill & game room (chillRoom.ts); desks sit behind it.
+  const depth = Math.max(9, rows * DESK_SPACING_Z + 3.6) + CHILL_ROOM_DEPTH;
 
   const desks: OfficeDesk[] = items.map((item, idx) => {
     const col = idx % cols;
     const row = Math.floor(idx / cols);
     const x = (col - (cols - 1) / 2) * DESK_SPACING_X;
-    const z = (row - (rows - 1) / 2) * DESK_SPACING_Z + 0.4;
+    const z = (row - (rows - 1) / 2) * DESK_SPACING_Z + 0.4 - CHILL_ROOM_DEPTH / 2;
     return { ...item, col, row, x, z };
   });
 

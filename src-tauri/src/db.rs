@@ -1,7 +1,7 @@
 ﻿use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension, Result as SqlResult, Row};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -795,6 +795,24 @@ fn init(conn: &Connection) -> SqlResult<()> {
             FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE
         );
         CREATE INDEX IF NOT EXISTS idx_plan_comments_task ON task_plan_comments(task_id, status, created_at);
+        CREATE TABLE IF NOT EXISTS task_plan_versions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            task_id TEXT NOT NULL,
+            major INTEGER NOT NULL,
+            minor INTEGER NOT NULL DEFAULT 0,
+            content TEXT NOT NULL,
+            reason TEXT NOT NULL DEFAULT '',
+            author TEXT NOT NULL DEFAULT '',
+            harness TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_plan_versions_task ON task_plan_versions(task_id, major, minor);
+        -- Plans written before versions were kept become Plan 1.
+        INSERT INTO task_plan_versions (task_id, major, minor, content, reason, author, harness, created_at)
+            SELECT p.task_id, 1, 0, p.content, 'Plan written before versions were kept', p.updated_by, p.updated_harness, p.updated_at
+            FROM task_plans p
+            WHERE trim(p.content) <> '' AND NOT EXISTS (SELECT 1 FROM task_plan_versions v WHERE v.task_id = p.task_id);
         CREATE TABLE IF NOT EXISTS task_steps (
             id TEXT PRIMARY KEY,
             task_id TEXT NOT NULL,
@@ -1513,11 +1531,147 @@ pub fn get_task_plan(task_id: &str) -> SqlResult<Option<TaskPlan>> {
     ).optional()
 }
 
+/// One saved version of a ticket's plan. A big rewrite starts a new major version (Plan 2, Plan 3);
+/// a smaller correction is an amendment of the current one (Amend 1.1, 1.2). `content` is only
+/// filled when a single version is read.
+#[derive(Debug, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanVersion {
+    pub id: i64,
+    pub task_id: String,
+    pub major: i64,
+    pub minor: i64,
+    pub reason: String,
+    pub author: String,
+    pub harness: String,
+    pub created_at: String,
+    pub chars: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+}
+
+/// How a plan save is filed: `New` starts Plan N+1, `Amend` adds N.k+1, `Auto` decides by how much changed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PlanSaveMode { Auto, Amend, New }
+
+impl PlanSaveMode {
+    pub fn parse(s: &str) -> Result<Self, String> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "" | "auto" => Ok(Self::Auto),
+            "amend" | "amendment" | "fix" => Ok(Self::Amend),
+            "new" | "version" | "new-version" | "rewrite" => Ok(Self::New),
+            other => Err(format!("mode must be auto, amend or new (got {other})")),
+        }
+    }
+}
+
+/// Share of lines that differ between two texts (0 = same, 1 = nothing in common), by line multiset.
+pub fn plan_change_share(old: &str, new: &str) -> f64 {
+    let mut pool: HashMap<&str, i64> = HashMap::new();
+    for l in old.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        *pool.entry(l).or_default() += 1;
+    }
+    let old_n: i64 = pool.values().sum();
+    let mut kept = 0i64;
+    let mut new_n = 0i64;
+    for l in new.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        new_n += 1;
+        if let Some(c) = pool.get_mut(l) {
+            if *c > 0 {
+                *c -= 1;
+                kept += 1;
+            }
+        }
+    }
+    let total = old_n + new_n;
+    if total == 0 { 0.0 } else { (total - 2 * kept) as f64 / total as f64 }
+}
+
+/// A rewrite changing more than this share of lines becomes a new plan version under `Auto`.
+const NEW_VERSION_SHARE: f64 = 0.5;
+
+/// "Plan 2" for a major version, "Amend 1.2" for an amendment.
+pub fn plan_version_label(major: i64, minor: i64) -> String {
+    if minor == 0 { format!("Plan {major}") } else { format!("Amend {major}.{minor}") }
+}
+
+fn row_to_plan_version(r: &Row, with_content: bool) -> SqlResult<PlanVersion> {
+    Ok(PlanVersion {
+        id: r.get("id")?,
+        task_id: r.get("task_id")?,
+        major: r.get("major")?,
+        minor: r.get("minor")?,
+        reason: r.get("reason")?,
+        author: r.get("author")?,
+        harness: r.get("harness")?,
+        created_at: r.get("created_at")?,
+        chars: r.get("chars")?,
+        content: if with_content { Some(r.get("content")?) } else { None },
+    })
+}
+
+/// Every saved version of a ticket's plan, oldest first, without their text.
+pub fn list_plan_versions(task_id: &str) -> SqlResult<Vec<PlanVersion>> {
+    let conn = open()?;
+    let mut stmt = conn.prepare(
+        "SELECT id, task_id, major, minor, reason, author, harness, created_at, length(content) AS chars
+         FROM task_plan_versions WHERE task_id=?1 ORDER BY major, minor, id",
+    )?;
+    let rows = stmt.query_map(params![task_id], |r| row_to_plan_version(r, false))?;
+    rows.collect()
+}
+
+/// One version with its text.
+pub fn get_plan_version(id: i64) -> SqlResult<Option<PlanVersion>> {
+    let conn = open()?;
+    conn.query_row(
+        "SELECT id, task_id, major, minor, reason, author, harness, created_at, length(content) AS chars, content
+         FROM task_plan_versions WHERE id=?1",
+        params![id],
+        |r| row_to_plan_version(r, true),
+    ).optional()
+}
+
 /// Replace a ticket's plan. Returns None when the ticket does not exist.
 pub fn set_task_plan(task_id: &str, content: &str, actor: &str, harness: &str) -> SqlResult<Option<TaskPlan>> {
+    set_task_plan_with(task_id, content, actor, harness, "", PlanSaveMode::Auto)
+}
+
+/// Replace a ticket's plan and keep the new text as a version (Plan N or Amend N.k) with the reason given.
+/// An unchanged or cleared plan adds no version.
+pub fn set_task_plan_with(task_id: &str, content: &str, actor: &str, harness: &str, reason: &str, mode: PlanSaveMode) -> SqlResult<Option<TaskPlan>> {
     let Some(task) = get_task(task_id)? else { return Ok(None); };
     let conn = open()?;
     let ts = now();
+    let latest: Option<(i64, i64, String)> = conn.query_row(
+        "SELECT major, minor, content FROM task_plan_versions WHERE task_id=?1 ORDER BY major DESC, minor DESC, id DESC LIMIT 1",
+        params![task_id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    ).optional()?;
+    let reason = truncate_chars(reason, 500);
+    let version = if content.trim().is_empty() {
+        None
+    } else {
+        match &latest {
+            None => Some((1, 0)),
+            Some((_, _, prev)) if prev == content => None,
+            Some((major, minor, prev)) => {
+                let new = match mode {
+                    PlanSaveMode::New => true,
+                    PlanSaveMode::Amend => false,
+                    PlanSaveMode::Auto => plan_change_share(prev, content) > NEW_VERSION_SHARE,
+                };
+                Some(if new { (major + 1, 0) } else { (*major, minor + 1) })
+            }
+        }
+    };
+    if let Some((major, minor)) = version {
+        conn.execute(
+            "INSERT INTO task_plan_versions (task_id, major, minor, content, reason, author, harness, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![task_id, major, minor, content, reason, actor, harness, ts],
+        )?;
+    }
     conn.execute(
         "INSERT INTO task_plans (task_id, content, updated_by, updated_harness, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT(task_id) DO UPDATE SET content=excluded.content, updated_by=excluded.updated_by,
@@ -1525,10 +1679,13 @@ pub fn set_task_plan(task_id: &str, content: &str, actor: &str, harness: &str) -
         params![task_id, content, actor, harness, ts],
     )?;
     conn.execute("UPDATE tasks SET updated_at=?1 WHERE id=?2", params![ts, task_id])?;
-    let note = if content.trim().is_empty() {
-        "plan cleared".to_string()
-    } else {
-        format!("plan updated ({} chars)", content.chars().count())
+    let note = match version {
+        _ if content.trim().is_empty() => "plan cleared".to_string(),
+        Some((major, minor)) => {
+            let why = if reason.is_empty() { String::new() } else { format!(": {reason}") };
+            format!("plan updated, {} ({} chars){why}", plan_version_label(major, minor), content.chars().count())
+        }
+        None => format!("plan updated ({} chars)", content.chars().count()),
     };
     log_event(&conn, task_id, "plan", Some(&task.status), Some(&task.status), actor, harness, &note)?;
     get_task_plan(task_id)
@@ -2819,7 +2976,7 @@ pub fn set_project_workflow_policy(
 
 /// Tables whose changes the board shows. Harness session links are left out: they change
 /// while agents run and do not affect what the board displays.
-const STAMP_TABLES: &[&str] = &["tasks", "task_events", "projects", "project_statuses", "project_paths", "task_approvals", "task_plans", "task_plan_comments", "task_steps", "task_screens", "priority_goals", "priority_items"];
+const STAMP_TABLES: &[&str] = &["tasks", "task_events", "projects", "project_statuses", "project_paths", "task_approvals", "task_plans", "task_plan_comments", "task_plan_versions", "task_steps", "task_screens", "priority_goals", "priority_items"];
 
 /// A cheap fingerprint of everything the board displays: row counts, highest row ids and latest
 /// `updated_at` per table. It changes whenever anyone writes (UI, local API, CLI, or a direct
@@ -3298,9 +3455,60 @@ mod tests {
             let events = list_events(&task.id).expect("list events");
             let latest = events.first().expect("latest event");
             assert_eq!(latest.event_type, "plan");
-            assert_eq!(latest.note, "plan updated (9 chars)");
+            assert_eq!(latest.note, "plan updated, Plan 2 (9 chars)", "a full rewrite is a new version");
 
             assert!(set_task_plan("NOPE-1", "x", "agent", "cli").expect("missing ok").is_none());
+        });
+    }
+
+    #[test]
+    fn plans_from_before_versions_become_plan_1() {
+        with_temp_db("plan_backfill", || {
+            let t = new_task("Old plan", "task", "ready", None);
+            let conn = open().unwrap();
+            conn.execute(
+                "INSERT INTO task_plans (task_id, content, updated_by, updated_harness, updated_at) VALUES (?1, '# Old', 'agent', 'cli', '2026-01-01T00:00:00Z')",
+                params![t.id],
+            ).unwrap();
+            init(&conn).unwrap();
+            init(&conn).unwrap(); // runs again on every start: must not duplicate
+            let list = list_plan_versions(&t.id).unwrap();
+            assert_eq!(list.len(), 1);
+            assert_eq!((list[0].major, list[0].minor, list[0].author.as_str(), list[0].created_at.as_str()), (1, 0, "agent", "2026-01-01T00:00:00Z"));
+        });
+    }
+
+    #[test]
+    fn plan_saves_are_kept_as_versions_and_amendments() {
+        with_temp_db("plan_versions", || {
+            let t = new_task("Versioned", "task", "ready", None);
+            let v1 = "# Plan\n- a\n- b\n- c\n- d";
+            set_task_plan_with(&t.id, v1, "agent", "cli", "first draft", PlanSaveMode::Auto).unwrap();
+            // A small correction is an amendment; Auto decides by how much changed.
+            set_task_plan_with(&t.id, "# Plan\n- a\n- b\n- c\n- d2", "user", "ui", "fix step d", PlanSaveMode::Auto).unwrap();
+            // Saving the same text again adds nothing.
+            set_task_plan_with(&t.id, "# Plan\n- a\n- b\n- c\n- d2", "user", "ui", "", PlanSaveMode::Auto).unwrap();
+            // A forced amendment of a big change, then a forced new version of a small one.
+            set_task_plan_with(&t.id, "# Other\n- x", "agent", "cli", "", PlanSaveMode::Amend).unwrap();
+            set_task_plan_with(&t.id, "# Other\n- y", "agent", "cli", "new approach", PlanSaveMode::New).unwrap();
+            set_task_plan_with(&t.id, "", "user", "ui", "", PlanSaveMode::Auto).unwrap();
+
+            let list = list_plan_versions(&t.id).unwrap();
+            let labels: Vec<String> = list.iter().map(|v| plan_version_label(v.major, v.minor)).collect();
+            assert_eq!(labels, vec!["Plan 1", "Amend 1.1", "Amend 1.2", "Plan 2"], "cleared and unchanged saves add none");
+            assert_eq!((list[1].reason.as_str(), list[1].author.as_str()), ("fix step d", "user"));
+            assert!(list.iter().all(|v| v.content.is_none()), "the list leaves the text out");
+            let one = get_plan_version(list[0].id).unwrap().unwrap();
+            assert_eq!(one.content.as_deref(), Some(v1));
+            assert_eq!(one.chars, v1.chars().count() as i64);
+            assert!(list_events(&t.id).unwrap().iter().any(|e| e.note.starts_with("plan updated, Amend 1.1") && e.note.ends_with(": fix step d")));
+
+            assert!(plan_change_share("a\nb", "a\nb") == 0.0);
+            assert!(plan_change_share("a\nb", "c\nd") == 1.0);
+            assert_eq!(PlanSaveMode::parse("new-version").unwrap(), PlanSaveMode::New);
+            assert!(PlanSaveMode::parse("bogus").is_err());
+            assert!(delete_task(&t.id).unwrap());
+            assert!(list_plan_versions(&t.id).unwrap().is_empty(), "versions go with the ticket");
         });
     }
 

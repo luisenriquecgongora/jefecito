@@ -17,6 +17,7 @@ import {
   isoProject,
 } from "./officeIso";
 import { FLOOR_HEIGHT, OfficeDesk, OfficeFloor, OfficeMode, stateColorHex } from "./officeState";
+import { greetArrival, newPet, petRoomFor, stepPet, type Pet, type PetDesk, type PetRoom } from "./officePets";
 import { DAY_PHASE_INFO, type DayPhase, type ResolvedTheme } from "./theme";
 
 export interface HoverDeskInfo {
@@ -128,6 +129,8 @@ export class OfficeSceneController implements OfficeRenderer {
   private prevCrateState = new Map<string, { sig: string; x: number; z: number }>();
   private seededFactories = new Set<string>();
   private hasWalkingAgents = false;
+  /** The office dog and cat on each floor shown in floor view (officePets.ts decides what they do). */
+  private pets = new Map<string, Pet[]>();
   /** Interactive pet/wave reaction timestamps (taskId -> performance.now() start ms). */
   private emotes = new Map<string, number>();
   private lastReportedDeskId: string | null = null;
@@ -412,6 +415,15 @@ export class OfficeSceneController implements OfficeRenderer {
         desks: [...f.desks].sort((a, b) => (a.x + a.z) - (b.x + b.z)),
       }));
     this.hasAnimatedAgents = this.visibleFloors.some(f => f.desks.some(d => d.occupied || d.done));
+    // Pets live on the floor you are looking at (not in the zoomed-out building view).
+    if (mode === "tower") {
+      this.pets.clear();
+    } else {
+      for (const key of [...this.pets.keys()]) if (!this.visibleFloors.some(f => f.projectId === key)) this.pets.delete(key);
+      for (const fl of this.visibleFloors) {
+        if (!this.pets.has(fl.projectId)) this.pets.set(fl.projectId, [newPet("dog", this.petRoom(fl)), newPet("cat", this.petRoom(fl))]);
+      }
+    }
 
     // Meaningful walks only:
     // - First paint of a floor seats everyone immediately (zero startup stampede)
@@ -445,6 +457,8 @@ export class OfficeSceneController implements OfficeRenderer {
               lastDesk: d,
             });
             anyWalking = true;
+            const floorPets = this.pets.get(fl.projectId);
+            if (floorPets) this.pets.set(fl.projectId, floorPets.map(p => greetArrival(p, this.petRoom(fl), d.title)));
           } else {
             this.agentPos.set(key, {
               x: d.x,
@@ -596,6 +610,16 @@ export class OfficeSceneController implements OfficeRenderer {
     drawBox(ctx, cam, 0, y, -hd + 0.14, w, wallH, 0.24, wallColor, outline);
     drawBox(ctx, cam, -hw + 0.14, y, 0, 0.24, wallH, d, wallColor, outline);
 
+    // Windows to the street: one in the back wall right of the whiteboard, one in the left wall past the kitchen.
+    if (detailed) {
+      const backFrom = 0.5;
+      const backTo = hw - 1.7;
+      if (backTo - backFrom >= 1.2) this.drawWindow("back", (backFrom + backTo) / 2, backTo - backFrom, floor, t);
+      const sideFrom = -hd + 5.0;
+      const sideTo = hd - 2.2;
+      if (sideTo - sideFrom >= 1.2) this.drawWindow("left", (sideFrom + sideTo) / 2, sideTo - sideFrom, floor, t);
+    }
+
     // Decorative props (only drawn when zoomed in enough to see them)
     if (detailed) {
       // Back-wall whiteboard with tiny pixel sticky notes
@@ -656,10 +680,14 @@ export class OfficeSceneController implements OfficeRenderer {
       drawBox(ctx, cam, -hw + 1.15, y + 0.01, hd - 0.9, 1.25, 0.04, 0.85, this.dark ? "#334155" : "#C4B5A0", outline);
     }
 
-    // Desks are pre-sorted back-to-front in sync()
+    // Desks are pre-sorted back-to-front in sync(); pets are drawn in the same back-to-front order.
+    const floorPets = detailed ? [...(this.pets.get(floor.projectId) || [])].sort((a, b) => (a.x + a.z) - (b.x + b.z)) : [];
+    let pi = 0;
     for (const desk of floor.desks) {
+      while (pi < floorPets.length && floorPets[pi].x + floorPets[pi].z < desk.x + desk.z) this.drawPet(floorPets[pi++], y, t);
       this.drawDesk(desk, floor, y, t, detailed);
     }
+    while (pi < floorPets.length) this.drawPet(floorPets[pi++], y, t);
 
     // Workers currently strolling to the Kitchen/Arcade Lounge or Exit after archiving/finishing
     for (const leaver of this.leavingAgents) {
@@ -1343,6 +1371,143 @@ export class OfficeSceneController implements OfficeRenderer {
     this.dirty = false;
   }
 
+  /**
+   * A window set in the back (-Z) or left (-X) wall: sky in the colour of the time of day, a strip of
+   * street skyline whose windows light up after dark, a frame and a centre bar. `at` is the centre
+   * along the wall and `span` its width.
+   */
+  private drawWindow(wall: "back" | "left", at: number, span: number, floor: OfficeFloor, t: number) {
+    const { ctx, cam } = this;
+    const y = floor.y;
+    const hw = floor.width / 2;
+    const hd = floor.depth / 2;
+    const phase = this.dayPhase ?? (this.dark ? "night" : "day");
+    const sky: Record<DayPhase, string> = { dawn: "#F9C9A9", morning: "#BAE6FD", day: "#A5D8FF", golden: "#FCC98A", dusk: "#6B5CA5", night: "#101A33" };
+    const city: Record<DayPhase, string> = { dawn: "#9C8AA5", morning: "#7C93AE", day: "#7891AC", golden: "#A0796A", dusk: "#3B3466", night: "#1E2742" };
+    const lit = phase === "dusk" || phase === "night";
+    const frame = this.dark ? "#4B5568" : "#B8AC96";
+    const sill = 0.85;
+    const paneH = 1.15;
+    // Place a box along the wall: `u` runs along it, `h` up from the floor, `out` how far it stands off the wall.
+    const put = (u: number, h: number, w: number, hgt: number, out: number, color: string, stroke?: string) => {
+      if (wall === "back") drawBox(ctx, cam, at + u, y + h, -hd + 0.27 + out / 2, w, hgt, out, color, stroke);
+      else drawBox(ctx, cam, -hw + 0.27 + out / 2, y + h, at + u, out, hgt, w, color, stroke);
+    };
+    put(0, sill - 0.08, span + 0.16, paneH + 0.16, 0.03, frame);
+    put(0, sill, span, paneH, 0.035, sky[phase]);
+    // Street skyline: a row of buildings of varying height, seeded by the floor so it stays put.
+    const seed = hashPhase(`${floor.projectId}:${wall}`);
+    const n = Math.max(3, Math.round(span / 0.45));
+    const bw = span / n;
+    for (let i = 0; i < n; i++) {
+      const bh = 0.18 + ((Math.sin(seed * 7.1 + i * 2.3) + 1) / 2) * 0.42;
+      const u = -span / 2 + bw * (i + 0.5);
+      put(u, sill, bw * 0.86, bh, 0.04, city[phase]);
+      if (lit && bh > 0.3 && Math.sin(seed + i * 1.7 + Math.floor(t / 4)) > -0.2) {
+        put(u, sill + bh * 0.55, bw * 0.22, 0.06, 0.045, "#FDE68A");
+      }
+    }
+    // Sun or moon in the corner of the first pane.
+    if (phase !== "day") put(span * 0.3, sill + paneH * 0.72, 0.13, 0.13, 0.042, lit ? "#E2E8F0" : "#FDE047");
+    // Frame bars: centre mullion and sill.
+    put(0, sill, 0.06, paneH, 0.05, frame);
+    put(0, sill - 0.08, span + 0.2, 0.06, 0.12, frame, this.dark ? "rgba(0,0,0,0.35)" : "rgba(31,35,40,0.16)");
+  }
+
+  private petRoom(floor: OfficeFloor): PetRoom {
+    return petRoomFor(floor.width, floor.depth, this.dayPhase === "night");
+  }
+
+  /** What the pets know about each desk on a floor. */
+  private petDesks(floor: OfficeFloor): PetDesk[] {
+    return floor.desks.map(d => {
+      const k = d.activity.kind;
+      return {
+        taskId: d.taskId,
+        title: d.title,
+        x: d.x,
+        z: d.z,
+        occupied: d.occupied,
+        needsYou: k === "waiting" || k === "limit" || d.notification?.kind === "approval",
+        busy: !["idle", "empty", "waiting", "limit", "plan"].includes(k),
+        quietSecs: d.quietSecs,
+      };
+    });
+  }
+
+  private stepPets(dt: number) {
+    for (const fl of this.visibleFloors) {
+      const list = this.pets.get(fl.projectId);
+      if (!list) continue;
+      const room = this.petRoom(fl);
+      const desks = this.petDesks(fl);
+      this.pets.set(fl.projectId, list.map(p => stepPet(p, dt, desks, room)));
+    }
+  }
+
+  /** A small voxel dog or cat; `t` drives the wagging tail and walking bob. */
+  private drawPet(pet: Pet, y: number, t: number) {
+    const { ctx, cam } = this;
+    const outline = this.dark ? "rgba(0,0,0,0.4)" : "rgba(31,35,40,0.22)";
+    const dog = pet.kind === "dog";
+    const fur = dog ? "#B7793F" : "#F59E0B";
+    const dark = dog ? "#7C4A1E" : "#B45309";
+    const resting = !pet.walking && (pet.activity === "sleep" || pet.activity === "nap" || pet.activity === "window");
+    const onDesk = !pet.walking && (pet.activity === "nap" || pet.activity === "keyboard");
+    const by = y + (onDesk ? 0.72 : 0) + (pet.walking ? Math.abs(Math.sin(t * 12)) * 0.05 : 0);
+    const f = pet.facing;
+    const len = dog ? 0.5 : 0.4;
+    const bodyH = resting ? 0.14 : dog ? 0.2 : 0.16;
+    const legH = resting ? 0 : 0.12;
+    if (legH > 0) {
+      const stride = pet.walking ? Math.sin(t * 14) * 0.05 : 0;
+      for (const [lx, sgn] of [[len * 0.32, 1], [-len * 0.32, -1]] as const) {
+        drawBox(ctx, cam, pet.x + lx + stride * sgn, by, pet.z - 0.06, 0.07, legH, 0.07, dark);
+        drawBox(ctx, cam, pet.x + lx - stride * sgn, by, pet.z + 0.06, 0.07, legH, 0.07, dark);
+      }
+    }
+    drawBox(ctx, cam, pet.x, by + legH, pet.z, len, bodyH, dog ? 0.22 : 0.18, fur, outline);
+    // Head (lowered and tucked in when sleeping)
+    const hx = pet.x + f * (len / 2 + 0.06);
+    const hy = by + legH + (resting ? 0.02 : bodyH * 0.6);
+    drawBox(ctx, cam, hx, hy, pet.z, 0.18, 0.17, 0.18, fur, outline);
+    if (dog) {
+      drawBox(ctx, cam, hx, hy + 0.11, pet.z - 0.07, 0.05, 0.1, 0.05, dark); // floppy ears
+      drawBox(ctx, cam, hx, hy + 0.11, pet.z + 0.07, 0.05, 0.1, 0.05, dark);
+      drawBox(ctx, cam, hx + f * 0.1, hy + 0.02, pet.z, 0.06, 0.07, 0.08, "#3F2A14"); // snout
+    } else {
+      drawBox(ctx, cam, hx, hy + 0.17, pet.z - 0.05, 0.05, 0.07, 0.04, dark); // pointy ears
+      drawBox(ctx, cam, hx, hy + 0.17, pet.z + 0.05, 0.05, 0.07, 0.04, dark);
+    }
+    // Tail: the dog wags (fast when greeting or comforting), the cat's stands up and sways.
+    const tx = pet.x - f * (len / 2 + 0.04);
+    if (dog) {
+      const happy = pet.activity === "greet" || pet.activity === "comfort" || pet.activity === "visit";
+      const wag = resting ? 0 : Math.sin(t * (happy ? 22 : 8)) * 0.07;
+      drawBox(ctx, cam, tx, by + legH + bodyH * 0.7, pet.z + wag, 0.07, 0.07, 0.16, dark);
+    } else {
+      const sway = resting ? 0 : Math.sin(t * 2.5) * 0.04;
+      drawBox(ctx, cam, tx, by + legH + bodyH * 0.6, pet.z + sway, 0.05, resting ? 0.05 : 0.26, 0.05, dark);
+    }
+    // A small sign of what it is up to.
+    const icon = pet.activity === "sleep" || pet.activity === "nap" ? "💤"
+      : pet.activity === "comfort" ? "❤"
+      : pet.activity === "greet" ? "👋"
+      : pet.activity === "kitchen" ? "🦴"
+      : pet.activity === "keyboard" ? "⌨"
+      : pet.activity === "window" ? "☀"
+      : "";
+    if (icon && !pet.walking) {
+      const pt = isoProject(pet.x, by + 0.62 + Math.sin(t * 2) * 0.04, pet.z, cam);
+      ctx.save();
+      ctx.font = `${Math.max(9, Math.round(cam.scale * 0.32))}px sans-serif`;
+      ctx.textAlign = "center";
+      ctx.globalAlpha = 0.9;
+      ctx.fillText(icon, pt.x, pt.y);
+      ctx.restore();
+    }
+  }
+
   /** Advances workers along meaningful multi-stop routes (arriving, leaving, or carrying boxes to/across Factory lines). */
   private stepAgents(dt: number) {
     if (!this.hasWalkingAgents) return;
@@ -1436,16 +1601,19 @@ export class OfficeSceneController implements OfficeRenderer {
       this.lastFrameMs = nowMs;
       if (this.hasAnimatedAgents || hasFactoryAnim || this.hasWalkingAgents) this.animTime += dt;
       this.stepAgents(dt);
+      this.stepPets(dt);
       this.render();
       return;
     }
 
     // Idle animation: ~15 FPS when animated agents, factory conveyors, or a selected spotlight is visible (0 FPS when empty!)
     const hasSelectionPulse = Boolean(this.selectedDeskId && this.visibleFloors.some(f => f.desks.some(d => d.taskId === this.selectedDeskId)));
-    if ((!this.hasAnimatedAgents && !hasSelectionPulse && !hasFactoryAnim) || nowMs - this.lastFrameMs < 65) return;
+    const hasPets = this.pets.size > 0 && this.cam.scale >= 14;
+    if ((!this.hasAnimatedAgents && !hasSelectionPulse && !hasFactoryAnim && !hasPets) || nowMs - this.lastFrameMs < 65) return;
     const dt = Math.min(0.12, (nowMs - this.lastFrameMs) / 1000 || 0.065);
     this.lastFrameMs = nowMs;
     this.animTime += dt;
+    this.stepPets(dt);
     this.render();
   };
 

@@ -32,6 +32,8 @@ export function TerminalPanel({ task, onRunningChange, standalone = false, build
   const [promptMode, setPromptMode] = useState<PromptMode>(() => defaultPromptMode(task));
   const [promptFile, setPromptFile] = useState("");
   const [message, setMessage] = useState("");
+  const messageRef = useRef(message);
+  messageRef.current = message;
   // One harness choice drives Start, Resume and Send; it defaults to the ticket's assigned harness or the one it last ran.
   const [harnessKey, setHarnessKey] = useState(() => defaultHarnessKey([], lastHarness(localStorage, task.id), task.preferredHarness));
   const [localModels, setLocalModels] = useState<string[]>([]);
@@ -59,7 +61,12 @@ export function TerminalPanel({ task, onRunningChange, standalone = false, build
     setResumeNote("");
     setLocalModel(prev => task.preferredModel || prev);
     api.harnessSessions(task.id)
-      .then(list => { if (live && !harnessPicked.current) setHarnessKey(defaultHarnessKey(list, lastHarness(localStorage, task.id), task.preferredHarness)); })
+      .then(list => {
+        if (!live) return;
+        if (!harnessPicked.current) setHarnessKey(defaultHarnessKey(list, lastHarness(localStorage, task.id), task.preferredHarness));
+        // Earlier agent sessions on this ticket mean there is work to continue (unless a brief is already loaded).
+        if (!messageRef.current) setPromptMode(defaultPromptMode(task, list.length));
+      })
       .catch(() => {});
     return () => { live = false; };
   }, [task.id, task.preferredHarness]);

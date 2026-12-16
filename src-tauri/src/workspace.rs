@@ -927,11 +927,129 @@ pub fn repo_branches(project_id: &str, repo: Option<String>) -> Result<RepoBranc
     Ok(b)
 }
 
+/// The git directory a working copy points at: `.git` itself, or where a worktree's `.git` file says.
+fn git_dir_of(dir: &Path) -> Option<PathBuf> {
+    let dot = dir.join(".git");
+    if dot.is_dir() {
+        return Some(dot);
+    }
+    let text = std::fs::read_to_string(&dot).ok()?;
+    let target = PathBuf::from(text.trim().strip_prefix("gitdir:")?.trim());
+    Some(if target.is_absolute() { target } else { dir.join(target) })
+}
+
+/// Stamps every ref file under `dir` (size + modified time), up to a sane limit.
+fn stamp_tree(dir: &Path, out: &mut Vec<(PathBuf, u64, u128)>, budget: &mut usize) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        if *budget == 0 {
+            return;
+        }
+        *budget -= 1;
+        let path = e.path();
+        let Ok(meta) = e.metadata() else { continue };
+        if meta.is_dir() {
+            stamp_tree(&path, out, budget);
+        } else {
+            let t = meta.modified().ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
+            out.push((path, meta.len(), t));
+        }
+    }
+}
+
+/// A cheap fingerprint of where every branch in these working copies points, read from the
+/// files git keeps under `.git` (HEAD, refs, packed-refs, FETCH_HEAD, worktrees). Starting git
+/// costs ~0.1-0.2 s per call on Windows; this costs a few directory reads, so it decides
+/// whether the git scan behind the Factory needs to run again at all.
+pub fn git_state_stamp(dirs: &[PathBuf]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut files: Vec<(PathBuf, u64, u128)> = vec![];
+    let mut budget = 20_000usize;
+    for dir in dirs {
+        let Some(git_dir) = git_dir_of(dir) else {
+            files.push((dir.clone(), 0, 0));
+            continue;
+        };
+        let common = std::fs::read_to_string(git_dir.join("commondir"))
+            .ok()
+            .map(|c| { let p = PathBuf::from(c.trim()); if p.is_absolute() { p } else { git_dir.join(p) } })
+            .unwrap_or_else(|| git_dir.clone());
+        for base in [&git_dir, &common] {
+            for f in ["HEAD", "packed-refs", "FETCH_HEAD", "ORIG_HEAD", "MERGE_HEAD"] {
+                let path = base.join(f);
+                match std::fs::metadata(&path) {
+                    Ok(m) => {
+                        let t = m.modified().ok().and_then(|x| x.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
+                        files.push((path, m.len(), t));
+                    }
+                    Err(_) => files.push((path, 0, 0)),
+                }
+            }
+        }
+        stamp_tree(&common.join("refs"), &mut files, &mut budget);
+        stamp_tree(&common.join("worktrees"), &mut files, &mut budget);
+    }
+    files.sort();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    files.hash(&mut h);
+    h.finish()
+}
+
+/// Working copies a project's Factory reads: its paths, its manifest, and every repo the manifest lists.
+fn matrix_watch_dirs(paths: &[String]) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = paths.iter().map(|p| PathBuf::from(p.trim())).filter(|p| !p.as_os_str().is_empty()).collect();
+    if let Some(manifest) = find_manifest(paths) {
+        let base = manifest.parent().map(Path::to_path_buf).unwrap_or_default();
+        if let Some(repos) = std::fs::read_to_string(&manifest).ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|v| v.get("repositories").and_then(Value::as_object).map(|o| o.keys().cloned().collect::<Vec<_>>()))
+        {
+            dirs.extend(repos.into_iter().map(|r| base.join(r)));
+        }
+        dirs.push(manifest);
+    }
+    dirs
+}
+
+/// How long a cached Factory matrix is trusted even when no ref moved (catches anything the stamp misses).
+const MATRIX_CACHE_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(300);
+
+type MatrixCache = std::collections::HashMap<String, (u64, std::time::Instant, PromotionMatrix)>;
+fn matrix_cache() -> &'static std::sync::Mutex<MatrixCache> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<MatrixCache>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// The Factory's promotion matrix, reused while nothing in the project or its repos changed.
+/// A full scan runs ~10-20 git processes per repo (seconds on Windows); most refreshes find
+/// the same refs, so they return the cached answer instead.
 pub fn project_matrix(project_id: &str) -> Result<PromotionMatrix, String> {
     let projects = db::list_projects().map_err(|e| e.to_string())?;
     let Some(p) = projects.into_iter().find(|p| p.id == project_id) else {
         return Ok(PromotionMatrix { project_id: project_id.to_string(), warnings: vec![format!("project {project_id} not found")], ..Default::default() });
     };
+    let deployments = db::latest_deployments(&p.id).map_err(|e| e.to_string())?;
+    let key = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (&p.paths, &p.dev_branch, &p.protected_branches, &p.ticket_prefix).hash(&mut h);
+        serde_json::to_string(&deployments).unwrap_or_default().hash(&mut h);
+        git_state_stamp(&matrix_watch_dirs(&p.paths)).hash(&mut h);
+        h.finish()
+    };
+    if let Some((k, at, m)) = matrix_cache().lock().ok().and_then(|c| c.get(project_id).cloned()) {
+        if k == key && at.elapsed() < MATRIX_CACHE_MAX_AGE {
+            return Ok(m);
+        }
+    }
+    let m = scan_project_matrix(&p, &deployments);
+    if let Ok(mut c) = matrix_cache().lock() {
+        c.insert(project_id.to_string(), (key, std::time::Instant::now(), m.clone()));
+    }
+    Ok(m)
+}
+
+fn scan_project_matrix(p: &db::Project, deployments: &[db::Deployment]) -> PromotionMatrix {
     let repos = repos_for_paths(&p.id, &p.paths, &p.dev_branch, &p.protected_branches);
     let mut prefixes = vec![p.ticket_prefix.to_ascii_uppercase()];
     for x in repos.manifest_path.as_deref().map(|m| manifest_prefixes(Path::new(m))).unwrap_or_default() {
@@ -939,11 +1057,10 @@ pub fn project_matrix(project_id: &str) -> Result<PromotionMatrix, String> {
             prefixes.push(x);
         }
     }
-    let deployments = db::latest_deployments(&p.id).map_err(|e| e.to_string())?;
-    let mut m = matrix_for_repos(&p.id, &repos.repos, &prefixes, &deployments);
+    let mut m = matrix_for_repos(&p.id, &repos.repos, &prefixes, deployments);
     m.manifest_path = repos.manifest_path;
     m.warnings.splice(0..0, repos.warnings);
-    Ok(m)
+    m
 }
 
 pub fn project_repos(project_id: &str) -> Result<ProjectRepos, String> {
@@ -984,6 +1101,24 @@ mod tests {
         fs::write(dir.join(file), msg).unwrap();
         g(dir, &["add", file]);
         g(dir, &["commit", "-q", "-m", msg]);
+    }
+
+    #[test]
+    fn git_state_stamp_moves_only_when_refs_move() {
+        let root = fixture(false);
+        let (a, wt) = (root.join("a"), root.join("a-wt"));
+        let dirs = vec![a.clone(), wt.clone(), root.join("missing")];
+        let s0 = git_state_stamp(&dirs);
+        assert_eq!(s0, git_state_stamp(&dirs), "nothing changed");
+        fs::write(a.join("scratch.txt"), "edit").unwrap();
+        assert_eq!(s0, git_state_stamp(&dirs), "working-tree edits do not move refs");
+        g(&a, &["branch", "feat/new"]);
+        let s1 = git_state_stamp(&dirs);
+        assert_ne!(s0, s1, "a new branch is seen");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        commit(&wt, "wt.txt", "chore: in the worktree");
+        assert_ne!(s1, git_state_stamp(&dirs), "a commit in a worktree is seen");
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// root/a (dev + master, ticket merged to dev only), root/b (unrelated), root/a-wt (worktree of a).

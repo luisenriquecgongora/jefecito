@@ -19,6 +19,9 @@ import type { TerminalTail } from "./terminalState";
 import type { DayPhase, ResolvedTheme } from "./theme";
 import type { DetailTab, Project, PromotionMatrix, Task } from "./types";
 
+/** Last Factory matrices per board, kept for the whole session so reopening the office paints at once. */
+const matrixMemo: Record<string, PromotionMatrix> = {};
+
 export type OfficeViewMode = OfficeMode | "factory";
 
 interface OfficeViewProps {
@@ -102,7 +105,7 @@ export default function OfficeView({
   const [showShipped, setShowShipped] = useState(false);
   const [showAllLinks, setShowAllLinks] = useState(false);
   const [allTasks, setAllTasks] = useState<Task[] | null>(null);
-  const [matricesByProject, setMatricesByProject] = useState<Record<string, PromotionMatrix>>({});
+  const [matricesByProject, setMatricesByProject] = useState<Record<string, PromotionMatrix>>(() => ({ ...matrixMemo }));
   const [matrixLoading, setMatrixLoading] = useState(false);
   const [hover, setHover] = useState<HoverDeskInfo | null>(null);
   const [crateHover, setCrateHover] = useState<HoverCrateInfo | null>(null);
@@ -148,25 +151,22 @@ export default function OfficeView({
     if (targetIds.length === 0) return;
 
     let alive = true;
+    // Each board's Factory shows as soon as its own scan returns, instead of waiting for the slowest.
     const load = () => {
       setMatrixLoading(true);
-      Promise.all(
-        targetIds.map(pid =>
-          api.projectMatrix(pid)
-            .then(m => [pid, m] as const)
-            .catch(() => null),
-        ),
-      ).then(results => {
-        if (!alive) return;
-        setMatricesByProject(prev => {
-          const next = { ...prev };
-          for (const entry of results) {
-            if (entry) next[entry[0]] = entry[1];
-          }
-          return next;
-        });
-        setMatrixLoading(false);
-      });
+      let pending = targetIds.length;
+      for (const pid of targetIds) {
+        api.projectMatrix(pid)
+          .then(m => {
+            matrixMemo[pid] = m;
+            if (alive) setMatricesByProject(prev => ({ ...prev, [pid]: m }));
+          })
+          .catch(() => {})
+          .finally(() => {
+            pending -= 1;
+            if (alive && pending === 0) setMatrixLoading(false);
+          });
+      }
     };
     load();
     const timer = setInterval(load, 30_000);

@@ -172,6 +172,11 @@ pub struct Task {
     /// Children in a done status.
     #[serde(default)]
     pub child_done: i64,
+    /// Steps on the ticket (skipped ones excluded) and how many are done (calculated).
+    #[serde(default)]
+    pub step_count: i64,
+    #[serde(default)]
+    pub step_done: i64,
     /// Set when a person sent this finished ticket to Archive (off the board).
     /// Never set automatically; cleared on restore or when the ticket reopens.
     #[serde(default)]
@@ -311,6 +316,34 @@ pub struct TaskPlan {
 }
 
 /// An inline highlight comment attached to a passage in a ticket's plan.
+/// One step (node) in a ticket's flow: what to do next, in order.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskStep {
+    pub id: String,
+    pub task_id: String,
+    pub title: String,
+    /// todo | doing | done | skipped
+    pub status: String,
+    pub position: i64,
+    /// Agent meant to run this step ("" = whoever runs the ticket).
+    pub harness: String,
+    pub note: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub done_at: Option<String>,
+}
+
+/// Fields to change on a step; None keeps the current value.
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct StepPatch {
+    pub title: Option<String>,
+    pub status: Option<String>,
+    pub harness: Option<String>,
+    pub note: Option<String>,
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct PlanComment {
@@ -762,6 +795,20 @@ fn init(conn: &Connection) -> SqlResult<()> {
             FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE
         );
         CREATE INDEX IF NOT EXISTS idx_plan_comments_task ON task_plan_comments(task_id, status, created_at);
+        CREATE TABLE IF NOT EXISTS task_steps (
+            id TEXT PRIMARY KEY,
+            task_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'todo',
+            position INTEGER NOT NULL DEFAULT 0,
+            harness TEXT NOT NULL DEFAULT '',
+            note TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            done_at TEXT,
+            FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_steps_task ON task_steps(task_id, position);
         CREATE TABLE IF NOT EXISTS task_screens (
             id TEXT PRIMARY KEY,
             task_id TEXT NOT NULL,
@@ -993,6 +1040,8 @@ fn row_to_task(row: &Row<'_>) -> SqlResult<Task> {
         board_position: row.get("board_position").unwrap_or(0),
         child_count: row.get("child_count").unwrap_or(0),
         child_done: row.get("child_done").unwrap_or(0),
+        step_count: row.get::<_, Option<i64>>("step_count").ok().flatten().unwrap_or(0),
+        step_done: row.get::<_, Option<i64>>("step_done").ok().flatten().unwrap_or(0),
         archived_at: row.get("archived_at").unwrap_or(None),
         plan_event_id: row.get::<_, Option<i64>>("plan_event_id").ok().flatten().unwrap_or(0),
         screen_event_id: row.get::<_, Option<i64>>("screen_event_id").ok().flatten().unwrap_or(0),
@@ -1010,6 +1059,8 @@ const TASK_SELECT: &str = "t.*, \
      WHERE c.parent_id=t.id AND COALESCE(cs.is_cancelled,0)=0) AS child_count, \
     (SELECT COUNT(*) FROM tasks c LEFT JOIN project_statuses cs ON cs.project_id=c.project_id AND cs.key=c.status \
      WHERE c.parent_id=t.id AND COALESCE(cs.is_done,0)=1 AND COALESCE(cs.is_cancelled,0)=0) AS child_done, \
+    (SELECT COUNT(*) FROM task_steps st WHERE st.task_id=t.id AND st.status<>'skipped') AS step_count, \
+    (SELECT COUNT(*) FROM task_steps st WHERE st.task_id=t.id AND st.status='done') AS step_done, \
     (SELECT MAX(e.id) FROM task_events e WHERE e.task_id=t.id AND e.event_type='plan' AND e.harness NOT LIKE 'ui%') AS plan_event_id, \
     (SELECT MAX(e.id) FROM task_events e WHERE e.task_id=t.id AND e.event_type='screen' AND e.harness NOT LIKE 'ui%') AS screen_event_id, \
     (SELECT MAX(e.id) FROM task_events e WHERE e.task_id=t.id AND e.event_type IN ('note','handoff') AND e.harness NOT LIKE 'ui%') AS update_event_id, \
@@ -1552,6 +1603,116 @@ pub fn delete_plan_comment(comment_id: &str) -> SqlResult<bool> {
         }
     }
     Ok(n > 0)
+}
+
+pub const STEP_STATUSES: [&str; 4] = ["todo", "doing", "done", "skipped"];
+
+/// Stored step status for raw input (a few synonyms accepted), or None if unknown.
+pub fn normalize_step_status(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "todo" | "to do" | "open" | "pending" | "" => Some("todo"),
+        "doing" | "in_progress" | "in-progress" | "active" | "start" | "started" => Some("doing"),
+        "done" | "complete" | "completed" | "finished" => Some("done"),
+        "skipped" | "skip" | "cancelled" | "canceled" => Some("skipped"),
+        _ => None,
+    }
+}
+
+const STEP_COLS: &str = "id, task_id, title, status, position, harness, note, created_at, updated_at, done_at";
+
+fn row_to_step(r: &Row) -> SqlResult<TaskStep> {
+    Ok(TaskStep {
+        id: r.get("id")?,
+        task_id: r.get("task_id")?,
+        title: r.get("title")?,
+        status: r.get("status")?,
+        position: r.get("position")?,
+        harness: r.get("harness")?,
+        note: r.get("note")?,
+        created_at: r.get("created_at")?,
+        updated_at: r.get("updated_at")?,
+        done_at: r.get("done_at")?,
+    })
+}
+
+fn get_step(conn: &Connection, step_id: &str) -> SqlResult<Option<TaskStep>> {
+    conn.query_row(&format!("SELECT {STEP_COLS} FROM task_steps WHERE id=?1"), params![step_id], row_to_step).optional()
+}
+
+pub fn list_task_steps(task_id: &str) -> SqlResult<Vec<TaskStep>> {
+    let conn = open()?;
+    let mut stmt = conn.prepare(&format!("SELECT {STEP_COLS} FROM task_steps WHERE task_id=?1 ORDER BY position, created_at"))?;
+    let rows = stmt.query_map(params![task_id], row_to_step)?;
+    rows.collect()
+}
+
+/// Appends a step to the ticket's flow. None when the ticket does not exist or the title is blank.
+pub fn add_task_step(task_id: &str, title: &str, step_harness: &str, actor: &str, harness: &str) -> SqlResult<Option<TaskStep>> {
+    let Some(task) = get_task(task_id)? else { return Ok(None); };
+    let title = title.trim();
+    if title.is_empty() { return Ok(None); }
+    let conn = open()?;
+    let ts = now();
+    let id = format!("ST-{}", &uuid::Uuid::new_v4().simple().to_string()[..8].to_uppercase());
+    let position: i64 = conn.query_row("SELECT COALESCE(MAX(position)+1, 0) FROM task_steps WHERE task_id=?1", params![task_id], |r| r.get(0))?;
+    conn.execute(
+        "INSERT INTO task_steps (id, task_id, title, status, position, harness, note, created_at, updated_at, done_at) VALUES (?1, ?2, ?3, 'todo', ?4, ?5, '', ?6, ?6, NULL)",
+        params![id, task_id, truncate_chars(title, 300), position, step_harness.trim(), ts],
+    )?;
+    conn.execute("UPDATE tasks SET updated_at=?1 WHERE id=?2", params![ts, task_id])?;
+    let _ = log_event(&conn, task_id, "updated", Some(&task.status), Some(&task.status), actor, harness, &format!("step added: {}", truncate_chars(title, 80)));
+    get_step(&conn, &id)
+}
+
+pub fn update_task_step(step_id: &str, patch: StepPatch, actor: &str, harness: &str) -> SqlResult<Option<TaskStep>> {
+    let conn = open()?;
+    let Some(cur) = get_step(&conn, step_id)? else { return Ok(None); };
+    let title = patch.title.map(|t| truncate_chars(t.trim(), 300)).filter(|t| !t.is_empty()).unwrap_or(cur.title.clone());
+    let status = match patch.status {
+        Some(s) => normalize_step_status(&s).ok_or_else(|| rule_err(format!("unknown step status {s:?} (use todo, doing, done or skipped)")))?.to_string(),
+        None => cur.status.clone(),
+    };
+    let step_harness = patch.harness.map(|h| h.trim().to_string()).unwrap_or(cur.harness.clone());
+    let note = patch.note.unwrap_or(cur.note.clone());
+    let ts = now();
+    let done_at = if status == "done" { cur.done_at.clone().or(Some(ts.clone())) } else { None };
+    conn.execute(
+        "UPDATE task_steps SET title=?1, status=?2, harness=?3, note=?4, updated_at=?5, done_at=?6 WHERE id=?7",
+        params![title, status, step_harness, note, ts, done_at, step_id],
+    )?;
+    conn.execute("UPDATE tasks SET updated_at=?1 WHERE id=?2", params![ts, cur.task_id])?;
+    if status != cur.status {
+        let _ = log_event(&conn, &cur.task_id, "updated", None, None, actor, harness, &format!("step {status}: {}", truncate_chars(&title, 80)));
+    }
+    get_step(&conn, step_id)
+}
+
+pub fn delete_task_step(step_id: &str) -> SqlResult<bool> {
+    let conn = open()?;
+    let Some(cur) = get_step(&conn, step_id)? else { return Ok(false); };
+    conn.execute("DELETE FROM task_steps WHERE id=?1", params![step_id])?;
+    conn.execute("UPDATE tasks SET updated_at=?1 WHERE id=?2", params![now(), cur.task_id])?;
+    Ok(true)
+}
+
+/// Saves the order of a ticket's steps. Unknown ids are ignored; steps left out keep their order after the listed ones.
+pub fn reorder_task_steps(task_id: &str, ordered_ids: &[String]) -> SqlResult<Vec<TaskStep>> {
+    let mut conn = open()?;
+    let tx = conn.transaction()?;
+    let existing: Vec<String> = {
+        let mut stmt = tx.prepare("SELECT id FROM task_steps WHERE task_id=?1 ORDER BY position, created_at")?;
+        let rows = stmt.query_map(params![task_id], |r| r.get::<_, String>(0))?;
+        rows.collect::<SqlResult<Vec<_>>>()?
+    };
+    let mut order: Vec<String> = ordered_ids.iter().filter(|id| existing.contains(id)).cloned().collect();
+    order.dedup();
+    for id in &existing { if !order.contains(id) { order.push(id.clone()); } }
+    for (i, id) in order.iter().enumerate() {
+        tx.execute("UPDATE task_steps SET position=?1 WHERE id=?2", params![i as i64, id])?;
+    }
+    tx.execute("UPDATE tasks SET updated_at=?1 WHERE id=?2", params![now(), task_id])?;
+    tx.commit()?;
+    list_task_steps(task_id)
 }
 
 pub fn get_priority_board() -> SqlResult<PriorityBoardData> {
@@ -2614,7 +2775,7 @@ pub fn set_project_workflow_policy(
 
 /// Tables whose changes the board shows. Harness session links are left out: they change
 /// while agents run and do not affect what the board displays.
-const STAMP_TABLES: &[&str] = &["tasks", "task_events", "projects", "project_statuses", "project_paths", "task_approvals", "task_plans", "task_plan_comments", "task_screens", "priority_goals", "priority_items"];
+const STAMP_TABLES: &[&str] = &["tasks", "task_events", "projects", "project_statuses", "project_paths", "task_approvals", "task_plans", "task_plan_comments", "task_steps", "task_screens", "priority_goals", "priority_items"];
 
 /// A cheap fingerprint of everything the board displays: row counts, highest row ids and latest
 /// `updated_at` per table. It changes whenever anyone writes (UI, local API, CLI, or a direct
@@ -3481,6 +3642,40 @@ mod tests {
             let cleared = set_task_parent(&loose.id, Some(" ".into()), "t", "test").unwrap().unwrap();
             assert_eq!(cleared.parent_id, None);
             assert!(list_events(&loose.id).unwrap().iter().any(|e| e.note == "parent cleared"));
+        });
+    }
+
+    #[test]
+    fn ticket_steps_add_update_reorder_and_count_on_the_card() {
+        with_temp_db("task_steps", || {
+            let t = new_task("Ship login", "task", "ready", None);
+            let a = add_task_step(&t.id, "Write the API", "", "user", "ui").unwrap().unwrap();
+            let b = add_task_step(&t.id, " Build the form ", "claude", "user", "ui").unwrap().unwrap();
+            let c = add_task_step(&t.id, "Old idea", "", "user", "ui").unwrap().unwrap();
+            assert!(add_task_step(&t.id, "   ", "", "user", "ui").unwrap().is_none(), "blank title");
+            assert!(add_task_step("JEF-NOPE", "x", "", "user", "ui").unwrap().is_none(), "missing ticket");
+            assert_eq!((a.position, b.position, b.title.as_str(), b.harness.as_str()), (0, 1, "Build the form", "claude"));
+
+            let done = update_task_step(&a.id, StepPatch { status: Some("complete".into()), ..Default::default() }, "agent", "cli").unwrap().unwrap();
+            assert_eq!(done.status, "done");
+            assert!(done.done_at.is_some());
+            update_task_step(&c.id, StepPatch { status: Some("skip".into()), ..Default::default() }, "user", "ui").unwrap();
+            assert!(update_task_step(&b.id, StepPatch { status: Some("bogus".into()), ..Default::default() }, "u", "ui").is_err());
+            let reopened = update_task_step(&a.id, StepPatch { status: Some("todo".into()), note: Some("redo".into()), ..Default::default() }, "u", "ui").unwrap().unwrap();
+            assert_eq!((reopened.done_at, reopened.note.as_str()), (None, "redo"));
+            update_task_step(&a.id, StepPatch { status: Some("done".into()), ..Default::default() }, "u", "ui").unwrap();
+
+            let card = get_task(&t.id).unwrap().unwrap();
+            assert_eq!((card.step_done, card.step_count), (1, 2), "skipped steps do not count");
+            assert!(list_events(&t.id).unwrap().iter().any(|e| e.note == "step done: Write the API"));
+
+            let order: Vec<String> = reorder_task_steps(&t.id, &[c.id.clone(), "ST-NOPE".into(), a.id.clone()]).unwrap().into_iter().map(|s| s.id).collect();
+            assert_eq!(order, vec![c.id.clone(), a.id.clone(), b.id.clone()], "unlisted steps keep their place after");
+
+            assert!(delete_task_step(&b.id).unwrap());
+            assert!(!delete_task_step(&b.id).unwrap());
+            assert!(delete_task(&t.id).unwrap());
+            assert!(list_task_steps(&t.id).unwrap().is_empty(), "steps go with the ticket");
         });
     }
 

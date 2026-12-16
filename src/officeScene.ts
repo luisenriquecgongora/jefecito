@@ -19,6 +19,7 @@ import {
 } from "./officeIso";
 import { FLOOR_HEIGHT, OfficeDesk, OfficeFloor, OfficeMode, stateColorHex } from "./officeState";
 import { ticketObject } from "./ticketObjects";
+import { boardMoves, carHeight, elevatorDoor, elevatorTrip, type BoardMove } from "./elevator";
 import { assignBreaks, chillRoomLayout, type BreakSeat, type ChillRoomLayout } from "./chillRoom";
 import { greetArrival, newPet, petRoomFor, stepPet, type Pet, type PetDesk, type PetRoom } from "./officePets";
 import { DAY_PHASE_INFO, type DayPhase, type ResolvedTheme } from "./theme";
@@ -107,7 +108,8 @@ export class OfficeSceneController implements OfficeRenderer {
     walking: boolean;
     dirX: number;
     dirZ: number;
-    waypoints: Array<{ x: number; z: number; carrying: string | null; label: string }>;
+    /** `waitSecs` holds the worker at that point first; `hidden` while waiting = inside the elevator. */
+    waypoints: Array<{ x: number; z: number; carrying: string | null; label: string; waitSecs?: number; hidden?: boolean }>;
     carrying: string | null;
     walkLabel: string;
     lastDesk: OfficeDesk;
@@ -132,6 +134,10 @@ export class OfficeSceneController implements OfficeRenderer {
   private prevCrateState = new Map<string, { sig: string; x: number; z: number }>();
   private seededFactories = new Set<string>();
   private hasWalkingAgents = false;
+  /** Which board each ticket was on at the last sync, to notice tickets that moved to another board. */
+  private taskBoard = new Map<string, string>();
+  /** Elevator rides in the building view (wall-clock seconds). */
+  private rides: Array<{ fromY: number; toY: number; start: number; secs: number }> = [];
   /** Workers currently in the chill & game room, drawn after its furniture (see drawFloor). */
   private deferredRoomGuests: Array<{ desk: OfficeDesk; floor: OfficeFloor; x: number; z: number }> = [];
   /** Who sits where in each floor's chill & game room (key `${projectId}:${taskId}`). */
@@ -441,6 +447,14 @@ export class OfficeSceneController implements OfficeRenderer {
     const floorById = new Map(this.visibleFloors.map(f => [f.projectId, f]));
     let anyWalking = this.leavingAgents.length > 0;
     this.breakSeats.clear();
+    // Tickets that moved to another board ride the elevator to its floor (building view, where both floors show).
+    const boardNow = new Map<string, string>();
+    for (const f of floors) for (const d of f.desks) boardNow.set(d.taskId, f.projectId);
+    const moves = new Map<string, BoardMove>(
+      mode === "tower" && !modeChanged ? boardMoves(this.taskBoard, boardNow).map(m => [m.taskId, m] as const) : [],
+    );
+    this.taskBoard = boardNow;
+    const nowSecs = performance.now() / 1000;
     for (const fl of this.visibleFloors) {
       const floorSeeded = this.seededFloors.has(fl.projectId) && !modeChanged && !projectChanged;
       const doorX = -fl.width / 2 + 1.15;
@@ -458,7 +472,31 @@ export class OfficeSceneController implements OfficeRenderer {
         const home = seat ? { x: seat.x, z: seat.z } : { x: d.x, z: d.z };
         const cur = this.agentPos.get(key);
         if (!cur || modeChanged || projectChanged) {
-          if (floorSeeded && d.occupied) {
+          const move = moves.get(d.taskId);
+          const fromFloor = move ? floorById.get(move.from) : undefined;
+          if (floorSeeded && d.occupied && move && fromFloor) {
+            // Moved here from another board: walk to the elevator there, ride, step out here, walk to the new desk.
+            const fromDoor = elevatorDoor(fromFloor.width, fromFloor.depth);
+            const prevPos = this.agentPos.get(`${move.from}:${d.taskId}`);
+            const trip = elevatorTrip(prevPos ?? fromDoor, fromDoor, fl.floorIndex - fromFloor.floorIndex);
+            const door = elevatorDoor(fl.width, fl.depth);
+            this.rides.push({ fromY: fromFloor.y, toY: fl.y, start: nowSecs + trip.walkSecs, secs: trip.rideSecs });
+            this.agentPos.set(key, {
+              x: door.x,
+              z: door.z,
+              walking: true,
+              dirX: 1,
+              dirZ: 0,
+              waypoints: [
+                { x: door.x, z: door.z, carrying: null, label: "🛗 In the elevator", waitSecs: trip.walkSecs + trip.rideSecs, hidden: true },
+                { x: home.x, z: home.z, carrying: null, label: `🛗 Moved from ${fromFloor.name}` },
+              ],
+              carrying: null,
+              walkLabel: "🛗 In the elevator",
+              lastDesk: d,
+            });
+            anyWalking = true;
+          } else if (floorSeeded && d.occupied) {
             // Newly entered worker: stroll in from the doorway to their assigned desk!
             this.agentPos.set(key, {
               x: doorX,
@@ -523,7 +561,12 @@ export class OfficeSceneController implements OfficeRenderer {
           { x: -fl.width / 2 + 1.45, z: -fl.depth / 2 + 4.1, label: "🎮 Arcade break!", dwell: 2.2 },
           { x: -fl.width / 2 + 1.15, z: fl.depth / 2 - 0.9, label: "👋 Off duty!", dwell: 0.5 },
         ];
-        const pick = spots[Math.floor(hashPhase(prev.lastDesk.taskId) * 10) % spots.length];
+        const move = moves.get(prev.lastDesk.taskId);
+        const toFloor = move ? floorById.get(move.to) : undefined;
+        const lift = elevatorDoor(fl.width, fl.depth);
+        const pick = move && toFloor
+          ? { x: lift.x, z: lift.z, label: `🛗 Moving to ${toFloor.name}`, dwell: 0.2 }
+          : spots[Math.floor(hashPhase(prev.lastDesk.taskId) * 10) % spots.length];
         const dist = Math.hypot(pick.x - prev.x, pick.z - prev.z);
         if (dist > 0.2) {
           this.leavingAgents.push({
@@ -626,13 +669,15 @@ export class OfficeSceneController implements OfficeRenderer {
     drawBox(ctx, cam, 0, y, -hd + 0.14, w, wallH, 0.24, wallColor, outline);
     drawBox(ctx, cam, -hw + 0.14, y, 0, 0.24, wallH, d, wallColor, outline);
 
+    this.drawElevator(floor);
+
     // Windows to the street: one in the back wall right of the whiteboard, one in the left wall past the kitchen.
     if (detailed) {
       const backFrom = 0.5;
       const backTo = hw - 1.7;
       if (backTo - backFrom >= 1.2) this.drawWindow("back", (backFrom + backTo) / 2, backTo - backFrom, floor, t);
       const sideFrom = -hd + 5.0;
-      const sideTo = hd - 2.2;
+      const sideTo = hd - 2.8; // stops short of the elevator doors
       if (sideTo - sideFrom >= 1.2) this.drawWindow("left", (sideFrom + sideTo) / 2, sideTo - sideFrom, floor, t);
     }
 
@@ -899,7 +944,11 @@ export class OfficeSceneController implements OfficeRenderer {
     const pos = this.agentPos.get(posKey);
     const inFactoryZone = Boolean(pos && pos.walking && pos.x > floor.width / 2 - 0.4);
     const inChillRoom = Boolean(pos && this.mode !== "tower" && pos.z > chillRoomLayout(floor.width, floor.depth).z0 - 0.3);
-    if (phase === "office" && inFactoryZone && (desk.occupied || isRestingDone)) {
+    const inElevator = Boolean(pos && pos.walking && pos.waypoints[0]?.hidden && (pos.waypoints[0].waitSecs ?? 0) > 0);
+    if (phase === "office" && inElevator) {
+      // Still riding the elevator up or down to this floor: only the empty chair shows.
+      drawBox(ctx, cam, dx, floorY + 0.54, dz + 0.9, 0.58, 0.56, 0.1, chair, outline);
+    } else if (phase === "office" && inFactoryZone && (desk.occupied || isRestingDone)) {
       // Worker has walked across into the Factory wing: draw chair backrest here and defer character until AFTER the Factory slab renders!
       drawBox(ctx, cam, dx, floorY + 0.54, dz + 0.9, 0.58, 0.56, 0.1, chair, outline);
       this.deferredFactoryWalkers.push({ desk, floor });
@@ -1457,6 +1506,36 @@ export class OfficeSceneController implements OfficeRenderer {
     put(0, sill - 0.08, span + 0.2, 0.06, 0.12, frame, this.dark ? "rgba(0,0,0,0.35)" : "rgba(31,35,40,0.16)");
   }
 
+  /**
+   * Elevator doors in the left wall behind the entrance. In the building view also the shaft outside
+   * the wall and the car, which rides between floors when a ticket moves to another board.
+   */
+  private drawElevator(floor: OfficeFloor) {
+    const { ctx, cam } = this;
+    const y = floor.y;
+    const hw = floor.width / 2;
+    const door = elevatorDoor(floor.width, floor.depth);
+    const outline = this.dark ? "rgba(0,0,0,0.4)" : "rgba(31,35,40,0.2)";
+    const steel = this.dark ? "#64748B" : "#A8B3C2";
+    const now = performance.now() / 1000;
+    this.rides = this.rides.filter(r => now < r.start + r.secs + 0.5);
+    const ride = this.rides.find(r => now >= r.start && now <= r.start + r.secs + 0.5);
+    const lowest = Math.min(...this.visibleFloors.map(f => f.y));
+    const carY = ride ? carHeight(ride.fromY, ride.toY, now - ride.start, ride.secs) : lowest;
+    if (this.mode === "tower") {
+      drawBox(ctx, cam, -hw - 0.45, y - 0.36, door.z, 0.7, FLOOR_HEIGHT, 1.2, this.dark ? "rgba(51,65,85,0.55)" : "rgba(203,213,225,0.6)", outline);
+      if (carY >= y - 0.36 && carY < y - 0.36 + FLOOR_HEIGHT) {
+        drawBox(ctx, cam, -hw - 0.45, carY, door.z, 0.6, 1.6, 1.0, this.dark ? "#CBD5E1" : "#F1F5F9", outline);
+      }
+    }
+    const here = Math.abs(carY - y) < 0.3;
+    drawBox(ctx, cam, -hw + 0.28, y, door.z, 0.04, 1.85, 1.25, steel, outline);
+    const open = here && Boolean(ride);
+    const gap = open ? 0.28 : 0.01;
+    for (const side of [-1, 1]) drawBox(ctx, cam, -hw + 0.31, y, door.z + side * (0.27 + gap / 2), 0.03, 1.7, 0.52 - gap / 2, this.dark ? "#94A3B8" : "#CBD5E1", outline);
+    drawBox(ctx, cam, -hw + 0.31, y + 1.9, door.z, 0.03, 0.12, 0.3, here ? "#22C55E" : "#F59E0B");
+  }
+
   /** Furniture of the chill & game room: rug, low partition, arcade machines, party table, sofa, pet bed, sign. */
   private drawChillRoom(room: ChillRoomLayout, floor: OfficeFloor, t: number) {
     const { ctx, cam } = this;
@@ -1619,6 +1698,13 @@ export class OfficeSceneController implements OfficeRenderer {
         }
         pos.carrying = target.carrying;
         pos.walkLabel = target.label;
+        if (target.waitSecs && target.waitSecs > 0) {
+          target.waitSecs -= dt;
+          pos.x = target.x;
+          pos.z = target.z;
+          stillWalking = true;
+          continue;
+        }
         const dx = target.x - pos.x;
         const dz = target.z - pos.z;
         const dist = Math.hypot(dx, dz);

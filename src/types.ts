@@ -359,6 +359,20 @@ export interface TaskPlan {
   updatedAt: string;
 }
 
+/** One saved version of a ticket's plan: Plan N (minor 0) or Amend N.minor. `content` only when read one by one. */
+export interface PlanVersion {
+  id: number;
+  taskId: string;
+  major: number;
+  minor: number;
+  reason: string;
+  author: string;
+  harness: string;
+  createdAt: string;
+  chars: number;
+  content?: string;
+}
+
 export type TicketUpdateCategory = "status" | "note" | "commit" | "gate" | "claim" | "update" | "created";
 
 export interface TicketUpdateItem {

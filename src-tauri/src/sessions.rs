@@ -19,7 +19,9 @@ use serde::Serialize;
 use crate::db;
 
 /// Harness keys as the UI names them.
-pub const HARNESS_KEYS: &[&str] = &["claude", "codex", "agy", "opencode", "grok"];
+/// Every harness the terminal's launcher menu offers (HARNESS_LAUNCHERS in src/terminalState.ts);
+/// a start for any other key is refused. The test below keeps the two lists in step.
+pub const HARNESS_KEYS: &[&str] = &["claude", "codex", "agy", "opencode", "emiliano", "grok"];
 
 /// How far back a file's time may sit before the recorded start and still count (clock skew, slow start).
 const START_SLACK: Duration = Duration::from_secs(15);
@@ -416,6 +418,18 @@ pub fn count_mentions(p: &Path, task_id: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_launcher_in_the_terminal_menu_can_record_its_start() {
+        let src = include_str!("../../src/terminalState.ts");
+        let start = src.find("HARNESS_LAUNCHERS").expect("launcher list");
+        let block = &src[start..src[start..].find("];").map(|e| start + e).expect("list end")];
+        let keys: Vec<&str> = block.split("key: \"").skip(1).filter_map(|r| r.split('"').next()).collect();
+        assert!(keys.len() >= 5, "parsed {keys:?}");
+        for k in keys {
+            assert!(HARNESS_KEYS.contains(&k), "launcher {k} is offered in the terminal but its start would be refused");
+        }
+    }
 
     #[test]
     fn latest_per_task_keeps_each_tickets_newest() {

@@ -121,3 +121,81 @@ export function ticketObjectLabel(kind: TicketObjectKind): string {
 export function objectVoxels(kind: TicketObjectKind, tint: string): Voxel[] {
   return OBJECTS[kind].voxels.map(v => [v[0], v[1], v[2], v[3], v[4], v[5], v[6] === "T" ? tint : v[6]] as Voxel);
 }
+
+/**
+ * Gives each ticket on one floor an object no other ticket there has, so every worker's desk (and
+ * its boxes on the belt) is told apart by shape. A ticket keeps the object it was given before when
+ * that is still free; a new ticket takes its own preferred object (`ticketObject`), or the next one
+ * along the list that nobody on the floor uses. Past 20 tickets objects repeat, the colour still differs.
+ */
+export function assignTicketObjects(
+  taskIds: readonly string[],
+  remembered: Readonly<Record<string, string>>,
+): Record<string, TicketObjectKind> {
+  const ids = [...new Set(taskIds)].sort();
+  const out: Record<string, TicketObjectKind> = {};
+  const used = new Set<TicketObjectKind>();
+  for (const id of ids) {
+    const kept = remembered[id] as TicketObjectKind | undefined;
+    if (kept && kept in OBJECTS && !used.has(kept)) {
+      out[id] = kept;
+      used.add(kept);
+    }
+  }
+  const n = TICKET_OBJECT_KINDS.length;
+  for (const id of ids) {
+    if (out[id]) continue;
+    const preferred = ticketObject(id);
+    const start = TICKET_OBJECT_KINDS.indexOf(preferred);
+    let pick: TicketObjectKind = preferred;
+    for (let k = 0; k < n; k++) {
+      const cand = TICKET_OBJECT_KINDS[(start + k) % n];
+      if (!used.has(cand)) { pick = cand; break; }
+    }
+    out[id] = pick;
+    used.add(pick);
+  }
+  return out;
+}
+
+export const TICKET_OBJECTS_KEY = "jefecito.ticketObjects";
+const MAX_REMEMBERED = 2000;
+type Store = Pick<Storage, "getItem" | "setItem">;
+
+/** Objects given out so far on this device (taskId → object), shared by the office, the belt and tooltips. */
+let given: Record<string, TicketObjectKind> = {};
+let loaded = false;
+
+function load(store?: Store): void {
+  if (loaded || !store) return;
+  loaded = true;
+  try {
+    const v = JSON.parse(store.getItem(TICKET_OBJECTS_KEY) || "{}");
+    if (v && typeof v === "object") given = v;
+  } catch { /* unreadable: start over */ }
+}
+
+/** Assigns objects floor by floor (one array of ticket IDs per floor) and remembers them. */
+export function giveTicketObjects(floors: readonly (readonly string[])[], store?: Store): void {
+  load(store);
+  let changed = false;
+  for (const ids of floors) {
+    const mine = assignTicketObjects(ids, given);
+    for (const [id, kind] of Object.entries(mine)) {
+      if (given[id] !== kind) {
+        delete given[id];
+        given[id] = kind;
+        changed = true;
+      }
+    }
+  }
+  if (!changed || !store) return;
+  const keys = Object.keys(given);
+  for (const old of keys.slice(0, Math.max(0, keys.length - MAX_REMEMBERED))) delete given[old];
+  try { store.setItem(TICKET_OBJECTS_KEY, JSON.stringify(given)); } catch { /* storage full: they just are not remembered */ }
+}
+
+/** The object a ticket shows: the one given to it, or its preferred one before anything was given. */
+export function objectFor(taskId: string): TicketObjectKind {
+  return given[taskId] ?? ticketObject(taskId);
+}

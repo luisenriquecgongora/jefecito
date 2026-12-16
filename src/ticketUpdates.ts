@@ -328,8 +328,9 @@ export function appendPlanRule(lines: string[], t: Task) {
   lines.push(
     "",
     "Plans: Save to the Ticket (required whenever you write a plan, proposal or design):",
-    `- Store it in the ticket's Plan tab, not only in chat or a repo file:  jefecito plan ${t.id} --file <plan.md>   (or --file - to read stdin)`,
+    `- Store it in the ticket's Plan tab, not only in chat or a repo file:  jefecito plan ${t.id} --file <plan.md> --reason "<why>"   (or --file - to read stdin)`,
     "- Update it there whenever the plan changes; a plan kept in a repo doc is copied to the Plan tab too.",
+    "- Every save is kept as a version, shown with its reason. Always say why it changed (--reason). A correction or addition to the current plan: add --amend (Amend 1.1, 1.2...). A different approach or a rewrite: add --new-version (Plan 2, Plan 3).",
     `- Check what is stored:        jefecito plan ${t.id} --raw`,
   );
 }

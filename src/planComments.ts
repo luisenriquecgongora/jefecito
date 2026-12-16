@@ -72,7 +72,7 @@ export function formatPlanCommentsPrompt(taskId: string, comments: readonly Plan
     lines.push("");
   });
   lines.push(
-    `Save the updated plan with \`jefecito plan ${taskId} --file <plan.md>\` and mark the comments resolved with \`jefecito plan-comments ${taskId} --resolve-all\`.`,
+    `Save the updated plan with \`jefecito plan ${taskId} --file <plan.md> --amend --reason "<what the comments changed>"\` and mark the comments resolved with \`jefecito plan-comments ${taskId} --resolve-all\`.`,
   );
   return lines.join("\n");
 }
@@ -83,5 +83,5 @@ export function formatPlanCommentsPrompt(taskId: string, comments: readonly Plan
  */
 export function formatTerminalReviewLine(taskId: string, openCount: number): string {
   const plural = openCount === 1 ? "comment" : "comments";
-  return `Please read my ${openCount} open review ${plural} on ticket ${taskId}'s plan using \`jefecito plan-comments ${taskId}\`, update the plan accordingly with \`jefecito plan ${taskId} --file <plan.md>\`, and resolve them with \`jefecito plan-comments ${taskId} --resolve-all\`.`;
+  return `Please read my ${openCount} open review ${plural} on ticket ${taskId}'s plan using \`jefecito plan-comments ${taskId}\`, update the plan accordingly with \`jefecito plan ${taskId} --file <plan.md> --amend --reason "<what changed>"\`, and resolve them with \`jefecito plan-comments ${taskId} --resolve-all\`.`;
 }

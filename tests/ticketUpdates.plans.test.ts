@@ -13,6 +13,12 @@ test("agent prompts ask to save plans to the ticket's Plan tab", () => {
   assert.ok(!formatTaskCopyText(task, "ref", ctx).includes("jefecito plan"), "ref has no agent instructions");
 });
 
+test("agent prompts ask for a reason and amend vs new version on every plan save", () => {
+  const text = formatTaskCopyText(task, "prompt", ctx);
+  assert.ok(text.includes('jefecito plan PLA-1 --file <plan.md> --reason "<why>"'));
+  assert.ok(text.includes("--amend") && text.includes("--new-version"));
+});
+
 test("agent prompts tell the agent to work through the ticket's steps", () => {
   for (const mode of ["prompt", "continuation"] as const) {
     assert.ok(formatTaskCopyText(task, mode, ctx).includes('jefecito step add PLA-1 "<step>"'), `${mode}: no steps yet`);

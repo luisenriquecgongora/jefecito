@@ -193,6 +193,21 @@ async fn delete_task(id: String) -> Result<bool, ApiError> {
 }
 
 #[tauri::command]
+async fn list_trash(project_id: Option<String>) -> Result<Vec<db::TrashItem>, ApiError> {
+    run_blocking(move || db::list_trash(project_id).map_err(Into::into)).await
+}
+
+#[tauri::command]
+async fn restore_from_trash(id: String) -> Result<Option<db::Task>, ApiError> {
+    run_blocking(move || db::restore_from_trash(&id, "user", "ui").map_err(Into::into)).await
+}
+
+#[tauri::command]
+async fn purge_trash(id: Option<String>, project_id: Option<String>) -> Result<usize, ApiError> {
+    run_blocking(move || db::purge_trash(id.as_deref(), project_id).map_err(Into::into)).await
+}
+
+#[tauri::command]
 async fn claim_task(id: String, actor: Option<String>, harness: Option<String>, session_id: Option<String>, lease_minutes: Option<i64>) -> Result<Option<Task>, ApiError> {
     run_blocking(move || {
         db::claim_task(
@@ -810,6 +825,9 @@ fn main() {
             clear_completed_priority_items,
             open_external_url,
             delete_task,
+            list_trash,
+            restore_from_trash,
+            purge_trash,
             set_tasks_archived,
             claim_task,
             next_task,

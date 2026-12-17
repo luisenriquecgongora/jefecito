@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildFactoryFloor, FACTORY_CORRIDOR_W, factoryJoinLayout, lineIsMoving, pointInPolygon } from "../src/factoryState.ts";
+import { buildFactoryFloor, FACTORY_CORRIDOR_W, factoryJoinLayout, lineIsMoving, crateForPass, pointInPolygon } from "../src/factoryState.ts";
 import type { PromotionMatrix, Task } from "../src/types.ts";
 
 const makeTask = (id: string, title: string, status = "in_progress"): Task => ({
@@ -116,4 +116,10 @@ test("a repo's conveyor moves only while it carries tickets", () => {
   assert.equal(lineIsMoving({ crates: [] }), false, "idle repo: belt stands still");
   assert.equal(lineIsMoving({ crates: [{ layer: "cloud" } as any] }), true, "a ticket on origin/* still counts");
   assert.equal(lineIsMoving({ crates: [{ layer: "ground" } as any] }), true);
+});
+
+test("moving packets take turns showing each crate's real ticket", () => {
+  const crates = ["A", "B", "C"];
+  assert.deepEqual([0, 0.9, 1.2, 2.5, 3, 7.1].map(n => crateForPass(crates, n)), ["A", "A", "B", "C", "A", "B"]);
+  assert.equal(crateForPass([], 4), undefined);
 });

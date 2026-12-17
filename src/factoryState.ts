@@ -71,6 +71,11 @@ export interface FactoryFloor {
 export const CLOUD_ELEVATION = 2.45;
 
 /** A repo's conveyor runs only while it carries tickets (in any of its stages, ground or cloud). */
+/** Which crate a moving packet shows on pass `n`: the crates take turns, one per trip. */
+export function crateForPass<T>(crates: T[], n: number): T | undefined {
+  return crates.length ? crates[((Math.floor(n) % crates.length) + crates.length) % crates.length] : undefined;
+}
+
 export function lineIsMoving(line: Pick<FactoryLine, "crates">): boolean {
   return line.crates.length > 0;
 }

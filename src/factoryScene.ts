@@ -1,5 +1,6 @@
 import {
   CLOUD_ELEVATION,
+  crateForPass,
   FACTORY_CORRIDOR_W,
   FactoryCrate,
   FactoryFloor,
@@ -433,6 +434,26 @@ export function drawTicketObject(
   }
 }
 
+/**
+ * A ticket's parcel: a low pallet in the ticket's colour carrying the ticket's object (objectFor),
+ * the same thing on its agent's desk, in a worker's hands and on the belt. `scale` 1 is a belt crate.
+ */
+export function drawTicketParcel(
+  ctx: CanvasRenderingContext2D,
+  cam: IsoCamera,
+  taskId: string,
+  x: number,
+  y: number,
+  z: number,
+  scale: number,
+  color: string,
+  outline: string,
+  objectOutline?: string,
+) {
+  drawBox(ctx, cam, x, y, z, 0.78 * scale, 0.12 * scale, 0.78 * scale, color, outline);
+  drawTicketObject(ctx, cam, objectFor(taskId), x, y + 0.12 * scale, z, 0.72 * scale, color, objectOutline);
+}
+
 function drawCrate(
   ctx: CanvasRenderingContext2D,
   cam: IsoCamera,
@@ -460,8 +481,7 @@ function drawCrate(
   const outline = isHovered || isSibling ? "#FFFFFF" : (dark ? "rgba(0,0,0,0.45)" : "rgba(31,35,40,0.28)");
 
   // A low pallet in the ticket's colour carrying the ticket's object (the same one on its agent's desk).
-  drawBox(ctx, cam, cx + beltSlide, cy + bob, crate.z, 0.78, 0.12, 0.78, crate.color, outline);
-  drawTicketObject(ctx, cam, objectFor(crate.taskId), cx + beltSlide, cy + 0.12 + bob, crate.z, 0.72, crate.color, isHovered || isSibling ? outline : undefined);
+  drawTicketParcel(ctx, cam, crate.taskId, cx + beltSlide, cy + bob, crate.z, 1, crate.color, outline, isHovered || isSibling ? outline : undefined);
 
   const centerPt = isoProject(cx + beltSlide, cy + 0.38 + bob, crate.z, cam);
   const hitEntry: CrateHit = { crate, projectId, x: centerPt.x, y: centerPt.y, r: Math.max(15, cam.scale * 0.72) };
@@ -628,7 +648,8 @@ export function renderFactoryZone(params: RenderFactoryZoneParams) {
         targetDist -= len;
       }
       const hop = Math.abs(Math.sin(progress * Math.PI * 5)) * 0.14;
-      drawBox(ctx, cam, bx, floorY + 0.12 + hop, bz, 0.44, 0.36, 0.44, col, "#FFFFFF");
+      // The ticket's own parcel rides the feeder, the same one that lands on the belt.
+      drawTicketParcel(ctx, cam, desk.taskId, bx, floorY + 0.06 + hop, bz, 0.6, col, "#FFFFFF");
     }
   }
 
@@ -691,11 +712,13 @@ export function renderFactoryZone(params: RenderFactoryZoneParams) {
 
       // Animated item packet soaring from cloud A -> cloud B
       if (activeHop) {
-        const sample = lineCloudCrates[0];
-        const u = ((t * 0.42) + hashPhase(`${line.repo}:${a.key}->${b.key}`)) % 1;
+        // One of the crates on these clouds flies each trip, taking turns: the real ticket's parcel.
+        const trip = (t * 0.42) + hashPhase(`${line.repo}:${a.key}->${b.key}`);
+        const sample = crateForPass(lineCloudCrates, trip)!;
+        const u = trip % 1;
         const wx = (ax + 0.65) + ((bx - 0.65) - (ax + 0.65)) * u;
         const wy = cy + Math.sin(u * Math.PI) * 0.72;
-        drawBox(ctx, cam, wx, wy, line.z, 0.34, 0.28, 0.34, sample.color, "#FFFFFF");
+        drawTicketParcel(ctx, cam, sample.taskId, wx, wy - 0.14, line.z, 0.5, sample.color, "#FFFFFF");
       }
     }
   }

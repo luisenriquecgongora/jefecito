@@ -1815,9 +1815,9 @@ button.pr-chip:hover { filter: brightness(.95); text-decoration: underline; }
 .step-node.is-current .step-node-title { color: var(--text); font-weight: 600; }
 .step-node.is-skipped .step-node-title { text-decoration: line-through; }
 .steps-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
-.step-row { border: 1px solid var(--border); border-radius: 6px; padding: 4px 6px; }
+.step-row { border: 1px solid var(--border); border-radius: 6px; padding: 4px 6px; min-width: 0; }
 .step-row-main { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.step-status, .step-agent { font-size: 11px; padding: 1px 2px; }
+.step-status, .step-agent { font-size: 11px; padding: 1px 2px; width: auto; flex: 0 0 auto; }
 .step-agent { max-width: 110px; }
 .step-title { flex: 1; min-width: 0; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: text; }
 .step-row.is-done .step-title { color: var(--muted); text-decoration: line-through; }

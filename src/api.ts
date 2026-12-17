@@ -1,5 +1,5 @@
 ﻿import { invoke } from "@tauri-apps/api/core";
-import { BoardStats, GitCommit, PlanComment, PlanVersion, StepStatus, Task, TaskEvent, TaskPlan, TaskStep } from "./types";
+import { BoardStats, GitCommit, PlanComment, PlanVersion, StepStatus, Task, TaskEvent, TaskPlan, TaskStep, TrashItem } from "./types";
 
 /** How a plan save is filed: decided by how much changed, a correction (Amend N.k), or a new plan (Plan N+1). */
 export type PlanSaveMode = "auto" | "amend" | "new";
@@ -35,6 +35,12 @@ export const api = {
   deletePlanComment: (commentId: string) => invoke<boolean>("delete_plan_comment", { commentId }),
   openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
   deleteTask: (id: string) => invoke<boolean>("delete_task", { id }),
+  /** Tickets deleted on a board (or every board), newest first. Deleting moves a ticket here. */
+  listTrash: (projectId: string | null) => invoke<TrashItem[]>("list_trash", { projectId }),
+  /** Puts a deleted ticket back with its steps, plan, screens and history. */
+  restoreFromTrash: (id: string) => invoke<Task | null>("restore_from_trash", { id }),
+  /** Deletes for good: one ticket (id) or the whole Trash of a board (projectId, null = all). */
+  purgeTrash: (id: string | null, projectId: string | null) => invoke<number>("purge_trash", { id, projectId }),
   /** Send finished tickets to Archive (true) or restore them to the board (false). Nothing is deleted. */
   setTasksArchived: (ids: string[], archived: boolean) => invoke<number>("set_tasks_archived", { ids, archived }),
   /** Each ticket's pull request and CI state (cached two minutes per board by the backend). */

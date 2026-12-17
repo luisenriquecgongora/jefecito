@@ -53,6 +53,16 @@ export interface TaskApproval {
   decidedAt?: string | null;
 }
 
+/** A deleted ticket waiting in the Trash (restore or purge). */
+export interface TrashItem {
+  taskId: string;
+  projectId: string;
+  title: string;
+  status: string;
+  deletedAt: string;
+  deletedBy: string;
+}
+
 export interface Task {
   id: string;
   projectId: string;

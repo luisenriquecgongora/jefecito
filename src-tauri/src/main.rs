@@ -518,6 +518,11 @@ async fn column_ticket(project_id: String, status_key: String) -> Result<Task, A
 }
 
 #[tauri::command]
+async fn list_column_terminals(project_id: String) -> Result<Vec<db::ColumnTerminal>, ApiError> {
+    run_blocking(move || db::list_column_terminals(&project_id).map_err(Into::into)).await
+}
+
+#[tauri::command]
 async fn set_project_curiosity(id: String, enabled: bool, topics: String, budget: i64) -> Result<Option<Project>, ApiError> {
     run_blocking(move || db::set_project_curiosity(&id, enabled, &topics, budget).map_err(Into::into)).await
 }
@@ -937,6 +942,7 @@ fn main() {
             set_project_hidden,
             set_project_curiosity,
             column_ticket,
+            list_column_terminals,
             curiosity_today,
             accept_proposal,
             system_health,

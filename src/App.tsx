@@ -57,6 +57,7 @@ import {
   buildEpicSwimlanes,
   buildInboxItems,
   computeRailCounts,
+  liveWorkersOnBoard,
   filterTasksByEpic,
   filterTasksForScope,
   isArchivedTask,
@@ -1674,7 +1675,7 @@ export default function App() {
             ["epics", "Epics", railCounts.epics, "Feature rollups and child task progress"],
             ["tasks", "Tasks", railCounts.tasks, "All open tickets (switch between Board, List and Office 3D in header)"],
             ["delivery", "Delivery", null, "In flight, promotion matrix, and commit graph across repos"],
-            ["hq", "HQ 3D", runningTerminals.length, "3D voxel building of all boards (floors) and live agents (desks)"],
+            ["hq", "HQ 3D", liveWorkersOnBoard(projectTasks.map(t => t.id), runningTerminals, Object.keys(terminalTails)), "3D voxel building of all boards (floors) and live agents (desks). The count is this board's workers"],
           ] as const).filter(([k]) => (k !== "epics" || feat("epics")) && (k !== "delivery" || feat("git")) && (k !== "hq" || feat("terminal"))).map(([k, label, count, hint]) => (
             <button
               key={k}

@@ -863,7 +863,17 @@ fn init(conn: &Connection) -> SqlResult<()> {
             FOREIGN KEY(task_id) REFERENCES tasks(id) ON DELETE CASCADE,
             FOREIGN KEY(goal_id) REFERENCES priority_goals(id) ON DELETE SET NULL
         );
-        CREATE INDEX IF NOT EXISTS idx_priority_items_pos ON priority_items(completed, position);",
+        CREATE INDEX IF NOT EXISTS idx_priority_items_pos ON priority_items(completed, position);
+        CREATE TABLE IF NOT EXISTS task_trash (
+            task_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL DEFAULT '',
+            title TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT '',
+            deleted_at TEXT NOT NULL,
+            deleted_by TEXT NOT NULL DEFAULT '',
+            snapshot TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_trash_deleted ON task_trash(deleted_at DESC);",
     )?;
     // migration for existing DBs
     let has_project_id: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name='project_id'", [], |r| r.get(0)).unwrap_or(0);
@@ -2398,16 +2408,204 @@ pub fn set_tasks_archived(ids: &[String], archived: bool, actor: &str, harness: 
     Ok(changed)
 }
 
+/// Deleting a ticket moves it to the Trash: every row it owns is saved, then removed from the board.
+/// Restore it with `restore_from_trash`; only `purge_trash` deletes for good.
 pub fn delete_task(id: &str) -> SqlResult<bool> {
-    let conn = open()?;
-    // Never delete children silently: they become top-level tickets.
-    conn.execute("UPDATE tasks SET parent_id=NULL WHERE parent_id=?1", params![id])?;
-    let n = conn.execute("DELETE FROM tasks WHERE id = ?1", params![id])?;
-    if n > 0 {
-        // Screenshot rows go with the ticket (ON DELETE CASCADE); their files go here.
-        let _ = fs::remove_dir_all(crate::screens::task_dir(id));
+    delete_task_by(id, "user")
+}
+
+pub fn delete_task_by(id: &str, actor: &str) -> SqlResult<bool> {
+    let mut conn = open()?;
+    let tx = conn.transaction()?;
+    let Some(task) = tx.query_row("SELECT project_id, title, status FROM tasks WHERE id=?1", params![id], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+    }).optional()? else { return Ok(false) };
+    let mut tables = serde_json::Map::new();
+    for (table, col) in TRASH_TABLES {
+        tables.insert((*table).to_string(), serde_json::Value::Array(trash_rows(&tx, table, col, id)?));
     }
-    Ok(n > 0)
+    let children: Vec<String> = {
+        let mut stmt = tx.prepare("SELECT id FROM tasks WHERE parent_id=?1")?;
+        let rows = stmt.query_map(params![id], |r| r.get::<_, String>(0))?;
+        rows.collect::<SqlResult<_>>()?
+    };
+    let snapshot = serde_json::json!({ "tables": tables, "children": children });
+    tx.execute(
+        "INSERT OR REPLACE INTO task_trash(task_id, project_id, title, status, deleted_at, deleted_by, snapshot) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+        params![id, task.0, task.1, task.2, now(), actor, snapshot.to_string()],
+    )?;
+    // Never delete children silently: they become top-level tickets (and get their parent back on restore).
+    tx.execute("UPDATE tasks SET parent_id=NULL WHERE parent_id=?1", params![id])?;
+    tx.execute("DELETE FROM tasks WHERE id = ?1", params![id])?;
+    tx.commit()?;
+    // Screenshot rows were saved above; their files move to the trash folder beside them.
+    let from = crate::screens::task_dir(id);
+    if from.exists() {
+        let to = crate::screens::trash_dir(id);
+        if let Some(parent) = to.parent() { let _ = fs::create_dir_all(parent); }
+        let _ = fs::remove_dir_all(&to);
+        let _ = fs::rename(&from, &to);
+    }
+    Ok(true)
+}
+
+/// Tables holding a ticket's rows and the column naming the ticket, in insert order (tasks first).
+const TRASH_TABLES: &[(&str, &str)] = &[
+    ("tasks", "id"),
+    ("task_events", "task_id"),
+    ("task_approvals", "task_id"),
+    ("task_plans", "task_id"),
+    ("task_plan_comments", "task_id"),
+    ("task_plan_versions", "task_id"),
+    ("task_steps", "task_id"),
+    ("task_screens", "task_id"),
+    ("priority_items", "task_id"),
+];
+
+fn trash_rows(conn: &Connection, table: &str, col: &str, id: &str) -> SqlResult<Vec<serde_json::Value>> {
+    use rusqlite::types::Value as Sql;
+    let mut stmt = conn.prepare(&format!("SELECT * FROM {table} WHERE {col}=?1"))?;
+    let names: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+    let rows = stmt.query_map(params![id], |r| {
+        let mut m = serde_json::Map::new();
+        for (i, n) in names.iter().enumerate() {
+            let v = match r.get::<_, Sql>(i)? {
+                Sql::Null => serde_json::Value::Null,
+                Sql::Integer(n) => serde_json::json!(n),
+                Sql::Real(f) => serde_json::json!(f),
+                Sql::Text(t) => serde_json::Value::String(t),
+                Sql::Blob(b) => serde_json::json!({ "$blob": b }),
+            };
+            m.insert(n.clone(), v);
+        }
+        Ok(serde_json::Value::Object(m))
+    })?;
+    rows.collect()
+}
+
+fn json_to_sql(v: &serde_json::Value) -> rusqlite::types::Value {
+    use rusqlite::types::Value as Sql;
+    match v {
+        serde_json::Value::Null => Sql::Null,
+        serde_json::Value::Bool(b) => Sql::Integer(*b as i64),
+        serde_json::Value::Number(n) => n.as_i64().map(Sql::Integer).unwrap_or_else(|| Sql::Real(n.as_f64().unwrap_or(0.0))),
+        serde_json::Value::String(s) => Sql::Text(s.clone()),
+        serde_json::Value::Object(o) => match o.get("$blob").and_then(|b| b.as_array()) {
+            Some(bytes) => Sql::Blob(bytes.iter().map(|x| x.as_u64().unwrap_or(0) as u8).collect()),
+            None => Sql::Text(v.to_string()),
+        },
+        serde_json::Value::Array(_) => Sql::Text(v.to_string()),
+    }
+}
+
+/// A ticket in the Trash, as listed (its saved rows stay in the database).
+#[derive(Debug, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashItem {
+    pub task_id: String,
+    pub project_id: String,
+    pub title: String,
+    pub status: String,
+    pub deleted_at: String,
+    pub deleted_by: String,
+}
+
+/// Tickets in the Trash, newest first; `project_id` None or "all" lists every board.
+pub fn list_trash(project_id: Option<String>) -> SqlResult<Vec<TrashItem>> {
+    let conn = open()?;
+    let pid = project_id.filter(|p| !p.is_empty() && p != "all");
+    let mut stmt = conn.prepare(
+        "SELECT task_id, project_id, title, status, deleted_at, deleted_by FROM task_trash \
+         WHERE (?1 IS NULL OR project_id = ?1) ORDER BY deleted_at DESC",
+    )?;
+    let rows = stmt.query_map(params![pid], |r| Ok(TrashItem {
+        task_id: r.get(0)?,
+        project_id: r.get(1)?,
+        title: r.get(2)?,
+        status: r.get(3)?,
+        deleted_at: r.get(4)?,
+        deleted_by: r.get(5)?,
+    }))?;
+    rows.collect()
+}
+
+/// Puts a ticket from the Trash back on its board with all its rows; children whose parent was
+/// cleared on delete (and still have none) get it back. Ok(None) when it is not in the Trash.
+pub fn restore_from_trash(id: &str, actor: &str, harness: &str) -> SqlResult<Option<Task>> {
+    let mut conn = open()?;
+    let tx = conn.transaction()?;
+    let Some(raw) = tx.query_row("SELECT snapshot FROM task_trash WHERE task_id=?1", params![id], |r| r.get::<_, String>(0)).optional()? else {
+        return Ok(None);
+    };
+    let exists: i64 = tx.query_row("SELECT COUNT(*) FROM tasks WHERE id=?1", params![id], |r| r.get(0))?;
+    if exists > 0 {
+        return Err(rusqlite::Error::InvalidParameterName(format!("{id} is already on a board")));
+    }
+    let snap: serde_json::Value = serde_json::from_str(&raw).map_err(|e| rusqlite::Error::InvalidParameterName(format!("broken trash entry: {e}")))?;
+    for (table, _) in TRASH_TABLES {
+        let Some(rows) = snap["tables"][*table].as_array() else { continue };
+        let cols: Vec<String> = {
+            let mut stmt = tx.prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))?;
+            let r = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            r.collect::<SqlResult<_>>()?
+        };
+        for row in rows {
+            let Some(obj) = row.as_object() else { continue };
+            let mut names = vec![];
+            let mut vals = vec![];
+            for c in &cols {
+                let Some(v) = obj.get(c) else { continue };
+                let mut v = json_to_sql(v);
+                // A parent epic or priority goal deleted since then: keep the ticket, drop the link.
+                if (*table == "tasks" && c == "parent_id") || (*table == "priority_items" && c == "goal_id") {
+                    if let rusqlite::types::Value::Text(ref t) = v {
+                        let (other, key) = if *table == "tasks" { ("tasks", "id") } else { ("priority_goals", "id") };
+                        let n: i64 = tx.query_row(&format!("SELECT COUNT(*) FROM {other} WHERE {key}=?1"), params![t], |r| r.get(0))?;
+                        if n == 0 { v = rusqlite::types::Value::Null; }
+                    }
+                }
+                names.push(c.clone());
+                vals.push(v);
+            }
+            if names.is_empty() { continue; }
+            let marks = (1..=names.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(",");
+            tx.execute(&format!("INSERT INTO {table} ({}) VALUES ({marks})", names.join(",")), rusqlite::params_from_iter(vals))?;
+        }
+    }
+    if let Some(children) = snap["children"].as_array() {
+        for c in children.iter().filter_map(|c| c.as_str()) {
+            tx.execute("UPDATE tasks SET parent_id=?1 WHERE id=?2 AND parent_id IS NULL", params![id, c])?;
+        }
+    }
+    let status: String = tx.query_row("SELECT status FROM tasks WHERE id=?1", params![id], |r| r.get(0))?;
+    tx.execute("DELETE FROM task_trash WHERE task_id=?1", params![id])?;
+    tx.execute(
+        "INSERT INTO task_events(task_id,event_type,from_status,to_status,actor,harness,note,created_at) VALUES(?1,'updated',?2,?2,?3,?4,'restored from Trash',?5)",
+        params![id, status, actor, harness, now()],
+    )?;
+    tx.commit()?;
+    let from = crate::screens::trash_dir(id);
+    if from.exists() {
+        let to = crate::screens::task_dir(id);
+        if !to.exists() { let _ = fs::rename(&from, &to); }
+    }
+    get_task(id)
+}
+
+/// Deletes for good: one ticket from the Trash (`Some(id)`), or the whole Trash of a board / all boards.
+/// Returns how many tickets were removed. The UI asks for confirmation first.
+pub fn purge_trash(id: Option<&str>, project_id: Option<String>) -> SqlResult<usize> {
+    let ids: Vec<String> = match id {
+        Some(one) => vec![one.to_string()],
+        None => list_trash(project_id)?.into_iter().map(|t| t.task_id).collect(),
+    };
+    let conn = open()?;
+    let mut n = 0;
+    for tid in ids {
+        n += conn.execute("DELETE FROM task_trash WHERE task_id=?1", params![tid])?;
+        let _ = fs::remove_dir_all(crate::screens::trash_dir(&tid));
+    }
+    Ok(n)
 }
 
 /// What a merge did, for the confirmation shown afterwards.
@@ -3618,6 +3816,48 @@ mod tests {
             .expect("move")
             .expect("task exists");
             assert_eq!(moved.board_position, 0, "moving to a new column clears the old column index");
+        });
+    }
+
+    #[test]
+    fn delete_moves_to_trash_and_restore_brings_everything_back() {
+        with_temp_db("trash_roundtrip", || {
+            let mk = |title: &str, parent: Option<String>| create_task(
+                TaskInput {
+                    project_id: None, title: title.into(), description: None, status: Some("ready".into()),
+                    priority: None, kind: None, repo_path: None, branch: None, owner: None, source_harness: None,
+                    preferred_harness: None, preferred_model: None, session_id: None, acceptance: None, notes: None,
+                    parent_id: parent,
+                },
+                "user",
+                "ui",
+            ).expect("create task");
+            let parent = mk("Parent", None);
+            let child = mk("Child", Some(parent.id.clone()));
+            add_task_step(&parent.id, "First step", "", "agent", "cli").expect("step").expect("task exists");
+            set_task_plan(&parent.id, "# Plan", "agent", "cli").expect("plan");
+
+            assert!(delete_task(&parent.id).expect("delete"));
+            assert!(get_task(&parent.id).expect("get").is_none(), "gone from the board");
+            assert!(get_task(&child.id).expect("get").expect("child kept").parent_id.is_none(), "child becomes top-level");
+            let trash = list_trash(None).expect("list");
+            assert_eq!(trash.len(), 1);
+            assert_eq!(trash[0].task_id, parent.id);
+            assert_eq!(trash[0].title, "Parent");
+
+            let back = restore_from_trash(&parent.id, "user", "ui").expect("restore").expect("was in trash");
+            assert_eq!(back.title, "Parent");
+            assert_eq!(back.status, "ready");
+            assert_eq!(list_task_steps(&parent.id).expect("steps").len(), 1, "steps come back");
+            assert_eq!(get_task_plan(&parent.id).expect("plan").map(|p| p.content), Some("# Plan".into()));
+            assert_eq!(get_task(&child.id).expect("get").expect("child").parent_id, Some(parent.id.clone()), "child re-parented");
+            assert!(list_trash(None).expect("list").is_empty(), "restore empties the trash entry");
+            assert!(restore_from_trash(&parent.id, "user", "ui").expect("second restore").is_none());
+
+            assert!(delete_task(&child.id).expect("delete child"));
+            assert_eq!(purge_trash(None, None).expect("purge"), 1);
+            assert!(list_trash(None).expect("list").is_empty());
+            assert!(restore_from_trash(&child.id, "user", "ui").expect("restore purged").is_none(), "purged is gone for good");
         });
     }
 

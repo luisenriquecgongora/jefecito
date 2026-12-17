@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildFactoryFloor, FACTORY_CORRIDOR_W, factoryJoinLayout, pointInPolygon } from "../src/factoryState.ts";
+import { buildFactoryFloor, FACTORY_CORRIDOR_W, factoryJoinLayout, lineIsMoving, pointInPolygon } from "../src/factoryState.ts";
 import type { PromotionMatrix, Task } from "../src/types.ts";
 
 const makeTask = (id: string, title: string, status = "in_progress"): Task => ({
@@ -110,4 +110,10 @@ test("the corridor takes the shallower room's depth and flags the step on the de
   assert.deepEqual([factoryDeeper.depth, factoryDeeper.officeStep, factoryDeeper.factoryStep], [9, false, true]);
   const same = factoryJoinLayout(12, 9, 9);
   assert.deepEqual([same.officeStep, same.factoryStep], [false, false]);
+});
+
+test("a repo's conveyor moves only while it carries tickets", () => {
+  assert.equal(lineIsMoving({ crates: [] }), false, "idle repo: belt stands still");
+  assert.equal(lineIsMoving({ crates: [{ layer: "cloud" } as any] }), true, "a ticket on origin/* still counts");
+  assert.equal(lineIsMoving({ crates: [{ layer: "ground" } as any] }), true);
 });

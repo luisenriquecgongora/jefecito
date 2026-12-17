@@ -1886,6 +1886,26 @@ button.pr-chip:hover { filter: brightness(.95); text-decoration: underline; }
 .trash-list li { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--radius); font-size: 12px; }
 .trash-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+/* Column panel: a board column's tickets, gates and terminal (ColumnPanel.tsx) */
+.column-panel { display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+.column-stats { display: flex; flex-wrap: wrap; gap: 4px; }
+.column-stat-gate { color: #B45309; border-color: #F59E0B; }
+.column-stat-fail { color: #B91C1C; border-color: #F87171; }
+.column-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; max-height: 38vh; overflow-y: auto; overflow-x: hidden; }
+.column-list li { border: 1px solid var(--border); border-radius: 6px; padding: 5px 7px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; font-size: 12px; min-width: 0; }
+.column-list li.has-gate { border-color: #F59E0B; background: rgba(245, 158, 11, 0.06); }
+.column-row-main { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.column-row-id { padding: 0; border: 0; background: transparent; color: var(--accent); font-size: 11px; cursor: pointer; flex-shrink: 0; }
+.column-row-id:hover { text-decoration: underline; }
+.column-row-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.column-gate { display: flex; align-items: center; gap: 6px; padding-left: 8px; }
+.column-gate-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--muted); }
+.column-gate button { padding: 1px 8px; font-size: 11px; }
+.column-gate .close-ticket { background: #2F7A4F; border-color: #2F7A4F; color: #fff; font-weight: 600; }
+.column-terminal { display: flex; flex-direction: column; gap: 4px; min-height: 0; }
+.column-terminal-hint { margin: 0 0 4px; font-size: 11px; }
+.col-terminal-btn { padding: 0 5px; font-size: 11px; line-height: 18px; }
+
 /* Research lab: curiosity switch and proposals */
 .research-form { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; align-items: center; margin: 10px 16px 0; font-size: 12px; }
 .research-form input[type="checkbox"], .research-form input[type="number"] { width: auto; margin: 0 6px; }

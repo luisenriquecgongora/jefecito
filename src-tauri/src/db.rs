@@ -882,6 +882,12 @@ fn init(conn: &Connection) -> SqlResult<()> {
             snapshot TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_trash_deleted ON task_trash(deleted_at DESC);
+        CREATE TABLE IF NOT EXISTS column_terminals (
+            project_id TEXT NOT NULL,
+            status_key TEXT NOT NULL,
+            task_id TEXT NOT NULL,
+            PRIMARY KEY (project_id, status_key)
+        );
         CREATE TABLE IF NOT EXISTS curiosity_log (
             project_id TEXT NOT NULL,
             task_id TEXT NOT NULL,
@@ -1338,7 +1344,8 @@ pub(crate) fn log_event(conn: &Connection, task_id: &str, event_type: &str, from
 
 pub fn list_tasks(status: Option<String>, repo: Option<String>, q: Option<String>, project_id: Option<String>) -> SqlResult<Vec<Task>> {
     let conn = open()?;
-    let mut sql = format!("SELECT {TASK_SELECT} FROM tasks t WHERE 1=1");
+    // Column tickets only back a column's terminal: never cards, never work.
+    let mut sql = format!("SELECT {TASK_SELECT} FROM tasks t WHERE t.kind <> '{COLUMN_KIND}'");
     let mut p: Vec<Box<dyn rusqlite::ToSql>> = vec![];
     if let Some(pid) = project_id.filter(|s| !s.is_empty() && s != "all") {
         sql.push_str(" AND project_id = ?");
@@ -2867,10 +2874,10 @@ pub fn stats(project_id: Option<String>) -> SqlResult<BoardStats> {
     let conn = open()?;
     let mut by_status = std::collections::BTreeMap::new();
     let mut total = 0i64;
-    let mut sql = String::from("SELECT status, COUNT(*) as c FROM tasks");
+    let mut sql = format!("SELECT status, COUNT(*) as c FROM tasks WHERE kind <> '{COLUMN_KIND}'");
     let mut p: Vec<Box<dyn rusqlite::ToSql>> = vec![];
     if let Some(pid) = project_id.filter(|x| !x.is_empty() && x != "all") {
-        sql.push_str(" WHERE project_id=?");
+        sql.push_str(" AND project_id=?");
         p.push(Box::new(pid.clone()));
         for st in project_statuses(&conn, &pid)? { by_status.insert(st.key, 0); }
     }
@@ -2926,6 +2933,57 @@ pub fn list_projects() -> SqlResult<Vec<Project>> {
         out.push(Project { id, name, description, ticket_prefix, workflow_policy, workflow_mode, dev_branch, terminal_preview_lines, disabled_features, board_preset, hidden, curiosity_enabled, curiosity_topics, curiosity_budget, protected_branches, created_at, updated_at, last_opened_at, primary_path, paths, statuses });
     }
     Ok(out)
+}
+
+/// Ticket kind behind a board column's terminal (one per board and column). Hidden from the board,
+/// counts and `next`; it exists so the column terminal gets a folder, a prompt file and history.
+pub const COLUMN_KIND: &str = "column";
+
+/// The ticket behind a column's terminal, created the first time the column's panel opens.
+pub fn column_ticket(project_id: &str, status_key: &str, actor: &str) -> Result<Task, String> {
+    let conn = open().map_err(|e| e.to_string())?;
+    let statuses = project_statuses(&conn, project_id).map_err(|e| e.to_string())?;
+    let Some(st) = statuses.iter().find(|s| s.key == status_key) else {
+        return Err(format!("column {status_key} is not on board {project_id}"));
+    };
+    let mapped: Option<String> = conn
+        .query_row("SELECT task_id FROM column_terminals WHERE project_id=?1 AND status_key=?2", params![project_id, status_key], |r| r.get(0))
+        .optional()
+        .map_err(|e| e.to_string())?;
+    if let Some(id) = mapped {
+        if let Some(t) = get_task(&id).map_err(|e| e.to_string())? {
+            return Ok(t);
+        }
+    }
+    let task = create_task(
+        TaskInput {
+            project_id: Some(project_id.to_string()),
+            title: format!("Column · {}", st.label),
+            description: Some(format!("Terminal for the {} column: review and merge the tickets in it.", st.label)),
+            status: Some(status_key.to_string()),
+            priority: None,
+            kind: Some(COLUMN_KIND.into()),
+            repo_path: None,
+            branch: None,
+            owner: None,
+            source_harness: Some("ui".into()),
+            preferred_harness: None,
+            preferred_model: None,
+            session_id: None,
+            acceptance: None,
+            notes: None,
+            parent_id: None,
+        },
+        actor,
+        "ui",
+    )
+    .map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT INTO column_terminals(project_id, status_key, task_id) VALUES(?1,?2,?3) ON CONFLICT(project_id, status_key) DO UPDATE SET task_id=excluded.task_id",
+        params![project_id, status_key, task.id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(task)
 }
 
 /// Ticket kind of an agent's research proposal until a person accepts it (it then becomes a task).
@@ -3986,6 +4044,24 @@ mod tests {
             assert!(list_projects().expect("list").iter().find(|x| x.id == p.id).expect("still listed").hidden, "hidden boards stay in the data");
             assert!(!set_project_hidden(&p.id, false).expect("show").expect("exists").hidden);
             assert!(set_project_hidden("PRJ-NOPE", true).expect("missing").is_none());
+        });
+    }
+
+    #[test]
+    fn column_tickets_back_the_column_terminal_and_stay_off_the_board() {
+        with_temp_db("column_ticket", || {
+            let p = create_project(ProjectInput { name: "Cols".into(), description: None, paths: None, ticket_prefix: None }).expect("project");
+            let col = project_statuses(&open().unwrap(), &p.id).unwrap()[0].clone();
+            let t = column_ticket(&p.id, &col.key, "user").expect("column ticket");
+            assert_eq!(t.kind, COLUMN_KIND);
+            assert!(t.title.contains(&col.label));
+            assert_eq!(column_ticket(&p.id, &col.key, "user").expect("again").id, t.id, "one ticket per column");
+            assert!(column_ticket(&p.id, "no_such_column", "user").is_err());
+
+            assert!(list_tasks(None, None, None, Some(p.id.clone())).unwrap().iter().all(|x| x.id != t.id), "not a card");
+            assert_eq!(stats(Some(p.id.clone())).unwrap().total, 0, "not counted");
+            assert!(next_task(None, Some(p.id.clone()), None).unwrap().is_none(), "never handed out as work");
+            assert!(get_task(&t.id).unwrap().is_some(), "the terminal can still open it");
         });
     }
 

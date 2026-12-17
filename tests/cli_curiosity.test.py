@@ -1,4 +1,4 @@
-"""CLI Research room (jefecito propose / next), direct-DB path: python tests/cli_curiosity.test.py"""
+"""CLI tickets that are not work (proposals, column tickets) and jefecito propose, direct-DB path: python tests/cli_curiosity.test.py"""
 import argparse
 import importlib.util
 import io
@@ -52,6 +52,13 @@ class Curiosity(unittest.TestCase):
         self.conn.execute("UPDATE tasks SET kind='task' WHERE id='TSK-PROPOSAL1'"); self.conn.commit()
         out, _ = capture(cli.cmd_next, project=self.pid, repo=None, epic=None, format="text")
         self.assertTrue(out.startswith("TSK-PROPOSAL1"), out)
+
+    def test_next_and_list_skip_column_tickets(self):
+        self.add("TSK-COLUMN01", "column")
+        out, _ = capture(cli.cmd_next, project=self.pid, repo=None, epic=None, format="text")
+        self.assertEqual(out, "NO_TASK")
+        out, _ = capture(cli.cmd_list, parent=None, status=None, repo=None, q=None, project=self.pid, format="json")
+        self.assertEqual(json.loads(out), [])
 
     def test_propose_needs_the_app_and_status_reads_off(self):
         out, code = capture(cli.cmd_propose, title="Try a faster index", description=None, project=self.pid, actor="agent", harness="cli")

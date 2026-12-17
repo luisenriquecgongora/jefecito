@@ -38,6 +38,7 @@ const OfficeView = lazy(() => import("./OfficeView"));
 import { GraphMode, GraphView } from "./GraphView";
 import { EpicPanel } from "./EpicPanel";
 import { StepsPanel } from "./StepsPanel";
+import { ColumnPanel } from "./ColumnPanel";
 import { ResearchPanel } from "./ResearchPanel";
 import { TrashPanel } from "./TrashPanel";
 import { SHOW_UNDERGROUND_KEY, shownProjects, undergroundCount } from "./underground";
@@ -158,6 +159,8 @@ export default function App() {
   const [activeProjectId, setActiveProjectId] = useState<string>("");
   const [showTrash, setShowTrash] = useState(false);
   const [showResearch, setShowResearch] = useState(false);
+  /** Board column whose panel (tickets, gates, column terminal) shows when no ticket is open. */
+  const [columnPanelKey, setColumnPanelKey] = useState<string | null>(null);
   const [showUnderground, setShowUnderground] = useState(() => readLocal(SHOW_UNDERGROUND_KEY) === "1");
   useEffect(() => { writeLocal(SHOW_UNDERGROUND_KEY, showUnderground ? "1" : null); }, [showUnderground]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -1653,7 +1656,7 @@ export default function App() {
       )}
 
       <div className="workspace-frame">
-      <div ref={layoutRef} className={`layout ${selected ? "" : "no-detail"} ${resizingPanel || resizingRail || resizingDock ? "resizing" : ""} ${resizingPanel && panelStacked ? "resizing-rows" : ""}`} style={{ ["--detail-w" as any]: `${panelWidth}px`, ["--rail-w" as any]: `${railWidth}px`, ...(panelHeight === null ? {} : { ["--detail-h" as any]: `${panelHeight}px` }) }}>
+      <div ref={layoutRef} className={`layout ${selected || (columnPanelKey && scope === "tasks") ? "" : "no-detail"} ${resizingPanel || resizingRail || resizingDock ? "resizing" : ""} ${resizingPanel && panelStacked ? "resizing-rows" : ""}`} style={{ ["--detail-w" as any]: `${panelWidth}px`, ["--rail-w" as any]: `${railWidth}px`, ...(panelHeight === null ? {} : { ["--detail-h" as any]: `${panelHeight}px` }) }}>
         <div
           className="rail-resizer"
           role="separator"
@@ -2485,6 +2488,15 @@ export default function App() {
                         >
                           {items.length}{(!isOrphan && (smap[status]?.wipLimit||0)>0)?`/${smap[status]?.wipLimit}`:""}
                         </span>
+                        {scope==="tasks" && !isOrphan && (
+                          <button
+                            type="button"
+                            className={`ghost col-terminal-btn ${columnPanelKey===status ? "active" : ""}`}
+                            title="Column panel: every ticket here with its PR and gates, and one terminal to review and merge them all"
+                            aria-label={`Open the ${label} column panel`}
+                            onClick={e => { e.stopPropagation(); setSelectedId(null); setColumnPanelKey(status); }}
+                          >⌨</button>
+                        )}
                         {isFinishedCol && archiveIds.length > 0 && (
                           <button
                             className="ghost col-archive-btn"
@@ -2559,6 +2571,30 @@ export default function App() {
             })()}
           </div>
         </main>
+
+        {!selected && columnPanelKey && activeProject && scope === "tasks" && (() => {
+          const column = statuses.find(st => st.key === columnPanelKey);
+          if (!column) return null;
+          return (
+            <aside className="detail">
+              <ColumnPanel
+                project={activeProject}
+                column={column}
+                tickets={projectTasks.filter(t => t.status === column.key && !t.archivedAt && t.kind !== "column")}
+                approvals={approvals}
+                prs={ticketPrs}
+                onClose={() => setColumnPanelKey(null)}
+                onOpenTicket={id => selectTask(id)}
+                onDecided={async (ap, decision) => {
+                  await api.decideTaskApproval(ap.id, decision, "");
+                  showToast(decision === "approved" ? `Approved ${ap.gateKey} for ${ap.taskId}` : `Rejected ${ap.gateKey} for ${ap.taskId}`);
+                  await refresh(null);
+                }}
+                onRunningChange={(id, alive) => setRunningTerminals(r => withRunning(r, id, alive))}
+              />
+            </aside>
+          );
+        })()}
 
         {selected && (
           <>

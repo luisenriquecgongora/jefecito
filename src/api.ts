@@ -119,6 +119,8 @@ export const api = {
   setProjectCuriosity: (id: string, enabled: boolean, topics: string, budget: number) =>
     invoke<import("./types").Project | null>("set_project_curiosity", { id, enabled, topics, budget }),
   curiosityToday: (projectId: string) => invoke<import("./outside").CuriosityToday | null>("curiosity_today", { projectId }),
+  /** The hidden ticket behind a board column's terminal (created the first time). */
+  columnTicket: (projectId: string, statusKey: string) => invoke<import("./types").Task>("column_ticket", { projectId, statusKey }),
   /** A person accepts an agent's research proposal: it becomes an ordinary task. */
   acceptProposal: (id: string) => invoke<import("./types").Task | null>("accept_proposal", { id }),
   setProjectHidden: (id: string, hidden: boolean) => invoke<import("./types").Project | null>("set_project_hidden", { id, hidden }),

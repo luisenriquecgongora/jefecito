@@ -11,7 +11,7 @@
  */
 
 export type PetKind = "dog" | "cat";
-export type PetActivity = "wander" | "greet" | "comfort" | "visit" | "kitchen" | "nap" | "keyboard" | "window" | "sleep";
+export type PetActivity = "wander" | "greet" | "comfort" | "visit" | "kitchen" | "nap" | "keyboard" | "window" | "sleep" | "walk";
 
 /** What a pet needs to know about a desk. */
 export interface PetDesk {
@@ -38,6 +38,8 @@ export interface PetRoom {
   kitchen: { x: number; z: number };
   bed: { x: number; z: number };
   window: { x: number; z: number };
+  /** The park across the street (outside.ts), when the floor has one: pets go there for walks. */
+  park?: { x0: number; x1: number; z0: number; z1: number };
 }
 
 export interface Pet {
@@ -87,6 +89,12 @@ function randomSpot(room: PetRoom, rand: Rand): { x: number; z: number } {
   return { x: -hw + rand() * hw * 2, z: -hd + rand() * hd * 2 };
 }
 
+/** A random spot in the park, away from its edges. */
+function parkSpotFor(park: NonNullable<PetRoom["park"]>, rand: Rand): { x: number; z: number } {
+  const m = 0.6;
+  return { x: park.x0 + m + rand() * Math.max(0, park.x1 - park.x0 - 2 * m), z: park.z0 + m + rand() * Math.max(0, park.z1 - park.z0 - 2 * m) };
+}
+
 /** The next thing a pet decides to do, given the floor right now. */
 export function petGoal(kind: PetKind, desks: readonly PetDesk[], room: PetRoom, rand: Rand = Math.random): Goal {
   const name = PET_NAMES[kind];
@@ -108,6 +116,9 @@ export function petGoal(kind: PetKind, desks: readonly PetDesk[], room: PetRoom,
     if (roll < 0.5) {
       return { ...room.kitchen, activity: "kitchen", label: `${name} is hoping for snacks`, targetId: null, dwell: 8 };
     }
+    if (roll < 0.65 && room.park) {
+      return { ...parkSpotFor(room.park, rand), activity: "walk", label: `${name} is out for a walk in the park`, targetId: null, dwell: 12 };
+    }
     return { ...randomSpot(room, rand), activity: "wander", label: `${name} is sniffing around`, targetId: null, dwell: 3 };
   }
   // Cat
@@ -124,6 +135,9 @@ export function petGoal(kind: PetKind, desks: readonly PetDesk[], room: PetRoom,
   }
   if (roll < 0.85) {
     return { ...room.window, activity: "window", label: `${name} is sunbathing by the window`, targetId: null, dwell: 20 };
+  }
+  if (roll < 0.92 && room.park) {
+    return { ...parkSpotFor(room.park, rand), activity: "walk", label: `${name} is chasing leaves in the park`, targetId: null, dwell: 10 };
   }
   return { ...randomSpot(room, rand), activity: "wander", label: `${name} is on patrol`, targetId: null, dwell: 4 };
 }

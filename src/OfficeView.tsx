@@ -5,6 +5,7 @@ import type { HoverCrateInfo } from "./factoryScene";
 import { buildFactoryFloor, FactoryFloor } from "./factoryState";
 import { PERSONA_MODE_KEY, PersonaStyleMode } from "./officePersonas";
 import { HoverDeskInfo, OfficeSceneController } from "./officeScene";
+import { classrooms, policeStation, postOffice, skillInUse, type PrLike, type RepoAlertsLike, type SkillLike } from "./outside";
 import {
   buildFloor,
   buildOfficeTower,
@@ -42,6 +43,10 @@ interface OfficeViewProps {
   onOpenTicketTerminal: (taskId: string) => void;
   onOpenTaskTab?: (taskId: string, tab: DetailTab) => void;
   onPreviewScreens?: (taskId: string, title: string) => void;
+  /** Outside: each ticket's pull request (post office parcels). */
+  ticketPrs?: Record<string, PrLike>;
+  /** Outside: approval gates waiting on this board (officers at the police desk). */
+  pendingGates?: number;
   /** Basement: the Trash room opens the Trash panel. */
   onOpenTrash?: () => void;
   /** Basement: the Underground shows or hides the hidden boards. */
@@ -98,6 +103,8 @@ export default function OfficeView({
   onPreviewScreens,
   onOpenTrash,
   onToggleUnderground,
+  ticketPrs,
+  pendingGates = 0,
 }: OfficeViewProps) {
   const officeHostRef = useRef<HTMLDivElement>(null);
   const ctrlRef = useRef<OfficeSceneController | null>(null);
@@ -299,6 +306,41 @@ export default function OfficeView({
       return undefined;
     }
   }, []);
+
+  // Outside: skills (classrooms) per board, security alerts (police board, cached 10 min by the backend).
+  const [skills, setSkills] = useState<SkillLike[]>([]);
+  const [alerts, setAlerts] = useState<RepoAlertsLike[] | null>(null);
+  useEffect(() => {
+    let live = true;
+    setSkills([]);
+    setAlerts(null);
+    if (!activeProjectId) return undefined;
+    api.projectSkills(activeProjectId).then(v => { if (live) setSkills(v); }).catch(() => {});
+    const loadAlerts = () => api.securityAlerts(activeProjectId).then(r => { if (live) setAlerts(r.repos); }).catch(() => {});
+    loadAlerts();
+    const id = window.setInterval(loadAlerts, 600_000);
+    return () => { live = false; window.clearInterval(id); };
+  }, [activeProjectId]);
+  useEffect(() => {
+    const students: Record<string, string[]> = {};
+    for (const [taskId, tail] of Object.entries(terminalTails)) {
+      const skill = skillInUse(tail.lines, skills);
+      if (skill) (students[skill] ||= []).push(taskId);
+    }
+    const post = postOffice(ticketPrs || {}, Date.now());
+    const police = policeStation(pendingGates, alerts);
+    ctrlRef.current?.setOutside({
+      parcels: post.parcels,
+      openPrs: post.open,
+      delivered: post.delivered,
+      officers: police.officers,
+      gates: police.gates,
+      dependabot: police.dependabot,
+      secrets: police.secrets,
+      classrooms: classrooms(skills, new Set(Object.keys(students))),
+      students,
+    });
+  }, [terminalTails, skills, alerts, ticketPrs, pendingGates]);
 
   // Server room lights and basement counts: cheap local checks, refreshed every 10 seconds.
   useEffect(() => {

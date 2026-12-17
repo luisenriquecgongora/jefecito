@@ -107,6 +107,11 @@ export const api = {
   pullLocalModel: (model: string) => invoke<string>("pull_local_model", { model }),
   explainSelection: (selection: string, context: string, taskTitle: string, model?: string) =>
     invoke<{ explanation: string; model: string; provider: string }>("explain_selection", { selection, context, taskTitle, model }),
+  /** Police station outside the office: open Dependabot / secret-scanning alerts per repo (null = off or unreadable). */
+  securityAlerts: (projectId: string, force = false) =>
+    invoke<{ repos: { repo: string; dependabot: number | null; secrets: number | null }[]; warnings: string[] }>("security_alerts", { projectId, force }),
+  /** University outside the office: the agent skills this board's agents can use. */
+  projectSkills: (projectId: string) => invoke<{ name: string; description: string; source: string }[]>("project_skills", { projectId }),
   /** Server room in the office basement: API, terminal daemon, database, Trash and Underground counts. */
   systemHealth: () => invoke<import("./basement").SystemHealth>("system_health"),
   /** Send a board to the Underground (true) or bring it back up (false). */

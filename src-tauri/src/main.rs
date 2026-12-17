@@ -14,6 +14,8 @@ mod boards;
 mod prs;
 mod workspace;
 mod health;
+mod security;
+mod skills;
 
 use db::{BoardStats, GateCheckResult, PlanComment, Project, ProjectInput, StepPatch, Task, TaskApproval, TaskEvent, TaskInput, TaskPatch, TaskPlan, TaskStep};
 use serde::Serialize;
@@ -555,6 +557,18 @@ async fn harness_sessions(task_id: String) -> Result<Vec<sessions::HarnessSessio
 }
 
 /// Fingerprint of the board's data; the UI reloads when it changes (see db::data_stamp).
+/// Police station outside the office: open Dependabot and secret-scanning alerts per repo (cached 10 min).
+#[tauri::command]
+async fn security_alerts(project_id: String, force: Option<bool>) -> Result<security::SecurityReport, ApiError> {
+    run_blocking(move || security::security_alerts(&project_id, force.unwrap_or(false)).map_err(Into::into)).await
+}
+
+/// University outside the office: the agent skills a board can use, one classroom each.
+#[tauri::command]
+async fn project_skills(project_id: String) -> Result<Vec<skills::Skill>, ApiError> {
+    run_blocking(move || skills::project_skills(&project_id).map_err(Into::into)).await
+}
+
 /// Server room in the office basement: API, terminal daemon and database health, plus Trash and Underground counts.
 #[tauri::command]
 async fn system_health() -> Result<health::SystemHealth, ApiError> {
@@ -902,6 +916,8 @@ fn main() {
             set_project_board,
             set_project_hidden,
             system_health,
+            security_alerts,
+            project_skills,
             list_task_screens,
             add_task_screen_file,
             add_task_screen_data,

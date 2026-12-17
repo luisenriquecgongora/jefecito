@@ -1877,6 +1877,8 @@ export default function App() {
                 <OfficeView
                   onOpenTrash={() => setShowTrash(true)}
                   onToggleUnderground={() => setShowUnderground(v => !v)}
+                  ticketPrs={ticketPrs}
+                  pendingGates={approvals.filter(a => a.status === "pending" && a.projectId === activeProjectId).length}
                   projects={navProjects}
                   activeProjectId={activeProjectId}
                   activeProjectTasks={projectTasks}

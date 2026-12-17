@@ -39,6 +39,7 @@ import { GraphMode, GraphView } from "./GraphView";
 import { EpicPanel } from "./EpicPanel";
 import { StepsPanel } from "./StepsPanel";
 import { TrashPanel } from "./TrashPanel";
+import { SHOW_UNDERGROUND_KEY, shownProjects, undergroundCount } from "./underground";
 import { stepChip } from "./stepsState";
 
 import { planIsStale, planSaveBlocked } from "./planGuard";
@@ -155,6 +156,8 @@ export default function App() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string>("");
   const [showTrash, setShowTrash] = useState(false);
+  const [showUnderground, setShowUnderground] = useState(() => readLocal(SHOW_UNDERGROUND_KEY) === "1");
+  useEffect(() => { writeLocal(SHOW_UNDERGROUND_KEY, showUnderground ? "1" : null); }, [showUnderground]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [events, setEvents] = useState<TaskEvent[]>([]);
   const [scope, setScope] = useState<NavScope>("tasks");
@@ -577,6 +580,9 @@ export default function App() {
     if (selected && kind && markSeen(localStorage, selected, kind)) setSeenActivity(readSeen(localStorage));
   }, [selected?.id, selected?.planEventId, selected?.screenEventId, selected?.updateEventId, detailTab]); // eslint-disable-line
   const activeProject = useMemo(() => projects.find(p => p.id === activeProjectId) || projects[0] || null, [projects, activeProjectId]);
+  // Boards offered in tabs, the switcher and the HQ tower (Underground boards only when shown).
+  const navProjects = useMemo(() => shownProjects(projects, showUnderground, activeProject?.id || null), [projects, showUnderground, activeProject?.id]);
+  const hiddenBoards = undergroundCount(projects);
   // Simple boards switch features off (see boardPresets.ts); hidden views fall back to ones that exist.
   // The app mode (appMode.ts) hides dev features on every board, on top of the board's own switches.
   const [appMode, setAppModeState] = useState<AppMode>(() => parseAppMode(readLocal(APP_MODE_KEY)));
@@ -1359,7 +1365,7 @@ export default function App() {
     { name: "View: Archive", hint: "done/cancelled", run: () => setScope("archive") },
     { name: groupBy === "epic" ? "Board: Turn off epic swimlanes" : "Board: Group by epic swimlanes", hint: "swimlanes", run: () => { setGroupBy(g => (g === "epic" ? "none" : "epic")); setLayout("board"); if (scope !== "tasks" && scope !== "now") setScope("tasks"); } },
     ...(epicFilter !== "all" ? [{ name: "Clear epic filter", hint: "all epics", run: () => setEpicFilter("all") }] : []),
-    ...projects.map(pj => ({ name: `Switch project: ${pj.name}`, hint: "project", run: () => switchProject(pj.id) })),
+    ...navProjects.map(pj => ({ name: `Switch project: ${pj.name}`, hint: "project", run: () => switchProject(pj.id) })),
     ...repos.slice(0,8).map(r => ({ name: `Filter repo: ${relRepo(r)}`, hint: "repo", run: () => setRepoFilter(r) })),
     { name: "Clear repo filter", hint: "all", run: () => setRepoFilter("all") },
   ].filter(c => c.name.toLowerCase().includes(paletteQ.toLowerCase()));
@@ -1384,7 +1390,7 @@ export default function App() {
           }
         }}
       >
-        {projects.map(pj => {
+        {navProjects.map(pj => {
           const isPjActive = activeProject?.id === pj.id;
           const isDraggingThis = dragTabId === pj.id;
           const isOverThis = dragOverTab?.id === pj.id;
@@ -1393,7 +1399,7 @@ export default function App() {
           return (
             <div
               key={pj.id}
-              className={`project-tab ${isPjActive ? "active" : ""} ${isDraggingThis ? "tab-dragging" : ""} ${overSide === "left" ? "tab-drag-left" : overSide === "right" ? "tab-drag-right" : ""}`}
+              className={`project-tab ${isPjActive ? "active" : ""} ${pj.hidden ? "underground" : ""} ${isDraggingThis ? "tab-dragging" : ""} ${overSide === "left" ? "tab-drag-left" : overSide === "right" ? "tab-drag-right" : ""}`}
               draggable={renamingTabId !== pj.id}
               onDragStart={e => {
                 activeDragRef.current = { type: "tab", id: pj.id };
@@ -1488,6 +1494,17 @@ export default function App() {
         })}
 
         <button className="add-tab-btn" title="Create new project..." onClick={()=>setShowProjectForm(true)}>+</button>
+        {hiddenBoards > 0 && (
+          <button
+            type="button"
+            className={`underground-toggle ${showUnderground ? "on" : ""}`}
+            aria-pressed={showUnderground}
+            title={showUnderground ? "Hide the Underground boards again" : `Show ${hiddenBoards} Underground board${hiddenBoards === 1 ? "" : "s"} (private, hidden by default)`}
+            onClick={() => setShowUnderground(v => !v)}
+          >
+            ⛏ {hiddenBoards}
+          </button>
+        )}
         <div className="project-tabs-actions" onClick={e => e.stopPropagation()}>
           <button
             type="button"
@@ -1858,7 +1875,7 @@ export default function App() {
             {officeOpen ? (
               <Suspense fallback={<div className="board-loading muted" style={{padding:20}}>Opening 3D voxel office…</div>}>
                 <OfficeView
-                  projects={projects}
+                  projects={navProjects}
                   activeProjectId={activeProjectId}
                   activeProjectTasks={projectTasks}
                   terminalTails={terminalTails}
@@ -4254,6 +4271,27 @@ ${path}`)) return; await api.removeProjectPath(p.id,path); await refresh(); }}>R
             <span className="icon">📋</span>
             <span>Workflow &amp; columns...</span>
           </button>
+          {(() => {
+            const target = projects.find(x => x.id === tabContextMenu.projectId);
+            if (!target) return null;
+            return (
+              <button
+                className="context-menu-item"
+                title={target.hidden ? "Show this board in the tabs, switcher and HQ tower again" : "Hide this board: it leaves the tabs, switcher and HQ tower until you show the Underground. Tickets are untouched."}
+                onClick={async () => {
+                  setTabContextMenu(null);
+                  try {
+                    const p = await api.setProjectHidden(target.id, !target.hidden);
+                    if (p) setProjects(ps => ps.map(x => (x.id === p.id ? p : x)));
+                    showToast(target.hidden ? `${target.name} is back up from the Underground` : `${target.name} moved to the Underground (⛏ in the tab bar shows it)`);
+                  } catch (e: any) { setErr(String(e?.message || e)); }
+                }}
+              >
+                <span className="icon">⛏</span>
+                <span>{target.hidden ? "Bring up from the Underground" : "Move to the Underground"}</span>
+              </button>
+            );
+          })()}
           <div className="context-menu-divider" />
           <button className="context-menu-item" onClick={()=>{ const pid=tabContextMenu.projectId; setTabContextMenu(null); switchProject(pid); setShowNewTask(true); }}>
             <span className="icon">➕</span>

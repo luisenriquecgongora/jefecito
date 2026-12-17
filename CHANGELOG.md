@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.17.1](https://github.com/luisenriquecgongora/jefecito/compare/v0.17.0...v0.17.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* **api:** gate decisions only in the app ([f2a4e1d](https://github.com/luisenriquecgongora/jefecito/commit/f2a4e1d6dee019478bc79fa8d7c9d48d69b0f5c4))
+* gate decisions only in the app (agents can't approve their own merge) ([2979f7c](https://github.com/luisenriquecgongora/jefecito/commit/2979f7c08c5f8400b476b029b1788278fd217db7))
+* **ui:** conveyors move only for repos with tickets in them ([51b6e04](https://github.com/luisenriquecgongora/jefecito/commit/51b6e047fdc72335fa5a5cfd034208790ebd05c9))
+* **ui:** idle conveyors stand still ([b0bd377](https://github.com/luisenriquecgongora/jefecito/commit/b0bd377c28b4443528bcc0f85aa05af607d772cb))
+
 ## [0.17.0](https://github.com/luisenriquecgongora/jefecito/compare/v0.16.0...v0.17.0) (2026-12-17)
 
 

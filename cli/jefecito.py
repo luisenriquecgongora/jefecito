@@ -388,7 +388,7 @@ def cmd_list(args):
             for r in rows: print(f"{r['id']}	{r['status']:<11}	{r['priority']}	{r.get('projectId',r.get('project_id',''))}	{r['title']}")
         return
     conn = connect()
-    sql = "SELECT * FROM tasks WHERE 1=1"; p=[]
+    sql = "SELECT * FROM tasks WHERE kind<>'column'"; p=[]  # column tickets only back a column's terminal
     proj = getattr(args,"project",None)
     if proj != "all":
         pid = resolve_project(conn, proj)
@@ -413,7 +413,7 @@ def cmd_next(args):
         if not er: print(json.dumps({"error": f"epic {epic} not found"}), file=sys.stderr); sys.exit(2)
         proj = er["project_id"]
     for st in ("ready","backlog"):
-        sql = "SELECT * FROM tasks t WHERE status=? AND kind NOT IN ('epic','proposal') AND NOT EXISTS (SELECT 1 FROM tasks c WHERE c.parent_id=t.id)"; p=[st]
+        sql = "SELECT * FROM tasks t WHERE status=? AND kind NOT IN ('epic','proposal','column') AND NOT EXISTS (SELECT 1 FROM tasks c WHERE c.parent_id=t.id)"; p=[st]
         if proj != "all":
             pid = resolve_project(conn, proj)
             if pid: sql += " AND project_id=?"; p.append(pid)

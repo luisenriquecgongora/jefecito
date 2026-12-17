@@ -413,7 +413,7 @@ def cmd_next(args):
         if not er: print(json.dumps({"error": f"epic {epic} not found"}), file=sys.stderr); sys.exit(2)
         proj = er["project_id"]
     for st in ("ready","backlog"):
-        sql = "SELECT * FROM tasks t WHERE status=? AND kind<>'epic' AND NOT EXISTS (SELECT 1 FROM tasks c WHERE c.parent_id=t.id)"; p=[st]
+        sql = "SELECT * FROM tasks t WHERE status=? AND kind NOT IN ('epic','proposal') AND NOT EXISTS (SELECT 1 FROM tasks c WHERE c.parent_id=t.id)"; p=[st]
         if proj != "all":
             pid = resolve_project(conn, proj)
             if pid: sql += " AND project_id=?"; p.append(pid)
@@ -962,6 +962,33 @@ def cmd_trash(args):
     if res is None: print(json.dumps({"error": "needs_running_app", "hint": "restoring runs in the Jefecito app (or the ticket is not in the Trash); start it, then retry"})); return
     print(json.dumps(res, ensure_ascii=False))
 
+def cmd_propose(args):
+    """File a research proposal (Research room). Only when a person turned the board's curiosity switch on,
+    within its daily budget; the proposal waits for a person to accept it. Needs the app running, so the
+    switch and budget are checked in one place."""
+    conn = connect()
+    pid = resolve_project(conn, getattr(args, "project", None)) or ensure_default_project(conn)
+    if args.title is None:
+        res = api_request("GET", f"/api/projects/{urllib.request.quote(pid)}/curiosity")
+        if res is None:
+            row = conn.execute("SELECT * FROM projects WHERE id=?", (pid,)).fetchone()
+            on = bool(row["curiosity_enabled"]) if row is not None and "curiosity_enabled" in row.keys() else False
+            res = {"enabled": on, "used": None, "budget": row["curiosity_budget"] if on else None}
+        print(json.dumps(res)); return
+    url, token = api_info()
+    if not url:
+        print(json.dumps({"error": "needs_running_app", "hint": "proposals are filed through the Jefecito app (it checks the curiosity switch and budget); start it, then retry"})); sys.exit(2)
+    body = json.dumps({"title": args.title, "description": args.description or "", "actor": args.actor, "harness": args.harness}).encode("utf-8")
+    req = urllib.request.Request(f"{url}/api/projects/{urllib.request.quote(pid)}/proposals", data=body, method="POST")
+    req.add_header("Authorization", f"Bearer {token}"); req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(req, timeout=5) as r: print(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        # A refusal (switch off, budget used up) carries its reason: show it and stop.
+        print(e.read().decode("utf-8", "replace")); sys.exit(1)
+    except Exception:
+        print(json.dumps({"error": "needs_running_app", "hint": "the Jefecito app did not answer; start it, then retry"})); sys.exit(2)
+
 def cmd_project_repos(args):
     """Repos that make up a project (manifest first, then git project paths)."""
     res = api_request("GET", f"/api/projects/{urllib.request.quote(args.id)}/repos", timeout=60)
@@ -1374,6 +1401,8 @@ def main():
     prm=prsub.add_parser("matrix", help="ticket x stage across repos (needs the app running)"); prm.add_argument("id"); prm.add_argument("--limit", type=int, default=50); prm.add_argument("--format", choices=["json","text"], default="text"); prm.set_defaults(fn=cmd_project_matrix)
     tsh=sub.add_parser("trash", help="deleted tickets: list [--project P], restore ID (emptying the Trash is only in the app)")
     tsh.add_argument("action", choices=["list","restore"]); tsh.add_argument("id", nargs="?"); tsh.add_argument("--project"); tsh.add_argument("--format", choices=["json","text"], default="text"); common(tsh); tsh.set_defaults(fn=cmd_trash)
+    prp=sub.add_parser("propose", help="Research room: file a proposal when the board's curiosity switch is on (no title: show the switch and today's budget)")
+    prp.add_argument("title", nargs="?"); prp.add_argument("--description", "-d"); prp.add_argument("--project"); common(prp); prp.set_defaults(fn=cmd_propose)
     tr=sub.add_parser("trace", help="where a ticket's work is across repos and stages (needs the app running)"); tr.add_argument("id"); tr.add_argument("--format", choices=["json","text"], default="text"); tr.set_defaults(fn=cmd_trace)
     dp=sub.add_parser("deploy", help="deployments: what is live per repo and environment"); dpsub=dp.add_subparsers(dest="deploy_cmd", required=True)
     dpm=dpsub.add_parser("mark", help="record a deployment (manual or from a deploy script)"); dpm.add_argument("project"); dpm.add_argument("--repo", required=True); dpm.add_argument("--env", default="prod"); dpm.add_argument("--rev", default="HEAD", help="ref or SHA that was deployed"); dpm.add_argument("--note"); dpm.add_argument("--source", default="manual", choices=["manual","api"]); common(dpm); dpm.set_defaults(fn=cmd_deploy)

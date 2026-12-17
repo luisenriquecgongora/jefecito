@@ -882,6 +882,27 @@ fn init(conn: &Connection) -> SqlResult<()> {
             snapshot TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_trash_deleted ON task_trash(deleted_at DESC);
+        CREATE TABLE IF NOT EXISTS plan_periods (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            start_date TEXT NOT NULL,
+            end_date TEXT NOT NULL,
+            color TEXT NOT NULL DEFAULT '#2563EB',
+            note TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS plan_period_goals (
+            period_id TEXT NOT NULL,
+            goal_id TEXT NOT NULL,
+            PRIMARY KEY (period_id, goal_id)
+        );
+        CREATE TABLE IF NOT EXISTS plan_period_tasks (
+            period_id TEXT NOT NULL,
+            task_id TEXT NOT NULL,
+            position INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (period_id, task_id)
+        );
         CREATE TABLE IF NOT EXISTS column_terminals (
             project_id TEXT NOT NULL,
             status_key TEXT NOT NULL,
@@ -2986,6 +3007,144 @@ pub fn column_ticket(project_id: &str, status_key: &str, actor: &str) -> Result<
     Ok(task)
 }
 
+/// A period on the program calendar: from `start_date` to `end_date` (inclusive, YYYY-MM-DD) the
+/// person works on these Priority Board goals and these tickets, from any board.
+#[derive(Debug, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanPeriod {
+    pub id: String,
+    pub title: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub color: String,
+    pub note: String,
+    pub goal_ids: Vec<String>,
+    pub task_ids: Vec<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct PeriodInput {
+    pub title: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub color: Option<String>,
+    pub note: Option<String>,
+}
+
+fn clean_period(input: &PeriodInput) -> Result<(String, String, String), String> {
+    let title = input.title.trim();
+    if title.is_empty() {
+        return Err("a period needs a title".into());
+    }
+    let day = |s: &str| chrono::NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").map_err(|_| format!("{s:?} is not a date (YYYY-MM-DD)"));
+    let (start, end) = (day(&input.start_date)?, day(&input.end_date)?);
+    if end < start {
+        return Err("a period cannot end before it starts".into());
+    }
+    Ok((title.chars().take(200).collect(), start.to_string(), end.to_string()))
+}
+
+/// Every period, earliest first, with its goal and ticket links.
+pub fn list_periods() -> SqlResult<Vec<PlanPeriod>> {
+    let conn = open()?;
+    let mut stmt = conn.prepare("SELECT id, title, start_date, end_date, color, note, created_at, updated_at FROM plan_periods ORDER BY start_date, end_date, created_at")?;
+    let rows = stmt.query_map([], |r| {
+        Ok(PlanPeriod {
+            id: r.get(0)?, title: r.get(1)?, start_date: r.get(2)?, end_date: r.get(3)?, color: r.get(4)?, note: r.get(5)?,
+            goal_ids: vec![], task_ids: vec![], created_at: r.get(6)?, updated_at: r.get(7)?,
+        })
+    })?;
+    let mut out: Vec<PlanPeriod> = rows.collect::<SqlResult<_>>()?;
+    let mut goals = conn.prepare("SELECT goal_id FROM plan_period_goals WHERE period_id=?1 ORDER BY goal_id")?;
+    let mut tasks = conn.prepare("SELECT task_id FROM plan_period_tasks WHERE period_id=?1 ORDER BY position, task_id")?;
+    for p in &mut out {
+        p.goal_ids = goals.query_map(params![p.id], |r| r.get(0))?.collect::<SqlResult<_>>()?;
+        p.task_ids = tasks.query_map(params![p.id], |r| r.get(0))?.collect::<SqlResult<_>>()?;
+    }
+    Ok(out)
+}
+
+fn period_by_id(id: &str) -> SqlResult<Option<PlanPeriod>> {
+    Ok(list_periods()?.into_iter().find(|p| p.id == id))
+}
+
+pub fn create_period(input: &PeriodInput) -> Result<PlanPeriod, String> {
+    let (title, start, end) = clean_period(input)?;
+    let conn = open().map_err(|e| e.to_string())?;
+    let id = format!("PER-{}", &uuid::Uuid::new_v4().simple().to_string()[..8].to_uppercase());
+    let ts = now();
+    conn.execute(
+        "INSERT INTO plan_periods(id, title, start_date, end_date, color, note, created_at, updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?7)",
+        params![id, title, start, end, input.color.clone().unwrap_or_else(|| "#2563EB".into()), input.note.clone().unwrap_or_default().trim(), ts],
+    )
+    .map_err(|e| e.to_string())?;
+    period_by_id(&id).map_err(|e| e.to_string())?.ok_or_else(|| "period vanished".into())
+}
+
+pub fn update_period(id: &str, input: &PeriodInput) -> Result<Option<PlanPeriod>, String> {
+    let (title, start, end) = clean_period(input)?;
+    let conn = open().map_err(|e| e.to_string())?;
+    let n = conn
+        .execute(
+            "UPDATE plan_periods SET title=?1, start_date=?2, end_date=?3, color=COALESCE(?4, color), note=COALESCE(?5, note), updated_at=?6 WHERE id=?7",
+            params![title, start, end, input.color, input.note.as_deref().map(str::trim), now(), id],
+        )
+        .map_err(|e| e.to_string())?;
+    if n == 0 {
+        return Ok(None);
+    }
+    period_by_id(id).map_err(|e| e.to_string())
+}
+
+/// Deletes a period and its links; its goals and tickets are untouched.
+pub fn delete_period(id: &str) -> SqlResult<bool> {
+    let conn = open()?;
+    conn.execute("DELETE FROM plan_period_goals WHERE period_id=?1", params![id])?;
+    conn.execute("DELETE FROM plan_period_tasks WHERE period_id=?1", params![id])?;
+    Ok(conn.execute("DELETE FROM plan_periods WHERE id=?1", params![id])? > 0)
+}
+
+/// Adds (`on`) or removes a Priority Board goal or a ticket (`kind` "goal" / "task") on a period.
+pub fn set_period_link(period_id: &str, kind: &str, item_id: &str, on: bool) -> Result<Option<PlanPeriod>, String> {
+    let conn = open().map_err(|e| e.to_string())?;
+    let exists: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM plan_periods WHERE id=?1)", params![period_id], |r| r.get(0)).map_err(|e| e.to_string())?;
+    if !exists {
+        return Ok(None);
+    }
+    let (table, col, source) = match kind {
+        "goal" => ("plan_period_goals", "goal_id", "priority_goals"),
+        "task" => ("plan_period_tasks", "task_id", "tasks"),
+        other => return Err(format!("unknown link kind {other}: use goal or task")),
+    };
+    if on {
+        let found: bool = conn.query_row(&format!("SELECT EXISTS(SELECT 1 FROM {source} WHERE id=?1)"), params![item_id], |r| r.get(0)).map_err(|e| e.to_string())?;
+        if !found {
+            return Err(format!("{kind} {item_id} not found"));
+        }
+        if kind == "task" {
+            conn.execute(
+                "INSERT OR IGNORE INTO plan_period_tasks(period_id, task_id, position) VALUES(?1, ?2, (SELECT COALESCE(MAX(position)+1, 0) FROM plan_period_tasks WHERE period_id=?1))",
+                params![period_id, item_id],
+            )
+            .map_err(|e| e.to_string())?;
+        } else {
+            conn.execute("INSERT OR IGNORE INTO plan_period_goals(period_id, goal_id) VALUES(?1, ?2)", params![period_id, item_id]).map_err(|e| e.to_string())?;
+        }
+    } else {
+        conn.execute(&format!("DELETE FROM {table} WHERE period_id=?1 AND {col}=?2"), params![period_id, item_id]).map_err(|e| e.to_string())?;
+    }
+    conn.execute("UPDATE plan_periods SET updated_at=?1 WHERE id=?2", params![now(), period_id]).map_err(|e| e.to_string())?;
+    period_by_id(period_id).map_err(|e| e.to_string())
+}
+
+/// Periods that include `day` (YYYY-MM-DD).
+pub fn periods_on(day: &str) -> SqlResult<Vec<PlanPeriod>> {
+    Ok(list_periods()?.into_iter().filter(|p| p.start_date.as_str() <= day && day <= p.end_date.as_str()).collect())
+}
+
 /// A board column and the ticket behind its terminal.
 #[derive(Debug, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -3384,7 +3543,7 @@ pub fn set_project_workflow_policy(
 
 /// Tables whose changes the board shows. Harness session links are left out: they change
 /// while agents run and do not affect what the board displays.
-const STAMP_TABLES: &[&str] = &["tasks", "task_events", "projects", "project_statuses", "project_paths", "task_approvals", "task_plans", "task_plan_comments", "task_plan_versions", "task_steps", "task_screens", "priority_goals", "priority_items"];
+const STAMP_TABLES: &[&str] = &["tasks", "task_events", "projects", "project_statuses", "project_paths", "task_approvals", "task_plans", "task_plan_comments", "task_plan_versions", "task_steps", "task_screens", "priority_goals", "priority_items", "plan_periods", "plan_period_goals", "plan_period_tasks"];
 
 /// A cheap fingerprint of everything the board displays: row counts, highest row ids and latest
 /// `updated_at` per table. It changes whenever anyone writes (UI, local API, CLI, or a direct
@@ -4060,6 +4219,41 @@ mod tests {
             assert!(list_projects().expect("list").iter().find(|x| x.id == p.id).expect("still listed").hidden, "hidden boards stay in the data");
             assert!(!set_project_hidden(&p.id, false).expect("show").expect("exists").hidden);
             assert!(set_project_hidden("PRJ-NOPE", true).expect("missing").is_none());
+        });
+    }
+
+    #[test]
+    fn plan_periods_hold_goals_and_tickets_over_dates() {
+        with_temp_db("periods", || {
+            let input = |t: &str, a: &str, b: &str| PeriodInput { title: t.into(), start_date: a.into(), end_date: b.into(), color: None, note: Some(" focus ".into()) };
+            assert!(create_period(&input("Bad", "2027-01-10", "2027-01-01")).unwrap_err().contains("before"));
+            assert!(create_period(&input("Bad", "Jan", "2027-01-01")).unwrap_err().contains("date"));
+            assert!(create_period(&input("  ", "2027-01-01", "2027-01-02")).is_err());
+
+            let q1 = create_period(&input("Q1 launch", "2027-01-01", "2027-03-31")).expect("q1");
+            let sprint = create_period(&input("Sprint 1", "2027-01-04", "2027-01-15")).expect("sprint");
+            assert_eq!((q1.note.as_str(), q1.color.as_str()), ("focus", "#2563EB"));
+            let task = new_task("Ship login", "task", "ready", None);
+            let goal = add_priority_goal("Launch", None).expect("goal");
+
+            let linked = set_period_link(&q1.id, "task", &task.id, true).unwrap().unwrap();
+            assert_eq!(linked.task_ids, vec![task.id.clone()]);
+            assert_eq!(set_period_link(&q1.id, "goal", &goal.id, true).unwrap().unwrap().goal_ids, vec![goal.id.clone()]);
+            assert_eq!(set_period_link(&q1.id, "task", &task.id, true).unwrap().unwrap().task_ids.len(), 1, "linking twice is a no-op");
+            assert!(set_period_link(&q1.id, "task", "NOPE-1", true).is_err());
+            assert!(set_period_link(&q1.id, "epic", &task.id, true).is_err());
+            assert!(set_period_link("PER-NOPE", "task", &task.id, true).unwrap().is_none());
+
+            let on = periods_on("2027-01-05").unwrap();
+            assert_eq!(on.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), vec![q1.id.as_str(), sprint.id.as_str()], "overlapping periods both apply");
+            assert_eq!(periods_on("2027-03-31").unwrap().len(), 1, "end date is inclusive");
+
+            let moved = update_period(&sprint.id, &input("Sprint 1b", "2027-01-18", "2027-01-29")).unwrap().unwrap();
+            assert_eq!((moved.title.as_str(), moved.start_date.as_str()), ("Sprint 1b", "2027-01-18"));
+            assert!(set_period_link(&q1.id, "task", &task.id, false).unwrap().unwrap().task_ids.is_empty());
+            assert!(delete_period(&q1.id).unwrap());
+            assert!(get_task(&task.id).unwrap().is_some(), "deleting a period keeps its tickets");
+            assert_eq!(list_periods().unwrap().len(), 1);
         });
     }
 

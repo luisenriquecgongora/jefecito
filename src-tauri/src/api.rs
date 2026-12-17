@@ -207,6 +207,14 @@ fn handle(mut req: tiny_http::Request, token: &str) {
         }
         // Gate decisions are a person's: they are made in the app (Tauri command), never over HTTP,
         // so an agent holding the API token cannot approve its own merge.
+        // Program calendar (read-only over HTTP: periods are planned in the app). ?on=YYYY-MM-DD keeps the periods on that day.
+        (Method::Get, ["api","periods"]) => {
+            let res = match query.get("on").filter(|d| !d.is_empty()) {
+                Some(day) => db::periods_on(day),
+                None => db::list_periods(),
+            };
+            match res { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e.to_string()})) }
+        }
         (Method::Post, ["api","gates", _id, "decide"]) => json_resp(403, json!({
             "error": "gate_decisions_in_app",
             "hint": "approve or reject gates in the Jefecito app (ticket Updates, Inbox or the column panel)",

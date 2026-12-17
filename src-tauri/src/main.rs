@@ -13,6 +13,7 @@ mod screens;
 mod boards;
 mod prs;
 mod workspace;
+mod health;
 
 use db::{BoardStats, GateCheckResult, PlanComment, Project, ProjectInput, StepPatch, Task, TaskApproval, TaskEvent, TaskInput, TaskPatch, TaskPlan, TaskStep};
 use serde::Serialize;
@@ -554,6 +555,12 @@ async fn harness_sessions(task_id: String) -> Result<Vec<sessions::HarnessSessio
 }
 
 /// Fingerprint of the board's data; the UI reloads when it changes (see db::data_stamp).
+/// Server room in the office basement: API, terminal daemon and database health, plus Trash and Underground counts.
+#[tauri::command]
+async fn system_health() -> Result<health::SystemHealth, ApiError> {
+    run_blocking(|| Ok(health::check())).await
+}
+
 #[tauri::command]
 async fn data_stamp() -> Result<String, ApiError> {
     run_blocking(|| db::data_stamp().map_err(Into::into)).await
@@ -894,6 +901,7 @@ fn main() {
             set_project_terminal_preview,
             set_project_board,
             set_project_hidden,
+            system_health,
             list_task_screens,
             add_task_screen_file,
             add_task_screen_data,

@@ -9,6 +9,7 @@ import {
 } from "./factoryScene";
 import { factoryJoinLayout, FACTORY_CORRIDOR_W, pointInPolygon, ticketColor, type FactoryCrate, type FactoryFloor } from "./factoryState";
 import { drawBox, fillPoly } from "./isoDraw";
+import { BASEMENT_DROP, basementLabel, basementLayout, serverLights, trashPiles, type BasementRoomKind, type SystemHealth } from "./basement";
 import {
   computeFitCamera,
   floorFootprintPoly,
@@ -41,6 +42,8 @@ export interface OfficeSceneCallbacks {
   onClickCrate?: (crate: FactoryCrate) => void;
   /** A repo's conveyor belt was clicked (opens its branch tree). */
   onClickBelt?: (projectId: string, repo: string) => void;
+  /** A basement room was clicked (Trash opens the Trash panel, Underground shows hidden boards). */
+  onClickBasement?: (room: BasementRoomKind) => void;
   loadScreenImage?: (screenId: string) => Promise<string>;
 }
 
@@ -95,6 +98,8 @@ export class OfficeSceneController implements OfficeRenderer {
   private hoveredCrateTaskId: string | null = null;
   private crateHits: CrateHit[] = [];
   private beltHits: BeltHit[] = [];
+  private basementHits: Array<{ kind: BasementRoomKind; poly: { x: number; y: number }[] }> = [];
+  private basementHealth: SystemHealth | null = null;
   /** Workers currently walking into the Factory wing — deferred until after the Factory slab & belts render! */
   private deferredFactoryWalkers: Array<{ desk: OfficeDesk; floor: OfficeFloor }> = [];
   private lastReportedCrateId: string | null = null;
@@ -248,6 +253,12 @@ export class OfficeSceneController implements OfficeRenderer {
   }
 
   /** Attaches or updates per-floor Multi-Repo Factory Production Lines wings across single-floor & HQ Building views. */
+  /** Live numbers for the basement: server room lights, Trash and Underground counts. */
+  public setBasement(health: SystemHealth | null) {
+    this.basementHealth = health;
+    this.dirty = true;
+  }
+
   public setFactoryFloors(factories: Record<string, FactoryFloor>, showAllLinks = false) {
     const hasAny = Object.keys(factories).length > 0;
     this.factoryFloors = factories;
@@ -323,6 +334,120 @@ export class OfficeSceneController implements OfficeRenderer {
   /** Computes the world X center of a floor's Factory wing adjoining the right edge of its Office slab. */
   private factoryOffsetFor(floor: Pick<OfficeFloor, "width">, factory: FactoryFloor): number {
     return floor.width / 2 + FACTORY_CORRIDOR_W + factory.width / 2;
+  }
+
+  /**
+   * Basement under the office (see basement.ts): stairs down from the entrance, the Underground
+   * (hidden boards), the Trash room (deleted tickets) and the Server room (API, terminal daemon,
+   * database). Only the band along the office's front edge shows below the slab, so that is where
+   * the rooms are.
+   */
+  private drawBasement(floor: OfficeFloor, t: number) {
+    const ctx = this.ctx;
+    const cam = this.cam;
+    const dark = this.dark;
+    const L = basementLayout(floor.width, floor.depth);
+    const by = floor.y - BASEMENT_DROP;
+    const hw = floor.width / 2;
+    const bd = L.z1 - L.z0;
+    const zc = (L.z0 + L.z1) / 2;
+    const roomH = BASEMENT_DROP - 0.36;
+    const outline = dark ? "rgba(0,0,0,0.4)" : "rgba(31,35,40,0.18)";
+    const concrete = dark ? "#171C25" : "#C9C2B5";
+    const wall = dark ? "#212835" : "#D6CFC2";
+    const soil = dark ? "#2B2219" : "#8B6B4A";
+    const h = this.basementHealth;
+    const detailed = cam.scale >= 14;
+
+    drawBox(ctx, cam, 0, by - 0.36, zc, floor.width, 0.36, bd, concrete, outline);
+    drawBox(ctx, cam, 0, by, L.z0 + 0.12, floor.width, roomH, 0.24, wall, outline);
+    drawBox(ctx, cam, -hw + 0.12, by, zc, 0.24, roomH, bd, soil, outline);
+
+    const front = L.z1 - 1.2;
+    const tags: Array<{ text: string; x: number; y: number; alert: boolean }> = [];
+    for (const room of L.rooms) {
+      const rw = room.x1 - room.x0;
+      const cx = (room.x0 + room.x1) / 2;
+      if (room.kind !== "stairs") drawBox(ctx, cam, room.x0, by, zc, 0.16, 1.0, bd, wall, outline);
+      if (detailed) {
+        if (room.kind === "stairs") {
+          // Steps down from the office entrance (front-left) to the basement floor.
+          const steps = 8;
+          for (let i = 0; i < steps; i++) {
+            const sh = roomH * (1 - i / steps);
+            drawBox(ctx, cam, room.x0 + 0.4 + i * ((rw - 0.6) / steps), by, front, (rw - 0.6) / steps + 0.02, sh, 1.1, dark ? "#475569" : "#A8A29E", outline);
+          }
+        } else if (room.kind === "underground") {
+          // Tunnel mouth, rails and one crate per hidden board under a flickering lantern.
+          drawBox(ctx, cam, cx, by, L.z0 + 0.5, Math.min(1.6, rw * 0.6), 1.5, 0.3, "#0B0F17", outline);
+          drawBox(ctx, cam, cx - 0.3, by + 0.01, zc + 0.4, 0.06, 0.04, bd - 1.0, "#78716C");
+          drawBox(ctx, cam, cx + 0.3, by + 0.01, zc + 0.4, 0.06, 0.04, bd - 1.0, "#78716C");
+          const crates = Math.min(4, h?.hiddenBoards ?? 0);
+          for (let i = 0; i < crates; i++) {
+            drawBox(ctx, cam, room.x0 + 0.6 + (i % 2) * 0.6, by + Math.floor(i / 2) * 0.5, front + 0.3, 0.5, 0.5, 0.5, "#92400E", outline);
+          }
+          const on = 0.75 + 0.25 * Math.sin(t * 7) * Math.sin(t * 3.1);
+          drawBox(ctx, cam, cx + 0.8, by + 1.6, front - 0.2, 0.16, 0.22, 0.16, `rgba(250, 204, 21, ${on.toFixed(2)})`);
+        } else if (room.kind === "trash") {
+          // A dumpster, plus a crumpled-paper pile for each deleted ticket.
+          drawBox(ctx, cam, cx - 0.4, by, front - 0.3, 1.3, 0.85, 0.9, dark ? "#14532D" : "#15803D", outline);
+          drawBox(ctx, cam, cx - 0.4, by + 0.85, front - 0.3, 1.36, 0.08, 0.96, dark ? "#166534" : "#16A34A", outline);
+          const piles = trashPiles(h?.trash ?? 0);
+          for (let i = 0; i < piles; i++) {
+            const px = cx + 0.5 + ((i * 37) % 5) * 0.16 - 0.3;
+            const pz = front + 0.2 + ((i * 53) % 4) * 0.18 - 0.2;
+            drawBox(ctx, cam, px, by, pz, 0.2, 0.16, 0.2, dark ? "#E2E8F0" : "#F8FAFC", outline);
+          }
+        } else {
+          // One rack per service, with a status light: green up, red down, grey not checked yet.
+          const lights = serverLights(h);
+          lights.forEach((light, i) => {
+            const rx = room.x0 + (rw / (lights.length + 1)) * (i + 1);
+            drawBox(ctx, cam, rx, by, front + 0.2, 0.62, 1.2, 0.7, dark ? "#0F172A" : "#1E293B", outline);
+            for (let row = 0; row < 3; row++) {
+              const blink = (Math.floor(t * 3 + i * 1.7 + row) % 3) !== 0;
+              drawBox(ctx, cam, rx + 0.32, by + 0.25 + row * 0.28, front + 0.05, 0.02, 0.05, 0.1, blink ? "#38BDF8" : "#0E7490");
+            }
+            const col = light.ok === null ? "#94A3B8" : light.ok ? "#22C55E" : "#EF4444";
+            drawBox(ctx, cam, rx, by + 1.2, front + 0.2, 0.26, 0.14, 0.26, col, outline);
+          });
+        }
+      }
+      // Room sign along the basement's front edge, and the clickable front opening.
+      const tagPt = isoProject(cx, by - 0.2, L.z1 + 0.35, cam);
+      tags.push({ text: basementLabel(room.kind, h), x: tagPt.x, y: tagPt.y, alert: room.kind === "server" && serverLights(h).some(l => l.ok === false) });
+      const poly = [
+        isoProject(room.x0, by, L.z1, cam),
+        isoProject(room.x1, by, L.z1, cam),
+        isoProject(room.x1, floor.y - 0.36, L.z1, cam),
+        isoProject(room.x0, floor.y - 0.36, L.z1, cam),
+      ];
+      if (room.kind === "trash" || room.kind === "underground") this.basementHits.push({ kind: room.kind, poly });
+    }
+    // Signs last, so no wall of the next room covers them.
+    for (const tag of tags) this.drawBasementTag(tag.text, tag.x, tag.y, tag.alert);
+  }
+
+  private drawBasementTag(text: string, x: number, y: number, alert: boolean) {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.font = `700 ${Math.max(9, Math.min(12, Math.round(this.cam.scale * 0.36)))}px monospace`;
+    const tw = ctx.measureText(text).width + 12;
+    ctx.fillStyle = this.dark ? "#0F172A" : "#2D2A26";
+    ctx.fillRect(x - tw / 2, y - 8, tw, 16);
+    ctx.fillStyle = alert ? "#EF4444" : "#A16207";
+    ctx.fillRect(x - tw / 2, y - 8, 3, 16);
+    ctx.fillStyle = "#F8FAFC";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(text, x + 1, y + 0.5);
+    ctx.restore();
+  }
+
+  private hitTestBasement(x: number, y: number): BasementRoomKind | null {
+    if (this.mode === "tower" || !this.callbacks.onClickBasement) return null;
+    for (const hit of this.basementHits) if (pointInPolygon(x, y, hit.poly)) return hit.kind;
+    return null;
   }
 
   /**
@@ -422,7 +547,7 @@ export class OfficeSceneController implements OfficeRenderer {
         minX = Math.min(minX, -f.width / 2);
         maxX = Math.max(maxX, fac ? this.factoryOffsetFor(f, fac) + fac.width / 2 : f.width / 2);
         maxD = Math.max(maxD, f.depth, fac ? fac.depth : 0);
-        minY = Math.min(minY, f.y);
+        minY = Math.min(minY, f.y - (mode === "tower" ? 0 : BASEMENT_DROP));
         maxY = Math.max(maxY, f.y + (fac ? 3.8 : 2.8));
       }
       const totalW = maxX - minX;
@@ -442,7 +567,9 @@ export class OfficeSceneController implements OfficeRenderer {
       return;
     }
 
-    this.targetCam = computeFitCamera(w, h, targetFloors);
+    // The basement under a single floor is part of the view.
+    const fitFloors = mode === "tower" ? targetFloors : [...targetFloors, ...targetFloors.map(f => ({ ...f, y: f.y - BASEMENT_DROP }))];
+    this.targetCam = computeFitCamera(w, h, fitFloors);
     this.dirty = true;
   }
 
@@ -1449,6 +1576,7 @@ export class OfficeSceneController implements OfficeRenderer {
     this.bubbleHits = [];
     this.crateHits = [];
     this.beltHits = [];
+    this.basementHits = [];
     this.deferredFactoryWalkers = [];
 
     // Draw floors bottom-to-top (each floor has its Office + Factory wing seamlessly on the SAME floor!)
@@ -1461,6 +1589,8 @@ export class OfficeSceneController implements OfficeRenderer {
       const botPt = isoProject(farX, floor.y - 0.5, farD / 2, this.cam);
       if (this.mode === "tower" && (botPt.y < -120 || topPt.y > h + 120)) continue;
       this.deferredFactoryWalkers = [];
+      // The basement sits under the office slab, so it is drawn first (single-floor view only).
+      if (this.mode !== "tower") this.drawBasement(floor, this.animTime);
       this.drawFloor(floor, this.animTime);
 
       if (floorFactory) {
@@ -1987,7 +2117,7 @@ export class OfficeSceneController implements OfficeRenderer {
         this.hoveredFloorId = null;
         this.dirty = true;
       }
-      this.canvas.style.cursor = this.hitTestBelt(pt.x, pt.y) ? "pointer" : "grab";
+      this.canvas.style.cursor = this.hitTestBelt(pt.x, pt.y) || this.hitTestBasement(pt.x, pt.y) ? "pointer" : "grab";
     }
   };
 
@@ -2025,6 +2155,11 @@ export class OfficeSceneController implements OfficeRenderer {
     const beltHit = this.mode !== "tower" ? this.hitTestBelt(pt.x, pt.y) : null;
     if (beltHit) {
       this.callbacks.onClickBelt?.(beltHit.projectId, beltHit.repo);
+      return;
+    }
+    const basementHit = this.hitTestBasement(pt.x, pt.y);
+    if (basementHit) {
+      this.callbacks.onClickBasement?.(basementHit);
       return;
     }
     if (this.mode === "tower") {

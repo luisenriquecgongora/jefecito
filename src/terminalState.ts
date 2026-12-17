@@ -350,6 +350,17 @@ export function pasteHasText(types: readonly string[]): boolean {
 }
 
 /** The harness a stuck ticket is handed to by default: Claude, or Codex when Claude is the one stuck. */
+/**
+ * Ticket IDs a message names when it never names `taskId`: a brief loaded for another ticket.
+ * Empty when the message names this ticket or no ticket at all. Send refuses such a message,
+ * so another ticket's brief is never saved and launched as this ticket's.
+ */
+export function briefForOtherTicket(text: string, taskId: string): string[] {
+  const ids = new Set(text.match(/\b[A-Z][A-Z0-9]{1,9}-[0-9A-F]{8}\b/g) || []);
+  if (ids.has(taskId)) return [];
+  return [...ids];
+}
+
 export function handoffTarget(fromKey: string): string {
   return fromKey === "claude" ? "codex" : "claude";
 }

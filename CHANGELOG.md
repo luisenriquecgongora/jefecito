@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.18.0](https://github.com/luisenriquecgongora/jefecito/compare/v0.17.1...v0.18.0) (2026-12-17)
+
+
+### Features
+
+* **cli:** period list and period current ([2d6b414](https://github.com/luisenriquecgongora/jefecito/commit/2d6b4144518c6f1b0015b7a9fe69bd7f7be96e9b))
+* **db:** plan periods with goals and tickets ([f706264](https://github.com/luisenriquecgongora/jefecito/commit/f706264273871d50483ae81f8403c468b5098036))
+* **ui:** Boards | Calendar toggle with program calendar ([2037d1c](https://github.com/luisenriquecgongora/jefecito/commit/2037d1cc3806429b80bf9d9a376c156bd568b104))
+* **ui:** calendar layout helpers and period API ([faa358b](https://github.com/luisenriquecgongora/jefecito/commit/faa358b42eaf6fe2d73dc183e0a46bb47c9ae574))
+* **ui:** program calendar beside the boards (JEF-1ADA75B0) ([9d70975](https://github.com/luisenriquecgongora/jefecito/commit/9d70975503f133031d920c38026d29dddefceed4))
+
+
+### Bug Fixes
+
+* **ui:** HQ 3D count is this board's workers ([93e5ab8](https://github.com/luisenriquecgongora/jefecito/commit/93e5ab8001b6904f537f7ef0961d80cbefc5720e))
+* **ui:** HQ 3D rail count shows this board's workers ([613c545](https://github.com/luisenriquecgongora/jefecito/commit/613c545ee637b7972ba88bed9eadf1a6f9d7fe8d))
+
 ## [0.17.1](https://github.com/luisenriquecgongora/jefecito/compare/v0.17.0...v0.17.1) (2026-12-17)
 
 

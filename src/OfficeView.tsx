@@ -320,6 +320,26 @@ export default function OfficeView({
   const [skills, setSkills] = useState<SkillLike[]>([]);
   const [alerts, setAlerts] = useState<RepoAlertsLike[] | null>(null);
   const [curiosity, setCuriosity] = useState<CuriosityToday | null>(null);
+  // Column terminals of this board: running ones patrol their column's stage in the factory.
+  const [columnTerminals, setColumnTerminals] = useState<{ statusKey: string; taskId: string }[]>([]);
+  useEffect(() => {
+    let live = true;
+    if (!activeProjectId) { setColumnTerminals([]); return undefined; }
+    const load = () => api.listColumnTerminals(activeProjectId).then(v => { if (live) setColumnTerminals(v); }).catch(() => {});
+    load();
+    const id = window.setInterval(load, 30_000);
+    return () => { live = false; window.clearInterval(id); };
+  }, [activeProjectId]);
+  useEffect(() => {
+    const project = projects.find(p => p.id === activeProjectId);
+    const agents = columnTerminals.flatMap(c => {
+      const tail = terminalTails[c.taskId];
+      if (!tail || !project) return [];
+      const label = project.statuses.find(s => s.key === c.statusKey)?.label || c.statusKey;
+      return [{ projectId: project.id, taskId: c.taskId, statusKey: c.statusKey, label, working: tail.state === "working" }];
+    });
+    ctrlRef.current?.setColumnAgents(agents);
+  }, [columnTerminals, terminalTails, projects, activeProjectId]);
   useEffect(() => {
     let live = true;
     if (!activeProjectId) { setCuriosity(null); return undefined; }

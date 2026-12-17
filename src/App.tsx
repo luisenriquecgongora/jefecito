@@ -4,6 +4,8 @@ import { api, PlanSaveMode } from "./api";
 import { BoardStats, CopyMode, DetailTab, GitCommit, PlanComment, PRIORITIES, Priority, PriorityBoardData, Project, ProjectStatus, Task, TaskApproval, TaskEvent, TaskPlan } from "./types";
 import { PriorityBoardPanel } from "./PriorityBoardPanel";
 import { parseFocusCap, PRIORITY_DOCK_OPEN_KEY, PRIORITY_FOCUS_CAP_KEY, type FocusCap } from "./priorityBoard";
+import CalendarView from "./CalendarView";
+import { parseWorkspaceView, WORKSPACE_VIEW_KEY, type WorkspaceView } from "./calendarState";
 import { TicketTracePanel } from "./TicketTracePanel";
 import { TabStrip } from "./TabStrip";
 import { escLeavesFullView, tabRenameTarget } from "./tabStripState";
@@ -276,6 +278,9 @@ export default function App() {
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
   };
+  // Boards (board + Priority Board) or the program calendar; the board stays mounted underneath so terminals keep running.
+  const [workspaceView, setWorkspaceView] = useState<WorkspaceView>(() => parseWorkspaceView(readLocal(WORKSPACE_VIEW_KEY)));
+  useEffect(() => { writeLocal(WORKSPACE_VIEW_KEY, workspaceView); }, [workspaceView]);
   const refreshPriorityBoard = useCallback(async () => {
     try {
       const [pb, all] = await Promise.all([api.getPriorityBoard(), api.listTasks()]);
@@ -1102,6 +1107,22 @@ export default function App() {
     if (!t) return null;
     return { title: t.title, board: projects.find(p => p.id === t.projectId)?.name || "" };
   }, [allProjectTasks, projects]);
+  /** Opens a ticket from any board (Priority Board, calendar): switches to its board when needed. */
+  async function openAnyTask(taskId: string) {
+    const here = allProjectTasks.find(t => t.id === taskId) || tasks.find(t => t.id === taskId);
+    if (!here) {
+      const fetched = await api.getTask(taskId).catch(() => null);
+      if (fetched) {
+        if (fetched.projectId && fetched.projectId !== activeProjectId) {
+          await switchProject(fetched.projectId);
+        } else {
+          setAllProjectTasks(prev => (prev.some(x => x.id === fetched.id) ? prev : [...prev, fetched]));
+        }
+      }
+    }
+    await selectTask(taskId);
+  }
+
   async function switchProject(id: string) {
     setRepoFilter("all");
     setEpicFilter("all");
@@ -1586,6 +1607,10 @@ export default function App() {
         {devChrome && <button className="ghost" onClick={() => setShowProjectPaths(true)}>Paths</button>}
         <button className="ghost" onClick={() => openBulkAdd()} title="Mass add or import tickets from list, Markdown, CSV, or JSON">+ Bulk</button>
         <button className="primary" onClick={() => setShowNewTask(true)}>+ Task</button>
+        <div className="seg-toggle workspace-toggle" role="group" aria-label="Workspace view">
+          <button type="button" className={workspaceView === "boards" ? "active" : ""} title="Boards and the Priority Board's goals" onClick={() => setWorkspaceView("boards")}>▦ Boards</button>
+          <button type="button" className={workspaceView === "calendar" ? "active" : ""} title="Program calendar: periods with their goals and tickets" onClick={() => { setWorkspaceView("calendar"); refreshPriorityBoard(); }}>📅 Calendar</button>
+        </div>
       </div>
 
       {cardMenu && (() => {
@@ -1655,7 +1680,15 @@ export default function App() {
         />
       )}
 
-      <div className="workspace-frame">
+      <div className={`workspace-frame ${workspaceView === "calendar" ? "show-calendar" : ""}`}>
+      {workspaceView === "calendar" && (
+        <CalendarView
+          goals={priorityBoard.goals}
+          tasks={globalTasks.length > 0 ? globalTasks : projectTasks}
+          projects={projects}
+          onOpenTask={taskId => { setWorkspaceView("boards"); openAnyTask(taskId); }}
+        />
+      )}
       <div ref={layoutRef} className={`layout ${selected || (columnPanelKey && scope === "tasks") ? "" : "no-detail"} ${resizingPanel || resizingRail || resizingDock ? "resizing" : ""} ${resizingPanel && panelStacked ? "resizing-rows" : ""}`} style={{ ["--detail-w" as any]: `${panelWidth}px`, ["--rail-w" as any]: `${railWidth}px`, ...(panelHeight === null ? {} : { ["--detail-h" as any]: `${panelHeight}px` }) }}>
         <div
           className="rail-resizer"
@@ -3319,20 +3352,7 @@ export default function App() {
           focusCap={priorityFocusCap}
           onChangeFocusCap={setPriorityFocusCap}
           onReload={refreshPriorityBoard}
-          onOpenTask={async taskId => {
-            const here = allProjectTasks.find(t => t.id === taskId) || tasks.find(t => t.id === taskId);
-            if (!here) {
-              const fetched = await api.getTask(taskId).catch(() => null);
-              if (fetched) {
-                if (fetched.projectId && fetched.projectId !== activeProjectId) {
-                  await switchProject(fetched.projectId);
-                } else {
-                  setAllProjectTasks(prev => (prev.some(x => x.id === fetched.id) ? prev : [...prev, fetched]));
-                }
-              }
-            }
-            await selectTask(taskId);
-          }}
+          onOpenTask={openAnyTask}
           onPromoteToTicket={(title, note) => {
             setNewTitle(title);
             setNewDescription(note);

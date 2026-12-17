@@ -68,7 +68,7 @@ export function columnBrief(columnTicket: Task, columnLabel: string, summary: Co
     "5. Only after it is approved: merge the PR (no force-push, no history rewrite), then move the ticket on and note the merge commit.",
     "",
     "Rules:",
-    "- Never approve or reject a gate yourself (no `jefecito gate approve` / `reject`): approvals come only from the person.",
+    "- Never approve or reject a gate yourself: approvals come only from the person in the app (the CLI and API refuse to decide gates).",
     "- Never merge a ticket whose gate is not approved, and never merge with failing CI.",
     "- One ticket at a time; while waiting for an approval, review the next ticket.",
     `- When done, give a short table: ticket, verdict (merged / waiting for approval / needs work), PR, note.`,

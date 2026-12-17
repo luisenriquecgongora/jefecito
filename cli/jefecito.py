@@ -943,6 +943,25 @@ def cmd_trace(args):
         stages = "  ".join(f"{s['stage']}:{s['commitCount'] if s['present'] else '-'}" if s.get("gitRef") else f"{s['stage']}:n/a" for s in r.get("stages", [])) or "no stages"
         print(f"  {r['repo']:<20} {stages:<28} commits:{len(r.get('commits', []))}  branches: {', '.join(r.get('branches', [])) or '-'}")
 
+def cmd_trash(args):
+    """Deleted tickets: list them, or restore one with its steps, plan, screens and history. Emptying the Trash is only in the app."""
+    if args.action == "list":
+        q = f"?projectId={urllib.request.quote(args.project)}" if args.project else ""
+        items = api_request("GET", f"/api/trash{q}")
+        if items is None:
+            conn = connect()
+            has = conn.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='task_trash'").fetchone()[0]
+            rows = conn.execute("SELECT task_id, project_id, title, status, deleted_at, deleted_by FROM task_trash WHERE (? IS NULL OR project_id=?) ORDER BY deleted_at DESC", (args.project, args.project)).fetchall() if has else []
+            items = [{"taskId": r[0], "projectId": r[1], "title": r[2], "status": r[3], "deletedAt": r[4], "deletedBy": r[5]} for r in rows]
+        if args.format == "json": print(json.dumps(items, ensure_ascii=False, indent=2)); return
+        if not items: print("The Trash is empty."); return
+        for t in items: print(f"{t['taskId']}\t{t['status']:<11}\t{t['deletedAt'][:16]}\t{t['title']}")
+        return
+    if not args.id: print(json.dumps({"error": "a ticket id is required: jefecito trash restore ID"})); return
+    res = api_request("POST", f"/api/trash/{urllib.request.quote(args.id)}/restore", {"actor": args.actor, "harness": args.harness})
+    if res is None: print(json.dumps({"error": "needs_running_app", "hint": "restoring runs in the Jefecito app (or the ticket is not in the Trash); start it, then retry"})); return
+    print(json.dumps(res, ensure_ascii=False))
+
 def cmd_project_repos(args):
     """Repos that make up a project (manifest first, then git project paths)."""
     res = api_request("GET", f"/api/projects/{urllib.request.quote(args.id)}/repos", timeout=60)
@@ -1340,6 +1359,8 @@ def main():
     prr=prsub.add_parser("repos", help="repos in the project (needs the app running)"); prr.add_argument("id"); prr.add_argument("--format", choices=["json","text"], default="text"); prr.set_defaults(fn=cmd_project_repos)
     prg=prsub.add_parser("graph", help="one repo's commit history with ticket IDs (needs the app running)"); prg.add_argument("id"); prg.add_argument("--repo"); prg.add_argument("--limit", type=int, default=100); prg.add_argument("--all", action="store_true", help="every branch, not only stage and ticket branches"); prg.add_argument("--format", choices=["json","text"], default="text"); prg.set_defaults(fn=cmd_project_graph)
     prm=prsub.add_parser("matrix", help="ticket x stage across repos (needs the app running)"); prm.add_argument("id"); prm.add_argument("--limit", type=int, default=50); prm.add_argument("--format", choices=["json","text"], default="text"); prm.set_defaults(fn=cmd_project_matrix)
+    tsh=sub.add_parser("trash", help="deleted tickets: list [--project P], restore ID (emptying the Trash is only in the app)")
+    tsh.add_argument("action", choices=["list","restore"]); tsh.add_argument("id", nargs="?"); tsh.add_argument("--project"); tsh.add_argument("--format", choices=["json","text"], default="text"); common(tsh); tsh.set_defaults(fn=cmd_trash)
     tr=sub.add_parser("trace", help="where a ticket's work is across repos and stages (needs the app running)"); tr.add_argument("id"); tr.add_argument("--format", choices=["json","text"], default="text"); tr.set_defaults(fn=cmd_trace)
     dp=sub.add_parser("deploy", help="deployments: what is live per repo and environment"); dpsub=dp.add_subparsers(dest="deploy_cmd", required=True)
     dpm=dpsub.add_parser("mark", help="record a deployment (manual or from a deploy script)"); dpm.add_argument("project"); dpm.add_argument("--repo", required=True); dpm.add_argument("--env", default="prod"); dpm.add_argument("--rev", default="HEAD", help="ref or SHA that was deployed"); dpm.add_argument("--note"); dpm.add_argument("--source", default="manual", choices=["manual","api"]); common(dpm); dpm.set_defaults(fn=cmd_deploy)

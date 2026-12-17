@@ -962,6 +962,28 @@ def cmd_trash(args):
     if res is None: print(json.dumps({"error": "needs_running_app", "hint": "restoring runs in the Jefecito app (or the ticket is not in the Trash); start it, then retry"})); return
     print(json.dumps(res, ensure_ascii=False))
 
+def cmd_period(args):
+    """Program calendar: periods (from, to) with the goals and tickets planned for them. list = all, current = today's."""
+    from datetime import date as _date
+    day = _date.today().isoformat()
+    q = f"?on={day}" if args.period_cmd == "current" else ""
+    rows = api_request("GET", f"/api/periods{q}")
+    if rows is None:
+        conn = connect()
+        has = conn.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='plan_periods'").fetchone()[0]
+        rows = []
+        if has:
+            sql = "SELECT * FROM plan_periods" + (" WHERE start_date<=? AND end_date>=?" if args.period_cmd == "current" else "") + " ORDER BY start_date, end_date, created_at"
+            for r in conn.execute(sql, (day, day) if args.period_cmd == "current" else ()).fetchall():
+                rows.append({"id": r["id"], "title": r["title"], "startDate": r["start_date"], "endDate": r["end_date"], "color": r["color"], "note": r["note"],
+                             "goalIds": [x[0] for x in conn.execute("SELECT goal_id FROM plan_period_goals WHERE period_id=? ORDER BY goal_id", (r["id"],))],
+                             "taskIds": [x[0] for x in conn.execute("SELECT task_id FROM plan_period_tasks WHERE period_id=? ORDER BY position, task_id", (r["id"],))]})
+    if args.format == "json": print(json.dumps(rows, ensure_ascii=False)); return
+    if not rows: print("No periods today." if args.period_cmd == "current" else "No periods yet: plan them in the app's Calendar."); return
+    for p in rows:
+        print(f"{p['id']}\t{p['startDate']} -> {p['endDate']}\t{p['title']}\tgoals:{len(p['goalIds'])} tickets:{len(p['taskIds'])}")
+        if args.period_cmd == "current" and p["taskIds"]: print("  tickets: " + " ".join(p["taskIds"]))
+
 def cmd_propose(args):
     """File a research proposal (Research room). Only when a person turned the board's curiosity switch on,
     within its daily budget; the proposal waits for a person to accept it. Needs the app running, so the
@@ -1392,6 +1414,8 @@ def main():
     prm=prsub.add_parser("matrix", help="ticket x stage across repos (needs the app running)"); prm.add_argument("id"); prm.add_argument("--limit", type=int, default=50); prm.add_argument("--format", choices=["json","text"], default="text"); prm.set_defaults(fn=cmd_project_matrix)
     tsh=sub.add_parser("trash", help="deleted tickets: list [--project P], restore ID (emptying the Trash is only in the app)")
     tsh.add_argument("action", choices=["list","restore"]); tsh.add_argument("id", nargs="?"); tsh.add_argument("--project"); tsh.add_argument("--format", choices=["json","text"], default="text"); common(tsh); tsh.set_defaults(fn=cmd_trash)
+    per=sub.add_parser("period", help="program calendar: list periods, or the current ones with their tickets")
+    per.add_argument("period_cmd", choices=["list","current"]); per.add_argument("--format", choices=["json","text"], default="text"); per.set_defaults(fn=cmd_period)
     prp=sub.add_parser("propose", help="Research room: file a proposal when the board's curiosity switch is on (no title: show the switch and today's budget)")
     prp.add_argument("title", nargs="?"); prp.add_argument("--description", "-d"); prp.add_argument("--project"); common(prp); prp.set_defaults(fn=cmd_propose)
     tr=sub.add_parser("trace", help="where a ticket's work is across repos and stages (needs the app running)"); tr.add_argument("id"); tr.add_argument("--format", choices=["json","text"], default="text"); tr.set_defaults(fn=cmd_trace)

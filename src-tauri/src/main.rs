@@ -513,6 +513,11 @@ async fn explain_selection(selection: String, context: String, task_title: Strin
 
 /// Switches board features off/on and records the preset the board was set up from.
 #[tauri::command]
+async fn column_ticket(project_id: String, status_key: String) -> Result<Task, ApiError> {
+    run_blocking(move || db::column_ticket(&project_id, &status_key, "user").map_err(|e| ApiError { message: e })).await
+}
+
+#[tauri::command]
 async fn set_project_curiosity(id: String, enabled: bool, topics: String, budget: i64) -> Result<Option<Project>, ApiError> {
     run_blocking(move || db::set_project_curiosity(&id, enabled, &topics, budget).map_err(Into::into)).await
 }
@@ -931,6 +936,7 @@ fn main() {
             set_project_board,
             set_project_hidden,
             set_project_curiosity,
+            column_ticket,
             curiosity_today,
             accept_proposal,
             system_health,

@@ -72,3 +72,11 @@ test("night sends an awake pet to bed; the dog greets arrivals and the cat ignor
   assert.equal(greetArrival(cat, room, "x"), cat);
   assert.equal(greetArrival(dog, night, "x"), dog, "nobody greets at night");
 });
+
+test("with a park across the street the dog goes for walks there", () => {
+  const room = { ...petRoomFor(12, 10, false), park: { x0: 30, x1: 34, z0: 2, z1: 5 } };
+  const g = petGoal("dog", [], room, () => 0.6);
+  assert.equal(g.activity, "walk");
+  assert.ok(g.x > 30 && g.x < 34 && g.z > 2 && g.z < 5, "the spot is inside the park");
+  assert.notEqual(petGoal("dog", [], petRoomFor(12, 10, false), () => 0.6).activity, "walk", "no park, no walk");
+});

@@ -5,6 +5,7 @@ import {
   FactoryFloor,
   FactoryLine,
   FactoryStation,
+  lineIsMoving,
   STATION_SPACING_X,
   ticketColor,
 } from "./factoryState";
@@ -222,11 +223,14 @@ function drawConveyorBelt(
   }
   drawBox(ctx, cam, centerX, floorY + 0.24, line.z, beltW - 0.16, 0.08, 1.46, dark ? "#171C24" : "#334155");
 
-  // Animated belt rollers & moving chevrons (left -> right)
+  // Belt chevrons (left -> right). They move only while the repo carries tickets; an idle belt stands still and dims.
+  const moving = lineIsMoving(line);
   const step = 1.05;
-  const phase = (t * 1.25) % step;
+  const phase = moving ? (t * 1.25) % step : 0;
   ctx.save();
-  ctx.strokeStyle = dark ? "rgba(148,163,184,0.38)" : "rgba(226,232,240,0.52)";
+  ctx.strokeStyle = moving
+    ? (dark ? "rgba(148,163,184,0.38)" : "rgba(226,232,240,0.52)")
+    : (dark ? "rgba(148,163,184,0.14)" : "rgba(226,232,240,0.22)");
   ctx.lineWidth = Math.max(1, cam.scale * 0.06);
   for (let x = minX + 0.45 + phase; x < maxX - 0.35; x += step) {
     const pTop = isoProject(x - 0.2, floorY + 0.33, line.z - 0.44, cam);

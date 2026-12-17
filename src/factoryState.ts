@@ -69,6 +69,11 @@ export interface FactoryFloor {
 }
 
 export const CLOUD_ELEVATION = 2.45;
+
+/** A repo's conveyor runs only while it carries tickets (in any of its stages, ground or cloud). */
+export function lineIsMoving(line: Pick<FactoryLine, "crates">): boolean {
+  return line.crates.length > 0;
+}
 export const STATION_SPACING_X = 4.2;
 export const LINE_SPACING_Z = 3.8;
 

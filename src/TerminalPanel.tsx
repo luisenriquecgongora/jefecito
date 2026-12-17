@@ -7,7 +7,7 @@ import { api } from "./api";
 import { Task } from "./types";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebglAddon } from "@xterm/addon-webgl";
-import { chunksAfterSnapshot, clipboardKey, createTerminalWriter, createWheelAccumulator, freeShell, handoffPrompt, handoffTarget, pasteHasText, defaultPromptMode, HARNESS_LAUNCHERS, lastHarness, launchKeystrokes, PROMPT_MODES, PromptMode, promptLaunchCommand, RESUME_LAUNCHERS, resumeCommand, startCommand, defaultHarnessKey, TERMINAL_OPTIONS, TerminalChunk, terminalWindowTitle, foldStoppedTerminal, wheelCellCoords, wheelReportSequence } from "./terminalState";
+import { briefForOtherTicket, chunksAfterSnapshot, clipboardKey, createTerminalWriter, createWheelAccumulator, freeShell, handoffPrompt, handoffTarget, pasteHasText, defaultPromptMode, HARNESS_LAUNCHERS, lastHarness, launchKeystrokes, PROMPT_MODES, PromptMode, promptLaunchCommand, RESUME_LAUNCHERS, resumeCommand, startCommand, defaultHarnessKey, TERMINAL_OPTIONS, TerminalChunk, terminalWindowTitle, foldStoppedTerminal, wheelCellCoords, wheelReportSequence } from "./terminalState";
 
 type Status = "connecting" | "running" | "exited" | "error";
 
@@ -59,6 +59,12 @@ export function TerminalPanel({ task, onRunningChange, standalone = false, build
     let live = true;
     harnessPicked.current = false;
     setResumeNote("");
+    // A message, prompt file or hand-off loaded for the previous ticket must not carry over.
+    setMessage("");
+    messageRef.current = "";
+    setPromptFile("");
+    setHandoffFromKey("");
+    setError("");
     setLocalModel(prev => task.preferredModel || prev);
     api.harnessSessions(task.id)
       .then(list => {
@@ -253,6 +259,11 @@ export function TerminalPanel({ task, onRunningChange, standalone = false, build
   const launchWithMessage = async (harnessKey: string, text: string) => {
     if (!info) return;
     setError("");
+    const others = briefForOtherTicket(text, task.id);
+    if (others.length) {
+      setError(`This message is about ${others.join(", ")}, not ${task.id}. Load this ticket's brief or edit the text, then Send again.`);
+      return;
+    }
     try {
       await toShellPrompt();
       const path = await api.writeTicketPrompt(task.id, text);

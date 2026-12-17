@@ -3155,7 +3155,7 @@ export default function App() {
             )}
 
             {detailTab === "terminal" && (
-              <TerminalPanel task={selected} onRunningChange={(id, alive) => setRunningTerminals(r => withRunning(r, id, alive))} buildPrompt={mode => presetPrompt(mode, m => taskRef(selected, m), selected.id)} />
+              <TerminalPanel key={selected.id} task={selected} onRunningChange={(id, alive) => setRunningTerminals(r => withRunning(r, id, alive))} buildPrompt={mode => presetPrompt(mode, m => taskRef(selected, m), selected.id)} />
             )}
 
             {detailTab === "screens" && (

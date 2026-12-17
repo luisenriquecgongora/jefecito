@@ -3834,6 +3834,28 @@ mod tests {
     }
 
     #[test]
+    fn server_room_health_counts_the_basement() {
+        with_temp_db("health", || {
+            let p = create_project(ProjectInput { name: "Secret".into(), description: None, paths: None, ticket_prefix: None }).expect("project");
+            set_project_hidden(&p.id, true).expect("hide");
+            let t = create_task(
+                TaskInput {
+                    project_id: Some(p.id.clone()), title: "Gone".into(), description: None, status: None, priority: None,
+                    kind: None, repo_path: None, branch: None, owner: None, source_harness: None, preferred_harness: None,
+                    preferred_model: None, session_id: None, acceptance: None, notes: None, parent_id: None,
+                },
+                "user",
+                "ui",
+            ).expect("task");
+            delete_task(&t.id).expect("delete");
+            let h = crate::health::check();
+            assert!(h.db_ok, "a fresh database passes quick_check");
+            assert!(h.db_bytes > 0);
+            assert_eq!((h.trash, h.hidden_boards, h.tickets), (1, 1, 0));
+        });
+    }
+
+    #[test]
     fn boards_go_underground_and_come_back_up() {
         with_temp_db("underground", || {
             let p = create_project(ProjectInput { name: "Secret".into(), description: None, paths: None, ticket_prefix: None }).expect("project");

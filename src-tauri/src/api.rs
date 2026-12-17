@@ -205,17 +205,12 @@ fn handle(mut req: tiny_http::Request, token: &str) {
                 Err(e) => json_resp(500, json!({"error": e.to_string()})),
             }
         }
-        (Method::Post, ["api","gates", id, "decide"]) => {
-            let body = read_body(&mut req);
-            let decision = body.get("decision").and_then(|v|v.as_str()).unwrap_or("rejected");
-            let note = body.get("note").and_then(|v|v.as_str()).unwrap_or("");
-            let actor = body.get("actor").and_then(|v|v.as_str()).unwrap_or("user");
-            match db::decide_task_approval(id, decision, note, actor) {
-                Ok(Some(v)) => json_resp(200, json!(v)),
-                Ok(None) => not_found(),
-                Err(e) => json_resp(500, json!({"error": e.to_string()})),
-            }
-        }
+        // Gate decisions are a person's: they are made in the app (Tauri command), never over HTTP,
+        // so an agent holding the API token cannot approve its own merge.
+        (Method::Post, ["api","gates", _id, "decide"]) => json_resp(403, json!({
+            "error": "gate_decisions_in_app",
+            "hint": "approve or reject gates in the Jefecito app (ticket Updates, Inbox or the column panel)",
+        })),
         (Method::Post, ["api","projects", id, "statuses"]) => {
             let body = read_body(&mut req);
             let statuses: Vec<db::ProjectStatus> = match serde_json::from_value(body.get("statuses").cloned().unwrap_or(Value::Null)) { Ok(v)=>v, Err(e)=>{ let _=req.respond(bad(&e.to_string())); return; } };

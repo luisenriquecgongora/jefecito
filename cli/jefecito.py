@@ -1321,19 +1321,10 @@ def cmd_gate(args):
             rows = [row(r) for r in conn.execute("SELECT * FROM task_approvals ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, created_at DESC LIMIT 100").fetchall()]
         print(json.dumps(rows, ensure_ascii=False))
     elif args.gate_cmd in ("approve", "reject"):
-        dec = "approved" if args.gate_cmd == "approve" else "rejected"
-        api = api_request("POST", f"/api/gates/{urllib.request.quote(args.approval_id)}/decide", {"decision": dec, "note": args.note or "", "actor": args.actor})
-        if api is not None:
-            print(json.dumps(api, ensure_ascii=False)); return
-        conn = connect()
-        r = conn.execute("SELECT * FROM task_approvals WHERE id=?", (args.approval_id,)).fetchone()
-        if not r: print(json.dumps({"error":"not_found"})); return
-        ts = now()
-        conn.execute("UPDATE task_approvals SET status=?, decided_by=?, decision_note=?, decided_at=? WHERE id=?", (dec, args.actor, args.note or "", ts, args.approval_id))
-        log_event(conn, r["task_id"], f"gate_{dec}", None, None, args.actor, args.harness, f"gate={r['gate_key']} branch={r['target_branch']} {args.note or ''}")
-        conn.commit()
-        r2 = conn.execute("SELECT * FROM task_approvals WHERE id=?", (args.approval_id,)).fetchone()
-        print(json.dumps(row(r2), ensure_ascii=False))
+        # Gate decisions belong to a person and are made in the app only, so an agent running this
+        # CLI cannot approve its own merge. The subcommands stay to say so instead of "unknown command".
+        print(json.dumps({"error": "gate_decisions_in_app", "hint": "approve or reject gates in the Jefecito app (ticket Updates, Inbox or the column panel); agents wait with: jefecito gate check ID --branch BRANCH"}))
+        sys.exit(2)
 
 def main():
     p = argparse.ArgumentParser(prog="jefecito", description="Jefecito dev command board CLI")
@@ -1412,8 +1403,8 @@ def main():
     gtr=gtsub.add_parser("request"); gtr.add_argument("id"); gtr.add_argument("--gate", default="merge_prod"); gtr.add_argument("--branch", default="master"); gtr.add_argument("--summary", default=""); common(gtr); gtr.set_defaults(fn=cmd_gate)
     gtc=gtsub.add_parser("check"); gtc.add_argument("id"); gtc.add_argument("--branch", required=True); gtc.set_defaults(fn=cmd_gate)
     gtl=gtsub.add_parser("list"); gtl.add_argument("id", nargs="?"); gtl.set_defaults(fn=cmd_gate)
-    gta=gtsub.add_parser("approve"); gta.add_argument("approval_id"); gta.add_argument("--note", default=""); common(gta); gta.set_defaults(fn=cmd_gate)
-    gtj=gtsub.add_parser("reject"); gtj.add_argument("approval_id"); gtj.add_argument("--note", default=""); common(gtj); gtj.set_defaults(fn=cmd_gate)
+    gta=gtsub.add_parser("approve", help="not available: gates are approved in the app"); gta.add_argument("approval_id"); gta.add_argument("--note", default=""); common(gta); gta.set_defaults(fn=cmd_gate)
+    gtj=gtsub.add_parser("reject", help="not available: gates are rejected in the app"); gtj.add_argument("approval_id"); gtj.add_argument("--note", default=""); common(gtj); gtj.set_defaults(fn=cmd_gate)
     pb=sub.add_parser("priority", help="global cross-board Priority Board (life goals, forced ranking, pinned tickets)"); pbsub=pb.add_subparsers(dest="priority_cmd", required=True)
     pbl=pbsub.add_parser("list", help="list North Star goals and ranked priorities"); pbl.add_argument("--format", choices=["text","json"], default="text"); pbl.set_defaults(fn=cmd_priority)
     pba=pbsub.add_parser("add", help="add a freeform life/personal priority"); pba.add_argument("title"); pba.add_argument("--note"); pba.add_argument("--goal", help="optional North Star goal ID"); pba.add_argument("--top", action="store_true", help="insert at #1"); pba.set_defaults(fn=cmd_priority)

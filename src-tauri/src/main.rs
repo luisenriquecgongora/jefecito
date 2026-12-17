@@ -510,6 +510,11 @@ async fn explain_selection(selection: String, context: String, task_title: Strin
 
 /// Switches board features off/on and records the preset the board was set up from.
 #[tauri::command]
+async fn set_project_hidden(id: String, hidden: bool) -> Result<Option<Project>, ApiError> {
+    run_blocking(move || db::set_project_hidden(&id, hidden).map_err(Into::into)).await
+}
+
+#[tauri::command]
 async fn set_project_board(id: String, preset: String, disabled_features: Vec<String>) -> Result<Option<Project>, ApiError> {
     run_blocking(move || db::set_project_board(&id, &preset, &disabled_features).map_err(Into::into)).await
 }
@@ -888,6 +893,7 @@ fn main() {
             harness_handoff,
             set_project_terminal_preview,
             set_project_board,
+            set_project_hidden,
             list_task_screens,
             add_task_screen_file,
             add_task_screen_data,

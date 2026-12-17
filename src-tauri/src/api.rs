@@ -147,6 +147,11 @@ fn handle(mut req: tiny_http::Request, token: &str) {
         (Method::Post, ["api","projects", id, "deployments", "sync"]) => match crate::deploy::sync_github(id) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e})) },
         (Method::Get, ["api","projects", id, "matrix"]) => match crate::workspace::project_matrix(id) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e})) },
         (Method::Get, ["api","tasks", id, "trace"]) => match crate::workspace::ticket_trace(id) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e})) },
+        (Method::Post, ["api","projects", id, "hidden"]) => {
+            let body = read_body(&mut req);
+            let hidden = body.get("hidden").and_then(|v|v.as_bool()).unwrap_or(true);
+            match db::set_project_hidden(id, hidden) { Ok(Some(v))=>json_resp(200,json!(v)), Ok(None)=>not_found(), Err(e)=>json_resp(500,json!({"error":e.to_string()})) }
+        }
         (Method::Post, ["api","projects", id, "rename"]) => {
             let body = read_body(&mut req);
             let name = body.get("name").and_then(|v|v.as_str()).unwrap_or("");

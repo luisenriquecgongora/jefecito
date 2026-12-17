@@ -42,6 +42,10 @@ interface OfficeViewProps {
   onOpenTicketTerminal: (taskId: string) => void;
   onOpenTaskTab?: (taskId: string, tab: DetailTab) => void;
   onPreviewScreens?: (taskId: string, title: string) => void;
+  /** Basement: the Trash room opens the Trash panel. */
+  onOpenTrash?: () => void;
+  /** Basement: the Underground shows or hides the hidden boards. */
+  onToggleUnderground?: () => void;
 }
 
 /** Tiny cached thumbnail loader for the 3D worker hover card when a ticket has screenshots. */
@@ -92,6 +96,8 @@ export default function OfficeView({
   onOpenTicketTerminal,
   onOpenTaskTab,
   onPreviewScreens,
+  onOpenTrash,
+  onToggleUnderground,
 }: OfficeViewProps) {
   const officeHostRef = useRef<HTMLDivElement>(null);
   const ctrlRef = useRef<OfficeSceneController | null>(null);
@@ -224,8 +230,8 @@ export default function OfficeView({
     );
   }, [factoryFloorsByProject]);
 
-  const callbacksRef = useRef({ onSelectProject, onOpenTicketTerminal, onOpenTaskTab, onPreviewScreens });
-  callbacksRef.current = { onSelectProject, onOpenTicketTerminal, onOpenTaskTab, onPreviewScreens };
+  const callbacksRef = useRef({ onSelectProject, onOpenTicketTerminal, onOpenTaskTab, onPreviewScreens, onOpenTrash, onToggleUnderground });
+  callbacksRef.current = { onSelectProject, onOpenTicketTerminal, onOpenTaskTab, onPreviewScreens, onOpenTrash, onToggleUnderground };
 
   const handleBubbleClick = (desk: OfficeDesk) => {
     const n = desk.notification;
@@ -274,6 +280,10 @@ export default function OfficeView({
             }
           },
           onClickBelt: (projectId: string, repo: string) => setBranchTree({ projectId, repo }),
+          onClickBasement: room => {
+            if (room === "trash") callbacksRef.current.onOpenTrash?.();
+            else if (room === "underground") callbacksRef.current.onToggleUnderground?.();
+          },
           loadScreenImage: (screenId: string) => api.readTaskScreen(screenId),
         },
         theme,
@@ -288,6 +298,15 @@ export default function OfficeView({
       setWebglError(String(e?.message || e || "Canvas unavailable"));
       return undefined;
     }
+  }, []);
+
+  // Server room lights and basement counts: cheap local checks, refreshed every 10 seconds.
+  useEffect(() => {
+    let live = true;
+    const tick = () => api.systemHealth().then(h => { if (live) ctrlRef.current?.setBasement(h); }).catch(() => {});
+    tick();
+    const id = window.setInterval(tick, 10_000);
+    return () => { live = false; window.clearInterval(id); };
   }, []);
 
   useEffect(() => {

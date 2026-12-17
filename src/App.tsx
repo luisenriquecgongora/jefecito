@@ -1875,6 +1875,8 @@ export default function App() {
             {officeOpen ? (
               <Suspense fallback={<div className="board-loading muted" style={{padding:20}}>Opening 3D voxel office…</div>}>
                 <OfficeView
+                  onOpenTrash={() => setShowTrash(true)}
+                  onToggleUnderground={() => setShowUnderground(v => !v)}
                   projects={navProjects}
                   activeProjectId={activeProjectId}
                   activeProjectTasks={projectTasks}

@@ -120,6 +120,12 @@ export const api = {
     invoke<import("./types").Project | null>("set_project_curiosity", { id, enabled, topics, budget }),
   curiosityToday: (projectId: string) => invoke<import("./outside").CuriosityToday | null>("curiosity_today", { projectId }),
   /** The hidden ticket behind a board column's terminal (created the first time). */
+  listPeriods: () => invoke<import("./types").PlanPeriod[]>("list_periods"),
+  createPeriod: (input: import("./types").PeriodInput) => invoke<import("./types").PlanPeriod>("create_period", { input }),
+  updatePeriod: (id: string, input: import("./types").PeriodInput) => invoke<import("./types").PlanPeriod | null>("update_period", { id, input }),
+  deletePeriod: (id: string) => invoke<boolean>("delete_period", { id }),
+  setPeriodLink: (periodId: string, kind: "goal" | "task", itemId: string, on: boolean) =>
+    invoke<import("./types").PlanPeriod | null>("set_period_link", { periodId, kind, itemId, on }),
   columnTicket: (projectId: string, statusKey: string) => invoke<import("./types").Task>("column_ticket", { projectId, statusKey }),
   listColumnTerminals: (projectId: string) => invoke<{ statusKey: string; taskId: string }[]>("list_column_terminals", { projectId }),
   /** A person accepts an agent's research proposal: it becomes an ordinary task. */

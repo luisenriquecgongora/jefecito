@@ -513,6 +513,31 @@ async fn explain_selection(selection: String, context: String, task_title: Strin
 
 /// Switches board features off/on and records the preset the board was set up from.
 #[tauri::command]
+async fn list_periods() -> Result<Vec<db::PlanPeriod>, ApiError> {
+    run_blocking(|| db::list_periods().map_err(Into::into)).await
+}
+
+#[tauri::command]
+async fn create_period(input: db::PeriodInput) -> Result<db::PlanPeriod, ApiError> {
+    run_blocking(move || db::create_period(&input).map_err(|e| ApiError { message: e })).await
+}
+
+#[tauri::command]
+async fn update_period(id: String, input: db::PeriodInput) -> Result<Option<db::PlanPeriod>, ApiError> {
+    run_blocking(move || db::update_period(&id, &input).map_err(|e| ApiError { message: e })).await
+}
+
+#[tauri::command]
+async fn delete_period(id: String) -> Result<bool, ApiError> {
+    run_blocking(move || db::delete_period(&id).map_err(Into::into)).await
+}
+
+#[tauri::command]
+async fn set_period_link(period_id: String, kind: String, item_id: String, on: bool) -> Result<Option<db::PlanPeriod>, ApiError> {
+    run_blocking(move || db::set_period_link(&period_id, &kind, &item_id, on).map_err(|e| ApiError { message: e })).await
+}
+
+#[tauri::command]
 async fn column_ticket(project_id: String, status_key: String) -> Result<Task, ApiError> {
     run_blocking(move || db::column_ticket(&project_id, &status_key, "user").map_err(|e| ApiError { message: e })).await
 }
@@ -942,6 +967,11 @@ fn main() {
             set_project_hidden,
             set_project_curiosity,
             column_ticket,
+            list_periods,
+            create_period,
+            update_period,
+            delete_period,
+            set_period_link,
             list_column_terminals,
             curiosity_today,
             accept_proposal,

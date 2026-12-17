@@ -433,6 +433,28 @@ export interface PriorityItem {
   updatedAt: string;
 }
 
+/** A period on the program calendar (db::PlanPeriod): these goals and tickets, from start to end (inclusive). */
+export interface PlanPeriod {
+  id: string;
+  title: string;
+  startDate: string;
+  endDate: string;
+  color: string;
+  note: string;
+  goalIds: string[];
+  taskIds: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PeriodInput {
+  title: string;
+  startDate: string;
+  endDate: string;
+  color?: string | null;
+  note?: string | null;
+}
+
 export interface PriorityBoardData {
   goals: PriorityGoal[];
   items: PriorityItem[];

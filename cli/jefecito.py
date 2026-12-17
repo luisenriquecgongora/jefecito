@@ -1129,6 +1129,17 @@ def cmd_project(args):
         if not r: print(json.dumps({"error":"not_found"})); return
         ts=now(); conn.execute("INSERT OR IGNORE INTO project_paths(project_id,path,created_at) VALUES(?,?,?)",(r["id"],args.path,ts)); conn.commit()
         print(json.dumps({"ok":True,"project_id":r["id"],"path":args.path}))
+    elif args.project_cmd in ("hide","unhide"):
+        # Underground: a hidden board leaves the app's tabs, switcher and HQ tower until shown. Tickets are untouched.
+        r=conn.execute("SELECT id FROM projects WHERE id=? OR LOWER(name)=LOWER(?)",(args.id,args.id)).fetchone()
+        if not r: print(json.dumps({"error":"not_found"})); return
+        hidden = args.project_cmd=="hide"
+        api=api_request("POST", f"/api/projects/{urllib.request.quote(r['id'])}/hidden", {"hidden": hidden})
+        if api is None:
+            if not any(c[1]=="hidden" for c in conn.execute("PRAGMA table_info(projects)").fetchall()):
+                conn.execute("ALTER TABLE projects ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0")
+            conn.execute("UPDATE projects SET hidden=?, updated_at=? WHERE id=?",(int(hidden),now(),r["id"])); conn.commit()
+        print(json.dumps({"ok":True,"project_id":r["id"],"hidden":hidden}))
 
 def ensure_priority_tables(conn):
     conn.executescript("""
@@ -1355,6 +1366,8 @@ def main():
     prx=prsub.add_parser("prefix"); prx.add_argument("id"); prx.add_argument("prefix"); prx.set_defaults(fn=cmd_project)
     pro=prsub.add_parser("open"); pro.add_argument("id"); pro.set_defaults(fn=cmd_project)
     prc=prsub.add_parser("current"); prc.set_defaults(fn=cmd_project)
+    prh=prsub.add_parser("hide", help="move a board to the Underground (hidden from tabs, switcher and HQ tower)"); prh.add_argument("id"); prh.set_defaults(fn=cmd_project)
+    pru=prsub.add_parser("unhide", help="bring a board back up from the Underground"); pru.add_argument("id"); pru.set_defaults(fn=cmd_project)
     prp=prsub.add_parser("path-add"); prp.add_argument("id"); prp.add_argument("path"); prp.set_defaults(fn=cmd_project)
     prr=prsub.add_parser("repos", help="repos in the project (needs the app running)"); prr.add_argument("id"); prr.add_argument("--format", choices=["json","text"], default="text"); prr.set_defaults(fn=cmd_project_repos)
     prg=prsub.add_parser("graph", help="one repo's commit history with ticket IDs (needs the app running)"); prg.add_argument("id"); prg.add_argument("--repo"); prg.add_argument("--limit", type=int, default=100); prg.add_argument("--all", action="store_true", help="every branch, not only stage and ticket branches"); prg.add_argument("--format", choices=["json","text"], default="text"); prg.set_defaults(fn=cmd_project_graph)

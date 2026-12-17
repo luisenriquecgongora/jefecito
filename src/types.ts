@@ -15,6 +15,8 @@ export interface ProjectStatus {
 export interface Project {
   id: string;
   name: string;
+  /** Underground board: hidden from tabs, switcher and HQ tower until Underground is shown. */
+  hidden?: boolean;
   description: string;
   ticketPrefix: string;
   workflowPolicy: string;

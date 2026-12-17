@@ -1884,3 +1884,9 @@ button.pr-chip:hover { filter: brightness(.95); text-decoration: underline; }
 .trash-list { list-style: none; margin: 8px 0; padding: 0 16px 12px; display: flex; flex-direction: column; gap: 4px; }
 .trash-list li { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--radius); font-size: 12px; }
 .trash-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Underground: private boards, hidden from the default view */
+.project-tab.underground { background: repeating-linear-gradient(135deg, transparent 0 6px, rgba(120, 85, 50, 0.10) 6px 8px); font-style: italic; }
+.project-tab.underground::before { content: "⛏"; margin-right: 4px; font-style: normal; opacity: 0.75; }
+.underground-toggle { margin-left: 4px; padding: 2px 8px; border: 1px dashed var(--border-strong); border-radius: 6px; background: transparent; color: var(--muted); font-size: 12px; cursor: pointer; }
+.underground-toggle.on { border-style: solid; color: #92400E; background: rgba(180, 83, 9, 0.10); }

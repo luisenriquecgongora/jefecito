@@ -50,6 +50,8 @@ pub struct Project {
     pub disabled_features: Vec<String>,
     /// The preset this board was last set up from ("" = none).
     pub board_preset: String,
+    /// Underground board: left out of the tabs, switcher and HQ tower until "Underground" is shown.
+    pub hidden: bool,
     pub protected_branches: String,
     pub created_at: String,
     pub updated_at: String,
@@ -911,6 +913,7 @@ fn init(conn: &Connection) -> SqlResult<()> {
     for (col, ddl) in [
         ("disabled_features", "ALTER TABLE projects ADD COLUMN disabled_features TEXT NOT NULL DEFAULT ''"),
         ("board_preset", "ALTER TABLE projects ADD COLUMN board_preset TEXT NOT NULL DEFAULT ''"),
+        ("hidden", "ALTER TABLE projects ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0"),
     ] {
         let has: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('projects') WHERE name=?1", params![col], |r| r.get(0)).unwrap_or(0);
         if has == 0 {
@@ -2878,6 +2881,7 @@ pub fn list_projects() -> SqlResult<Vec<Project>> {
         let terminal_preview_lines = r.get::<_, i64>("terminal_preview_lines").unwrap_or(3);
         let disabled_features = parse_features(&r.get::<_, String>("disabled_features").unwrap_or_default());
         let board_preset = r.get::<_, String>("board_preset").unwrap_or_default();
+        let hidden = r.get::<_, i64>("hidden").unwrap_or(0) != 0;
         let protected_branches = r.get::<_, String>("protected_branches").unwrap_or_else(|_| "main,master,prod".into());
         Ok((
             r.get::<_, String>("id")?,
@@ -2886,7 +2890,7 @@ pub fn list_projects() -> SqlResult<Vec<Project>> {
             prefix,
             workflow_policy,
             workflow_mode,
-            (dev_branch, terminal_preview_lines, disabled_features, board_preset),
+            (dev_branch, terminal_preview_lines, disabled_features, board_preset, hidden),
             protected_branches,
             r.get::<_, String>("created_at")?,
             r.get::<_, String>("updated_at")?,
@@ -2895,12 +2899,22 @@ pub fn list_projects() -> SqlResult<Vec<Project>> {
     })?;
     let mut out = vec![];
     for row in rows {
-        let (id,name,description,ticket_prefix,workflow_policy,workflow_mode,(dev_branch,terminal_preview_lines,disabled_features,board_preset),protected_branches,created_at,updated_at,last_opened_at) = row?;
+        let (id,name,description,ticket_prefix,workflow_policy,workflow_mode,(dev_branch,terminal_preview_lines,disabled_features,board_preset,hidden),protected_branches,created_at,updated_at,last_opened_at) = row?;
         let (primary_path, paths) = project_paths(&conn, &id)?;
         let statuses = project_statuses(&conn, &id)?;
-        out.push(Project { id, name, description, ticket_prefix, workflow_policy, workflow_mode, dev_branch, terminal_preview_lines, disabled_features, board_preset, protected_branches, created_at, updated_at, last_opened_at, primary_path, paths, statuses });
+        out.push(Project { id, name, description, ticket_prefix, workflow_policy, workflow_mode, dev_branch, terminal_preview_lines, disabled_features, board_preset, hidden, protected_branches, created_at, updated_at, last_opened_at, primary_path, paths, statuses });
     }
     Ok(out)
+}
+
+/// Sends a board to the Underground (hidden) or brings it back up. Its tickets are untouched.
+pub fn set_project_hidden(id: &str, hidden: bool) -> SqlResult<Option<Project>> {
+    let conn = open()?;
+    let changed = conn.execute("UPDATE projects SET hidden=?1, updated_at=?2 WHERE id=?3", params![hidden as i64, now(), id])?;
+    if changed == 0 {
+        return Ok(None);
+    }
+    Ok(list_projects()?.into_iter().find(|p| p.id == id))
 }
 
 pub fn reorder_projects(project_ids: &[String]) -> SqlResult<Vec<Project>> {
@@ -3816,6 +3830,18 @@ mod tests {
             .expect("move")
             .expect("task exists");
             assert_eq!(moved.board_position, 0, "moving to a new column clears the old column index");
+        });
+    }
+
+    #[test]
+    fn boards_go_underground_and_come_back_up() {
+        with_temp_db("underground", || {
+            let p = create_project(ProjectInput { name: "Secret".into(), description: None, paths: None, ticket_prefix: None }).expect("project");
+            assert!(!p.hidden, "new boards are visible");
+            assert!(set_project_hidden(&p.id, true).expect("hide").expect("exists").hidden);
+            assert!(list_projects().expect("list").iter().find(|x| x.id == p.id).expect("still listed").hidden, "hidden boards stay in the data");
+            assert!(!set_project_hidden(&p.id, false).expect("show").expect("exists").hidden);
+            assert!(set_project_hidden("PRJ-NOPE", true).expect("missing").is_none());
         });
     }
 

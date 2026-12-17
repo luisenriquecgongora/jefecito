@@ -9,6 +9,7 @@ import {
 } from "./factoryScene";
 import { factoryJoinLayout, FACTORY_CORRIDOR_W, pointInPolygon, ticketColor, type FactoryCrate, type FactoryFloor } from "./factoryState";
 import { drawBox, fillPoly } from "./isoDraw";
+import { outsideLayout, type OutsideLayout, type Parcel, type SkillLike } from "./outside";
 import { BASEMENT_DROP, basementLabel, basementLayout, serverLights, trashPiles, type BasementRoomKind, type SystemHealth } from "./basement";
 import {
   computeFitCamera,
@@ -67,6 +68,20 @@ function hashPhase(s: string): number {
  * Zero external dependencies, zero WebGL contexts, capped at 12 FPS, auto-pauses when
  * hidden, and cleanly supports both single-floor Board view and multi-floor HQ Building view.
  */
+/** Data for the street outside (shaped by outside.ts in OfficeView). */
+export interface OutsideData {
+  parcels: Parcel[];
+  openPrs: number;
+  delivered: number;
+  officers: number;
+  gates: number;
+  dependabot: number | null;
+  secrets: number | null;
+  classrooms: SkillLike[];
+  /** Skill name -> ticket ids whose agent is using it right now. */
+  students: Record<string, string[]>;
+}
+
 export class OfficeSceneController implements OfficeRenderer {
   private container: HTMLElement;
   private callbacks: OfficeSceneCallbacks;
@@ -100,6 +115,7 @@ export class OfficeSceneController implements OfficeRenderer {
   private beltHits: BeltHit[] = [];
   private basementHits: Array<{ kind: BasementRoomKind; poly: { x: number; y: number }[] }> = [];
   private basementHealth: SystemHealth | null = null;
+  private outside: OutsideData | null = null;
   /** Workers currently walking into the Factory wing — deferred until after the Factory slab & belts render! */
   private deferredFactoryWalkers: Array<{ desk: OfficeDesk; floor: OfficeFloor }> = [];
   private lastReportedCrateId: string | null = null;
@@ -253,6 +269,12 @@ export class OfficeSceneController implements OfficeRenderer {
   }
 
   /** Attaches or updates per-floor Multi-Repo Factory Production Lines wings across single-floor & HQ Building views. */
+  /** What the buildings across the street show: PR parcels, police desk and alerts, skill classrooms. */
+  public setOutside(data: OutsideData | null) {
+    this.outside = data;
+    this.dirty = true;
+  }
+
   /** Live numbers for the basement: server room lights, Trash and Underground counts. */
   public setBasement(health: SystemHealth | null) {
     this.basementHealth = health;
@@ -428,11 +450,163 @@ export class OfficeSceneController implements OfficeRenderer {
     for (const tag of tags) this.drawBasementTag(tag.text, tag.x, tag.y, tag.alert);
   }
 
-  private drawBasementTag(text: string, x: number, y: number, alert: boolean) {
+  /**
+   * Outside the building (see outside.ts): grass, a street with pavements and trees, and across it
+   * the University (a classroom per skill), the Police station (officers for waiting gates, the
+   * alert board), the Post office (a parcel per open PR, a van with today's deliveries) and the Park.
+   */
+  private drawOutside(floor: OfficeFloor, t: number) {
+    const ctx = this.ctx;
+    const cam = this.cam;
+    const dark = this.dark;
+    const y = floor.y;
+    const L = this.outsideFor(floor);
+    const data = this.outside;
+    const detailed = cam.scale >= 14;
+    const outline = dark ? "rgba(0,0,0,0.38)" : "rgba(31,35,40,0.16)";
+    const grass = dark ? "#16261C" : "#A7C98B";
+    const x0 = L.road.x0 - L.pavementW - 0.8;
+    const x1 = L.maxX;
+    const depth = L.z1 - L.z0;
+
+    drawBox(ctx, cam, (x0 + x1) / 2, y - 0.36, 0, x1 - x0, 0.34, depth, grass, outline);
+    const pave = dark ? "#2A303B" : "#D4D0C8";
+    drawBox(ctx, cam, L.road.x0 - L.pavementW / 2, y - 0.02, 0, L.pavementW, 0.04, depth, pave, outline);
+    drawBox(ctx, cam, L.road.x1 + L.pavementW / 2, y - 0.02, 0, L.pavementW, 0.04, depth, pave, outline);
+    drawBox(ctx, cam, (L.road.x0 + L.road.x1) / 2, y - 0.04, 0, L.road.x1 - L.road.x0, 0.04, depth, dark ? "#111318" : "#4B5563", outline);
+    if (detailed) {
+      const mid = (L.road.x0 + L.road.x1) / 2;
+      for (let z = L.z0 + 0.6; z < L.z1 - 0.6; z += 1.4) drawBox(ctx, cam, mid, y, z, 0.1, 0.01, 0.7, "#FACC15");
+      for (let z = L.z0 + 1.0; z < L.z1 - 0.5; z += 3.0) this.drawTree(L.road.x0 - L.pavementW / 2, y, z, 0.9);
+    }
+
+    const tags: Array<{ text: string; x: number; y: number; alert: boolean }> = [];
+    const wallLight = dark ? "#2B3343" : "#EDE7DC";
+    for (const lot of L.lots) {
+      const cx = (lot.x0 + lot.x1) / 2;
+      const cz = (lot.z0 + lot.z1) / 2;
+      const lw = lot.x1 - lot.x0;
+      const ld = lot.z1 - lot.z0;
+      if (lot.kind === "park") {
+        drawBox(ctx, cam, cx, y - 0.01, cz, lw, 0.02, ld, dark ? "#1A3324" : "#86B86B", outline);
+        if (detailed) {
+          drawBox(ctx, cam, cx, y + 0.01, cz, 0.7, 0.01, ld - 0.4, dark ? "#3B3226" : "#D6C29A");
+          this.drawTree(lot.x0 + 0.7, y, lot.z0 + 0.7, 1.1);
+          this.drawTree(lot.x1 - 0.7, y, lot.z0 + 0.9, 1.0);
+          this.drawTree(lot.x1 - 0.8, y, lot.z1 - 0.8, 1.2);
+          drawBox(ctx, cam, lot.x0 + 0.9, y, lot.z1 - 0.9, 0.9, 0.3, 0.35, "#92400E", outline);
+        }
+        tags.push({ text: "🌳 Park", ...this.tagAt(lot.x1 + 0.3, y, cz), alert: false });
+        continue;
+      }
+      // Cutaway building: a tall wall on the street side with a coloured trim; the back wall stays
+      // low (except for the back-most building) so it never hides the building behind it.
+      const trim = lot.kind === "police" ? "#1D4ED8" : lot.kind === "post" ? "#DC2626" : "#7C3AED";
+      const backH = lot.z0 <= L.z0 + 0.01 ? 1.9 : 0.5;
+      drawBox(ctx, cam, cx, y - 0.02, cz, lw, 0.1, ld, dark ? "#1F2531" : "#E5DED1", outline);
+      drawBox(ctx, cam, cx, y, lot.z0 + 0.1, lw, backH, 0.2, wallLight, outline);
+      drawBox(ctx, cam, lot.x0 + 0.1, y, cz, 0.2, 1.9, ld, wallLight, outline);
+      drawBox(ctx, cam, lot.x0 + 0.1, y + 1.9, cz, 0.26, 0.22, ld, trim, outline);
+
+      if (lot.kind === "university") {
+        const rooms = data?.classrooms ?? [];
+        const cols = 2;
+        const rows = Math.max(1, Math.ceil(rooms.length / cols));
+        const cellW = (lw - 0.4) / cols;
+        const cellD = (ld - 0.4) / rows;
+        rooms.forEach((skill, i) => {
+          const rx = lot.x0 + 0.3 + cellW * (i % cols) + cellW / 2;
+          const rz = lot.z0 + 0.3 + cellD * Math.floor(i / cols) + cellD / 2;
+          const students = data?.students[skill.name] ?? [];
+          drawBox(ctx, cam, rx, y + 0.04, rz, cellW - 0.25, 0.02, cellD - 0.25, students.length ? (dark ? "#4C1D95" : "#DDD6FE") : (dark ? "#2E2A44" : "#F1EEF9"), outline);
+          if (detailed) {
+            drawBox(ctx, cam, rx - cellW / 2 + 0.3, y + 0.5, rz, 0.05, 0.5, Math.min(0.9, cellD - 0.5), "#14532D", outline);
+            students.slice(0, 3).forEach((taskId, k) => this.drawMiniPerson(rx + 0.1 + k * 0.35, y + 0.05, rz + 0.1, ticketColor(taskId), null));
+            const p = isoProject(rx, y + 0.08, rz + cellD / 2 - 0.15, cam);
+            ctx.save();
+            ctx.font = `600 ${Math.max(8, Math.min(11, Math.round(cam.scale * 0.3)))}px monospace`;
+            ctx.textAlign = "center";
+            ctx.fillStyle = dark ? "#E9D5FF" : "#4C1D95";
+            ctx.fillText(skill.name.length > 16 ? `${skill.name.slice(0, 15)}…` : skill.name, p.x, p.y);
+            ctx.restore();
+          }
+        });
+        const busy = Object.values(data?.students ?? {}).reduce((n, l) => n + l.length, 0);
+        tags.push({ text: `🎓 University · ${rooms.length} skill${rooms.length === 1 ? "" : "s"}${busy ? ` · ${busy} in class` : ""}`, ...this.tagAt(lot.x1 + 0.3, y, cz), alert: false });
+      } else if (lot.kind === "police") {
+        if (detailed) {
+          drawBox(ctx, cam, cx + 0.4, y, cz + 0.4, 0.5, 0.8, ld * 0.6, dark ? "#1E3A8A" : "#93C5FD", outline);
+          for (let i = 0; i < (data?.officers ?? 0); i++) this.drawMiniPerson(cx - 0.3, y, lot.z0 + 0.8 + i * 0.6, "#1E3A8A", "#0F172A");
+          const known = (data?.dependabot ?? 0) + (data?.secrets ?? 0);
+          drawBox(ctx, cam, lot.x0 + 0.24, y + 0.9, cz, 0.04, 0.7, Math.min(1.6, ld - 0.6), known ? "#FEE2E2" : "#F8FAFC", outline);
+          if (known > 0 || (data?.gates ?? 0) > 0) {
+            const blue = Math.floor(t * 3) % 2 === 0;
+            drawBox(ctx, cam, lot.x0 + 0.1, y + 2.12, cz - 0.3, 0.22, 0.14, 0.22, blue ? "#3B82F6" : "#1E3A8A");
+            drawBox(ctx, cam, lot.x0 + 0.1, y + 2.12, cz + 0.3, 0.22, 0.14, 0.22, blue ? "#7F1D1D" : "#EF4444");
+          }
+        }
+        const fmt = (n: number | null) => (n === null ? "?" : String(n));
+        const alerts = data ? ` · deps ${fmt(data.dependabot)} · secrets ${fmt(data.secrets)}` : "";
+        const gates = data?.gates ? ` · ${data.gates} gate${data.gates === 1 ? "" : "s"} waiting` : "";
+        tags.push({ text: `🚓 Police${gates}${alerts}`, ...this.tagAt(lot.x1 + 0.3, y, cz), alert: Boolean(data && ((data.dependabot ?? 0) + (data.secrets ?? 0) > 0)) });
+      } else {
+        const parcels = data?.parcels ?? [];
+        if (detailed) {
+          drawBox(ctx, cam, cx - 0.4, y, cz, 0.5, 0.75, ld * 0.7, dark ? "#7F1D1D" : "#FCA5A5", outline);
+          const tone: Record<string, string> = { failing: "#EF4444", running: "#F59E0B", passing: "#22C55E", none: "#A8A29E" };
+          parcels.forEach((pc, i) => {
+            const px = cx - 0.55 + (i % 3) * 0.22;
+            const pz = lot.z0 + 0.6 + Math.floor(i / 3) * 0.3;
+            drawBox(ctx, cam, px, y + 0.75, pz, 0.2, pc.draft ? 0.12 : 0.18, 0.2, tone[pc.tone], outline, pc.draft ? 0.6 : 1);
+          });
+          // The van out front carries today's deliveries (merged PRs).
+          const vx = L.road.x1 - 0.55;
+          const vz = cz;
+          drawBox(ctx, cam, vx, y, vz, 0.8, 0.7, 1.4, "#F8FAFC", outline);
+          drawBox(ctx, cam, vx, y + 0.7, vz - 0.2, 0.8, 0.04, 0.9, "#DC2626");
+          for (let i = 0; i < Math.min(6, data?.delivered ?? 0); i++) drawBox(ctx, cam, vx - 0.18 + (i % 2) * 0.36, y + 0.74 + Math.floor(i / 2) * 0.18, vz - 0.3, 0.3, 0.16, 0.3, "#B45309", outline);
+        }
+        const failing = parcels.filter(p => p.tone === "failing").length;
+        const counts = data ? ` · ${data.openPrs} open${failing ? ` · ${failing} failing` : ""}${data.delivered ? ` · ${data.delivered} delivered today` : ""}` : "";
+        tags.push({ text: `📮 Post office${counts}`, ...this.tagAt(lot.x1 + 0.3, y, cz), alert: failing > 0 });
+      }
+    }
+
+    // Pets out in the park (or walking there), over everything outside.
+    if (detailed) {
+      const out = (this.pets.get(floor.projectId) || []).filter(p => p.x > floor.width / 2 + 0.5).sort((a, b) => (a.x + a.z) - (b.x + b.z));
+      for (const pet of out) this.drawPet(pet, y, t);
+    }
+    for (const tag of tags) this.drawBasementTag(tag.text, tag.x, tag.y, tag.alert, "left");
+  }
+
+  private tagAt(x: number, y: number, z: number): { x: number; y: number } {
+    const p = isoProject(x, y, z, this.cam);
+    return { x: p.x, y: p.y };
+  }
+
+  private drawTree(x: number, y: number, z: number, size: number) {
+    const outline = this.dark ? "rgba(0,0,0,0.35)" : "rgba(31,35,40,0.16)";
+    drawBox(this.ctx, this.cam, x, y, z, 0.18 * size, 0.7 * size, 0.18 * size, "#78350F", outline);
+    drawBox(this.ctx, this.cam, x, y + 0.6 * size, z, 0.8 * size, 0.7 * size, 0.8 * size, this.dark ? "#14532D" : "#22C55E", outline);
+    drawBox(this.ctx, this.cam, x, y + 1.25 * size, z, 0.45 * size, 0.35 * size, 0.45 * size, this.dark ? "#166534" : "#4ADE80", outline);
+  }
+
+  /** A small standing figure (students, officers); `hat` draws a cap in that colour. */
+  private drawMiniPerson(x: number, y: number, z: number, body: string, hat: string | null) {
+    const outline = this.dark ? "rgba(0,0,0,0.35)" : "rgba(31,35,40,0.16)";
+    drawBox(this.ctx, this.cam, x, y, z, 0.2, 0.35, 0.16, "#1E293B");
+    drawBox(this.ctx, this.cam, x, y + 0.35, z, 0.3, 0.35, 0.2, body, outline);
+    drawBox(this.ctx, this.cam, x, y + 0.7, z, 0.24, 0.24, 0.24, "#F2C9A0", outline);
+    if (hat) drawBox(this.ctx, this.cam, x, y + 0.94, z, 0.28, 0.08, 0.28, hat);
+  }
+
+  private drawBasementTag(text: string, x0: number, y: number, alert: boolean, align: "center" | "left" = "center") {
     const ctx = this.ctx;
     ctx.save();
     ctx.font = `700 ${Math.max(9, Math.min(12, Math.round(this.cam.scale * 0.36)))}px monospace`;
     const tw = ctx.measureText(text).width + 12;
+    const x = align === "left" ? x0 + tw / 2 : x0;
     ctx.fillStyle = this.dark ? "#0F172A" : "#2D2A26";
     ctx.fillRect(x - tw / 2, y - 8, tw, 16);
     ctx.fillStyle = alert ? "#EF4444" : "#A16207";
@@ -536,7 +710,8 @@ export class OfficeSceneController implements OfficeRenderer {
           })();
 
     const anyFactory = targetFloors.some(f => Boolean(this.factoryFloors[f.projectId]));
-    if (anyFactory && targetFloors.length > 0) {
+    // A single floor always uses this fit: the street outside widens it to the right.
+    if ((anyFactory || mode !== "tower") && targetFloors.length > 0) {
       let minX = Infinity;
       let maxX = -Infinity;
       let maxD = 0;
@@ -546,6 +721,7 @@ export class OfficeSceneController implements OfficeRenderer {
         const fac = this.factoryFloors[f.projectId];
         minX = Math.min(minX, -f.width / 2);
         maxX = Math.max(maxX, fac ? this.factoryOffsetFor(f, fac) + fac.width / 2 : f.width / 2);
+        if (mode !== "tower") maxX = Math.max(maxX, this.outsideFor(f).maxX);
         maxD = Math.max(maxD, f.depth, fac ? fac.depth : 0);
         minY = Math.min(minY, f.y - (mode === "tower" ? 0 : BASEMENT_DROP));
         maxY = Math.max(maxY, f.y + (fac ? 3.8 : 2.8));
@@ -923,7 +1099,8 @@ export class OfficeSceneController implements OfficeRenderer {
     }
 
     // Desks are pre-sorted back-to-front in sync(); pets are drawn in the same back-to-front order.
-    const floorPets = detailed ? [...(this.pets.get(floor.projectId) || [])].sort((a, b) => (a.x + a.z) - (b.x + b.z)) : [];
+    // Pets out in the park (or on their way) are drawn with the outside, after the factory.
+    const floorPets = detailed ? [...(this.pets.get(floor.projectId) || [])].filter(p => p.x <= w / 2 + 0.5).sort((a, b) => (a.x + a.z) - (b.x + b.z)) : [];
     let pi = 0;
     for (const desk of floor.desks) {
       while (pi < floorPets.length && floorPets[pi].x + floorPets[pi].z < desk.x + desk.z) this.drawPet(floorPets[pi++], y, t);
@@ -1626,6 +1803,7 @@ export class OfficeSceneController implements OfficeRenderer {
       for (const fw of this.deferredFactoryWalkers) {
         this.drawDesk(fw.desk, fw.floor, fw.floor.y, this.animTime, detailed, "factory-walker");
       }
+      if (this.mode !== "tower") this.drawOutside(floor, this.animTime);
     }
 
     // In HQ Building mode, animate cloud-to-cloud sky lanes connecting stacked floors' clouds!
@@ -1763,7 +1941,17 @@ export class OfficeSceneController implements OfficeRenderer {
   }
 
   private petRoom(floor: OfficeFloor): PetRoom {
-    return petRoomFor(floor.width, floor.depth, this.dayPhase === "night");
+    const room = petRoomFor(floor.width, floor.depth, this.dayPhase === "night");
+    if (this.mode === "tower") return room;
+    const park = this.outsideFor(floor).lots.find(l => l.kind === "park");
+    return park ? { ...room, park: { x0: park.x0, x1: park.x1, z0: park.z0, z1: park.z1 } } : room;
+  }
+
+  /** The street and lots to the right of a floor (past its factory wing, if any). */
+  private outsideFor(floor: OfficeFloor): OutsideLayout {
+    const fac = this.factoryFloors[floor.projectId];
+    const rightX = fac ? this.factoryOffsetFor(floor, fac) + fac.width / 2 : floor.width / 2;
+    return outsideLayout(rightX, Math.max(floor.depth, fac ? fac.depth : 0), 4.8);
   }
 
   /** What the pets know about each desk on a floor. */

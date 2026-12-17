@@ -1885,6 +1885,16 @@ button.pr-chip:hover { filter: brightness(.95); text-decoration: underline; }
 .trash-list li { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--radius); font-size: 12px; }
 .trash-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+/* Research lab: curiosity switch and proposals */
+.research-form { display: grid; grid-template-columns: auto 1fr; gap: 8px 16px; align-items: center; margin: 10px 16px 0; font-size: 12px; }
+.research-form input[type="checkbox"], .research-form input[type="number"] { width: auto; margin: 0 6px; }
+.research-switch { display: flex; align-items: center; font-weight: 600; white-space: nowrap; }
+.research-budget { display: flex; align-items: center; color: var(--muted); white-space: nowrap; }
+.research-budget input { width: 56px !important; padding: 2px 6px; }
+.research-topics { grid-column: 1 / -1; display: grid; gap: 4px; color: var(--muted); }
+.research-save { grid-column: 1 / -1; display: flex; justify-content: flex-end; }
+.research-sub { margin: 12px 16px 0; font-size: 12px; }
+
 /* Underground: private boards, hidden from the default view */
 .project-tab.underground { background: repeating-linear-gradient(135deg, transparent 0 6px, rgba(120, 85, 50, 0.10) 6px 8px); font-style: italic; }
 .project-tab.underground::before { content: "⛏"; margin-right: 4px; font-style: normal; opacity: 0.75; }

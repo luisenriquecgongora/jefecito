@@ -5,7 +5,7 @@ import type { HoverCrateInfo } from "./factoryScene";
 import { buildFactoryFloor, FactoryFloor } from "./factoryState";
 import { PERSONA_MODE_KEY, PersonaStyleMode } from "./officePersonas";
 import { HoverDeskInfo, OfficeSceneController } from "./officeScene";
-import { classrooms, policeStation, postOffice, skillInUse, type PrLike, type RepoAlertsLike, type SkillLike } from "./outside";
+import { classrooms, policeStation, postOffice, researchLab, skillInUse, type CuriosityToday, type PrLike, type RepoAlertsLike, type SkillLike } from "./outside";
 import {
   buildFloor,
   buildOfficeTower,
@@ -43,6 +43,11 @@ interface OfficeViewProps {
   onOpenTicketTerminal: (taskId: string) => void;
   onOpenTaskTab?: (taskId: string, tab: DetailTab) => void;
   onPreviewScreens?: (taskId: string, title: string) => void;
+  /** Outside: the Research lab opens the curiosity switch and proposals. */
+  onOpenResearch?: () => void;
+  /** Outside: proposals waiting for a person, and the board's switch (to refresh the lab when it flips). */
+  proposalsWaiting?: number;
+  curiosityEnabled?: boolean;
   /** Outside: each ticket's pull request (post office parcels). */
   ticketPrs?: Record<string, PrLike>;
   /** Outside: approval gates waiting on this board (officers at the police desk). */
@@ -105,6 +110,9 @@ export default function OfficeView({
   onToggleUnderground,
   ticketPrs,
   pendingGates = 0,
+  onOpenResearch,
+  proposalsWaiting = 0,
+  curiosityEnabled = false,
 }: OfficeViewProps) {
   const officeHostRef = useRef<HTMLDivElement>(null);
   const ctrlRef = useRef<OfficeSceneController | null>(null);
@@ -237,8 +245,8 @@ export default function OfficeView({
     );
   }, [factoryFloorsByProject]);
 
-  const callbacksRef = useRef({ onSelectProject, onOpenTicketTerminal, onOpenTaskTab, onPreviewScreens, onOpenTrash, onToggleUnderground });
-  callbacksRef.current = { onSelectProject, onOpenTicketTerminal, onOpenTaskTab, onPreviewScreens, onOpenTrash, onToggleUnderground };
+  const callbacksRef = useRef({ onSelectProject, onOpenTicketTerminal, onOpenTaskTab, onPreviewScreens, onOpenTrash, onToggleUnderground, onOpenResearch });
+  callbacksRef.current = { onSelectProject, onOpenTicketTerminal, onOpenTaskTab, onPreviewScreens, onOpenTrash, onToggleUnderground, onOpenResearch };
 
   const handleBubbleClick = (desk: OfficeDesk) => {
     const n = desk.notification;
@@ -290,6 +298,7 @@ export default function OfficeView({
           onClickBasement: room => {
             if (room === "trash") callbacksRef.current.onOpenTrash?.();
             else if (room === "underground") callbacksRef.current.onToggleUnderground?.();
+            else if (room === "lab") callbacksRef.current.onOpenResearch?.();
           },
           loadScreenImage: (screenId: string) => api.readTaskScreen(screenId),
         },
@@ -310,6 +319,15 @@ export default function OfficeView({
   // Outside: skills (classrooms) per board, security alerts (police board, cached 10 min by the backend).
   const [skills, setSkills] = useState<SkillLike[]>([]);
   const [alerts, setAlerts] = useState<RepoAlertsLike[] | null>(null);
+  const [curiosity, setCuriosity] = useState<CuriosityToday | null>(null);
+  useEffect(() => {
+    let live = true;
+    if (!activeProjectId) { setCuriosity(null); return undefined; }
+    const load = () => api.curiosityToday(activeProjectId).then(v => { if (live) setCuriosity(v); }).catch(() => {});
+    load();
+    const id = window.setInterval(load, 60_000);
+    return () => { live = false; window.clearInterval(id); };
+  }, [activeProjectId, curiosityEnabled, proposalsWaiting]);
   useEffect(() => {
     let live = true;
     setSkills([]);
@@ -339,8 +357,9 @@ export default function OfficeView({
       secrets: police.secrets,
       classrooms: classrooms(skills, new Set(Object.keys(students))),
       students,
+      research: researchLab(curiosity, proposalsWaiting),
     });
-  }, [terminalTails, skills, alerts, ticketPrs, pendingGates]);
+  }, [terminalTails, skills, alerts, ticketPrs, pendingGates, curiosity, proposalsWaiting]);
 
   // Server room lights and basement counts: cheap local checks, refreshed every 10 seconds.
   useEffect(() => {

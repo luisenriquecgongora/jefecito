@@ -38,6 +38,7 @@ const OfficeView = lazy(() => import("./OfficeView"));
 import { GraphMode, GraphView } from "./GraphView";
 import { EpicPanel } from "./EpicPanel";
 import { StepsPanel } from "./StepsPanel";
+import { ResearchPanel } from "./ResearchPanel";
 import { TrashPanel } from "./TrashPanel";
 import { SHOW_UNDERGROUND_KEY, shownProjects, undergroundCount } from "./underground";
 import { stepChip } from "./stepsState";
@@ -156,6 +157,7 @@ export default function App() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string>("");
   const [showTrash, setShowTrash] = useState(false);
+  const [showResearch, setShowResearch] = useState(false);
   const [showUnderground, setShowUnderground] = useState(() => readLocal(SHOW_UNDERGROUND_KEY) === "1");
   useEffect(() => { writeLocal(SHOW_UNDERGROUND_KEY, showUnderground ? "1" : null); }, [showUnderground]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -1876,6 +1878,9 @@ export default function App() {
               <Suspense fallback={<div className="board-loading muted" style={{padding:20}}>Opening 3D voxel office…</div>}>
                 <OfficeView
                   onOpenTrash={() => setShowTrash(true)}
+                  onOpenResearch={() => setShowResearch(true)}
+                  proposalsWaiting={allProjectTasks.filter(t => t.kind === "proposal" && t.projectId === activeProjectId && !t.archivedAt).length}
+                  curiosityEnabled={Boolean(activeProject?.curiosityEnabled)}
                   onToggleUnderground={() => setShowUnderground(v => !v)}
                   ticketPrs={ticketPrs}
                   pendingGates={approvals.filter(a => a.status === "pending" && a.projectId === activeProjectId).length}
@@ -2043,7 +2048,7 @@ export default function App() {
                   }}
                 >
                   {(() => {
-                    const title = <div className="card-title" title={t.title}>{t.kind === "epic" && <span className="badge" style={{marginRight:4,borderColor:"#7c3aed",color:"#7c3aed"}}>epic</span>}{t.title}</div>;
+                    const title = <div className="card-title" title={t.title}>{t.kind === "epic" && <span className="badge" style={{marginRight:4,borderColor:"#7c3aed",color:"#7c3aed"}}>epic</span>}{t.kind === "proposal" && <span className="badge" title="Research proposal from an agent: accept it in the Research lab" style={{marginRight:4,borderColor:"#059669",color:"#059669"}}>🔬 proposal</span>}{t.title}</div>;
                     const thumb = feat("screens") ? cardThumbIds(t, cardScreens) : null;
                     if (!thumb) return title;
                     return (
@@ -2190,6 +2195,7 @@ export default function App() {
                           <td className="mono">{t.id}</td>
                           <td>
                             {t.kind === "epic" && <span className="badge" style={{marginRight:6,borderColor:"#7c3aed",color:"#7c3aed"}}>epic</span>}
+                            {t.kind === "proposal" && <span className="badge" style={{marginRight:6,borderColor:"#059669",color:"#059669"}}>🔬 proposal</span>}
                             {t.parentId && <span className="mono muted" style={{marginRight:6}} title={`Part of ${t.parentId}`}>↳</span>}
                             {t.title}
                             {(() => { const pr = epicProgress(t); return pr ? <span className="badge" style={{marginLeft:6}} title="children done">{pr.done}/{pr.total}</span> : null; })()}
@@ -5103,6 +5109,17 @@ ${path}`)) return; await api.removeProjectPath(p.id,path); await refresh(); }}>R
           projectName={activeProject?.name || "This board"}
           onClose={() => setShowTrash(false)}
           onRestored={id => { showToast(`${id} restored`); refresh(id); }}
+        />
+      )}
+
+      {showResearch && activeProject && (
+        <ResearchPanel
+          project={activeProject}
+          proposals={allProjectTasks.filter(t => t.kind === "proposal" && t.projectId === activeProject.id && !t.archivedAt)}
+          onClose={() => setShowResearch(false)}
+          onSaved={p => { setProjects(ps => ps.map(x => (x.id === p.id ? p : x))); showToast(p.curiosityEnabled ? "Curiosity on: agents may file proposals" : "Curiosity off"); }}
+          onChanged={() => refresh(selectedId)}
+          onOpen={id => { setShowResearch(false); selectTask(id); }}
         />
       )}
 

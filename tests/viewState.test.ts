@@ -5,6 +5,7 @@ import {
   buildEpicSwimlanes,
   buildInboxItems,
   computeRailCounts,
+  liveWorkersOnBoard,
   filterTasksByEpic,
   filterTasksForScope,
   isNowTask,
@@ -223,4 +224,13 @@ test("archived finished tickets leave the board but stay in Archive", () => {
   assert.deepEqual(board, ["OPEN", "DONE", "STALE"]);
   const archive = filterTasksForScope("archive", "board", tasks, DEFAULT_STATUSES, []).map(t => t.id);
   assert.deepEqual(archive, ["DONE", "ARCH"]);
+});
+
+test("HQ 3D counts this board's workers, not every board's terminals", () => {
+  const board = ["Y-1", "Y-2", "Y-3"];
+  const running = ["Y-1", "Y-2", "P-1", "P-2", "P-3"]; // other boards' shells too
+  const tails = ["Y-2", "Y-3", "P-4"];
+  assert.equal(liveWorkersOnBoard(board, running, tails), 3);
+  assert.equal(liveWorkersOnBoard([], running, tails), 0);
+  assert.equal(liveWorkersOnBoard(["Y-1", "Y-1"], ["Y-1"], []), 1, "a ticket is one worker");
 });

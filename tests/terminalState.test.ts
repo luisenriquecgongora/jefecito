@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { attentionSummary, chunksAfterSnapshot, clipboardKey, freeShell, handoffPrompt, handoffTarget, HARNESS_LAUNCHERS, launchKeystrokes, liveStatus, pasteHasText, withRunning, foldStoppedTerminal, filterByLiveState, hiddenLiveIds, terminalsToStop } from "../src/terminalState.ts";
+import { briefForOtherTicket, attentionSummary, chunksAfterSnapshot, clipboardKey, freeShell, handoffPrompt, handoffTarget, HARNESS_LAUNCHERS, launchKeystrokes, liveStatus, pasteHasText, withRunning, foldStoppedTerminal, filterByLiveState, hiddenLiveIds, terminalsToStop } from "../src/terminalState.ts";
 
 test("chunks already in the snapshot are dropped, later ones kept in order", () => {
   const pending = [
@@ -325,4 +325,12 @@ test("terminal writer serializes async writes and coalesces queued ?1003h motion
   assert.deepEqual(sent, ["\x1b[<35;1;1M", "\x1b[<35;3;3M\x1b[<64;3;3Ma"]);
   gates.shift()!();
   writer.dispose();
+});
+
+test("briefForOtherTicket catches another ticket's brief before Send", () => {
+  const otherBrief = "# CONTINUATION & HANDOFF PROMPT — PLA-A90DFD56\nYou are resuming work on PLA-A90DFD56.";
+  assert.deepEqual(briefForOtherTicket(otherBrief, "PLA-4B98F727"), ["PLA-A90DFD56"]);
+  assert.deepEqual(briefForOtherTicket(otherBrief, "PLA-A90DFD56"), [], "its own brief is fine");
+  assert.deepEqual(briefForOtherTicket("Work on PLA-4B98F727; it depends on PLA-A90DFD56.", "PLA-4B98F727"), [], "naming this ticket is enough");
+  assert.deepEqual(briefForOtherTicket("fix the login bug", "PLA-4B98F727"), [], "no ticket named: free text is allowed");
 });

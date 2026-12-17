@@ -38,6 +38,7 @@ const OfficeView = lazy(() => import("./OfficeView"));
 import { GraphMode, GraphView } from "./GraphView";
 import { EpicPanel } from "./EpicPanel";
 import { StepsPanel } from "./StepsPanel";
+import { TrashPanel } from "./TrashPanel";
 import { stepChip } from "./stepsState";
 
 import { planIsStale, planSaveBlocked } from "./planGuard";
@@ -153,6 +154,7 @@ export default function App() {
   const [stats, setStats] = useState<BoardStats>(emptyStats);
   const [projects, setProjects] = useState<Project[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string>("");
+  const [showTrash, setShowTrash] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [events, setEvents] = useState<TaskEvent[]>([]);
   const [scope, setScope] = useState<NavScope>("tasks");
@@ -1193,7 +1195,7 @@ export default function App() {
     moveTasksToProject([id], nextProjectId);
   }
   async function del(id: string) {
-    if (!confirm(`Delete ${id}?`)) return;
+    if (!confirm(`Move ${id} to the Trash? You can restore it from 🗑 Trash in the left bar.`)) return;
     try { await api.deleteTask(id); setSelectedId(null); setEvents([]); await refresh(null); } catch (e: any) { setErr(String(e?.message || e)); }
   }
   async function claimNext() {
@@ -1677,6 +1679,13 @@ export default function App() {
           >
             <span>Archive</span>
             <span className="nav-count">{railCounts.archive}</span>
+          </button>
+          <button
+            className="nav-item"
+            title="Deleted tickets: restore them, or delete for good"
+            onClick={() => setShowTrash(true)}
+          >
+            <span>🗑 Trash</span>
           </button>
           {err && <div style={{marginTop:8, padding:8, border:"1px solid #E8B4AE", background:"#FDF1EF", color:"#8A1C13", borderRadius:4, fontSize:11}}>{err}</div>}
           {showAiUsage && (
@@ -5045,6 +5054,15 @@ ${path}`)) return; await api.removeProjectPath(p.id,path); await refresh(); }}>R
         </div>
         );
       })()}
+
+      {showTrash && (
+        <TrashPanel
+          projectId={activeProject?.id || null}
+          projectName={activeProject?.name || "This board"}
+          onClose={() => setShowTrash(false)}
+          onRestored={id => { showToast(`${id} restored`); refresh(id); }}
+        />
+      )}
 
       {toastMsg && (
         <div className="toast-banner">

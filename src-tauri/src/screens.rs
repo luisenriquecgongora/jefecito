@@ -71,6 +71,13 @@ pub fn task_dir(task_id: &str) -> PathBuf {
     base.join("attachments").join(safe)
 }
 
+/// Where a deleted ticket's screenshot files wait in the Trash until it is restored or purged.
+pub fn trash_dir(task_id: &str) -> PathBuf {
+    let dir = task_dir(task_id);
+    let name = dir.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    dir.parent().map(|p| p.join(".trash").join(&name)).unwrap_or_else(|| PathBuf::from(".trash").join(name))
+}
+
 fn row_to_screen(r: &Row<'_>) -> SqlResult<TaskScreen> {
     Ok(TaskScreen {
         id: r.get("id")?,

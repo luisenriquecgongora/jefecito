@@ -250,6 +250,17 @@ fn handle(mut req: tiny_http::Request, token: &str) {
             let lease = body.get("lease_minutes").or(body.get("leaseMinutes")).and_then(|v|v.as_i64()).unwrap_or(60);
             match db::claim_task(id, actor, harness, session, lease) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e.to_string()})) }
         }
+        (Method::Get, ["api","trash"]) => match db::list_trash(query.get("projectId").cloned()) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e.to_string()})) },
+        (Method::Post, ["api","trash", id, "restore"]) => {
+            let body = read_body(&mut req);
+            let actor = body.get("actor").and_then(|v|v.as_str()).unwrap_or("agent").to_string();
+            let harness = body.get("harness").and_then(|v|v.as_str()).unwrap_or("cli").to_string();
+            match db::restore_from_trash(id, &actor, &harness) {
+                Ok(Some(v)) => json_resp(200, json!(v)),
+                Ok(None) => not_found(),
+                Err(e) => json_resp(409, json!({"error": e.to_string()})),
+            }
+        }
         (Method::Get, ["api","tasks", id, "children"]) => match db::list_children(id) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e.to_string()})) },
         (Method::Post, ["api","tasks", id, "parent"]) => {
             let body = read_body(&mut req);

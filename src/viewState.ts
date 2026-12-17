@@ -525,6 +525,18 @@ export interface RailCounts {
 }
 
 /** Dynamic per-project badge counts for the left navigation rail. */
+/**
+ * Workers at desks on the open board: its tickets with a live terminal (a running shell or a
+ * terminal tail), the same rule officeState uses to give a ticket a desk. The left rail's HQ 3D
+ * count uses it, so it matches the other per-board counts instead of every board's terminals.
+ */
+export function liveWorkersOnBoard(boardTaskIds: Iterable<string>, runningIds: Iterable<string>, tailIds: Iterable<string>): number {
+  const live = new Set([...runningIds, ...tailIds]);
+  let n = 0;
+  for (const id of new Set(boardTaskIds)) if (live.has(id)) n += 1;
+  return n;
+}
+
 export function computeRailCounts(
   tasks: Task[],
   statuses: StatusLike[],

@@ -28,3 +28,14 @@ test("agent prompts tell the agent to work through the ticket's steps", () => {
   }
   assert.ok(!formatTaskCopyText(task, "ref", ctx).includes("jefecito step"), "ref has no agent instructions");
 });
+
+test("agent prompts mention the Research room only when the board's curiosity switch is on", () => {
+  for (const mode of ["prompt", "continuation"] as const) {
+    assert.ok(!formatTaskCopyText(task, mode, ctx).includes("jefecito propose"), `${mode}: off by default`);
+    const project = { id: "P", name: "Lab", curiosityEnabled: true, curiosityBudget: 2, curiosityTopics: "perf\n\nsecurity" };
+    const text = formatTaskCopyText(task, mode, { ...ctx, project });
+    assert.ok(text.includes('jefecito propose "<title>"') && text.includes("--project P"), mode);
+    assert.ok(text.includes("never start, branch, commit or merge") && text.includes("At most 2 per day"), mode);
+    assert.ok(text.includes("Topics this board cares about: perf; security"), mode);
+  }
+});

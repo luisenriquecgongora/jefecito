@@ -1,5 +1,6 @@
 import {
   CLOUD_ELEVATION,
+  FACTORY_CORRIDOR_W,
   FactoryCrate,
   FactoryFloor,
   FactoryLine,
@@ -59,6 +60,8 @@ export interface RenderFactoryZoneParams {
   beltHits?: BeltHit[];
   /** Compact mode when stacked in full HQ Building tower view (reduces label clutter). */
   compact?: boolean;
+  /** Depth of the corridor joining the Office to this wing; a deeper factory gets a short wall where the two meet. */
+  joinDepth?: number;
 }
 
 function hashPhase(s: string): number {
@@ -490,6 +493,9 @@ function drawCrate(
  * beside the Agent Office, including animated feature boxes streaming from active workers
  * onto the rolling conveyor machines!
  */
+/** Height of the factory's back wall: the same as the Office's, so the walls line up. */
+export const FACTORY_WALL_H = 2.4;
+
 export function renderFactoryZone(params: RenderFactoryZoneParams) {
   const {
     ctx,
@@ -505,15 +511,28 @@ export function renderFactoryZone(params: RenderFactoryZoneParams) {
     selectedTaskId,
     showAllLinks,
     desks,
-    officeRightX = offsetX - factory.width / 2 - 2.6,
+    officeRightX = offsetX - factory.width / 2 - FACTORY_CORRIDOR_W,
     crateHits,
     beltHits,
     compact = false,
+    joinDepth,
   } = params;
 
   const outline = dark ? "rgba(0,0,0,0.38)" : "rgba(31,35,40,0.16)";
   // Industrial factory floor slab seamlessly adjoining the Agent Office
   drawBox(ctx, cam, offsetX, floorY - 0.36, 0, factory.width, 0.36, factory.depth, dark ? "#19202D" : "#D6CFC1", outline);
+
+  // Back wall, continuing the Office's back wall across the corridor, so the wing reads as part of the same floor.
+  const wallColor = dark ? "#232B38" : "#DDD6C8";
+  const hd = factory.depth / 2;
+  const leftX = offsetX - factory.width / 2;
+  drawBox(ctx, cam, offsetX, floorY, -hd + 0.14, factory.width, FACTORY_WALL_H, 0.24, wallColor, outline);
+  if (joinDepth !== undefined && factory.depth > joinDepth + 0.1) {
+    // Deeper than the corridor: close the step between the corridor's back wall and this one.
+    const z0 = -hd;
+    const z1 = -joinDepth / 2 + 0.26;
+    drawBox(ctx, cam, leftX + 0.12, floorY, (z0 + z1) / 2, 0.24, FACTORY_WALL_H, z1 - z0, wallColor, outline);
+  }
 
   // Subtle conveyor zone floor header sign ("🏭 PRODUCTION LINES")
   const bannerPt = isoProject(offsetX, floorY - 0.08, factory.depth / 2 + 0.72, cam);

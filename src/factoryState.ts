@@ -334,3 +334,31 @@ export function pointInPolygon(x: number, y: number, poly: ReadonlyArray<{ x: nu
   }
   return inside;
 }
+
+/** World-X gap between the Office slab's right edge and the Factory wing: the corridor joining them. */
+export const FACTORY_CORRIDOR_W = 2.6;
+
+export interface FactoryJoin {
+  /** Corridor spans x0..x1 (Office right edge to Factory left edge), centered on z = 0. */
+  x0: number;
+  x1: number;
+  /** Corridor depth: the shallower of the two rooms, so it never sticks out past either. */
+  depth: number;
+  /** Office is deeper than the corridor: a short wall closes the step at the Office's right edge. */
+  officeStep: boolean;
+  /** Factory is deeper than the corridor: a short wall closes the step at the Factory's left edge. */
+  factoryStep: boolean;
+}
+
+/** Where the corridor that joins a floor's Office to its Factory wing goes. Both rooms are centered on z = 0. */
+export function factoryJoinLayout(officeWidth: number, officeDepth: number, factoryDepth: number): FactoryJoin {
+  const depth = Math.min(officeDepth, factoryDepth);
+  const x0 = officeWidth / 2;
+  return {
+    x0,
+    x1: x0 + FACTORY_CORRIDOR_W,
+    depth,
+    officeStep: officeDepth > depth + 0.1,
+    factoryStep: factoryDepth > depth + 0.1,
+  };
+}

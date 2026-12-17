@@ -7,7 +7,7 @@ import {
   renderInterFloorCloudFlows,
   TowerFactoryNode,
 } from "./factoryScene";
-import { pointInPolygon, ticketColor, type FactoryCrate, type FactoryFloor } from "./factoryState";
+import { factoryJoinLayout, FACTORY_CORRIDOR_W, pointInPolygon, ticketColor, type FactoryCrate, type FactoryFloor } from "./factoryState";
 import { drawBox, fillPoly } from "./isoDraw";
 import {
   computeFitCamera,
@@ -322,7 +322,59 @@ export class OfficeSceneController implements OfficeRenderer {
 
   /** Computes the world X center of a floor's Factory wing adjoining the right edge of its Office slab. */
   private factoryOffsetFor(floor: Pick<OfficeFloor, "width">, factory: FactoryFloor): number {
-    return floor.width / 2 + 2.6 + factory.width / 2;
+    return floor.width / 2 + FACTORY_CORRIDOR_W + factory.width / 2;
+  }
+
+  /**
+   * Joins the Office and its Factory wing into one room: a full-depth corridor in the Office's floor colour,
+   * the back wall carried across it, and a hazard-striped threshold with a sign at the Factory doorway.
+   * Returns the corridor depth so the Factory can close the step if it is deeper.
+   */
+  private drawFactoryCorridor(floor: OfficeFloor, factory: FactoryFloor): number {
+    const ctx = this.ctx;
+    const cam = this.cam;
+    const y = floor.y;
+    const join = factoryJoinLayout(floor.width, floor.depth, factory.depth);
+    const cx = (join.x0 + join.x1) / 2;
+    const hd = join.depth / 2;
+    const slabColor = this.dark ? "#1E2430" : "#DED7CA";
+    const wallColor = this.dark ? "#262E3D" : "#E8E2D6";
+    const outline = this.dark ? "rgba(0,0,0,0.35)" : "rgba(31,35,40,0.16)";
+    const wallH = 2.4;
+
+    // Slightly wider than the gap so no seam shows against either slab.
+    drawBox(ctx, cam, cx, y - 0.36, 0, FACTORY_CORRIDOR_W + 0.04, 0.36, join.depth, slabColor, outline);
+    if (join.officeStep) {
+      // The Office is deeper: wall from its back corner forward to the corridor's back wall.
+      const z0 = -floor.depth / 2;
+      const z1 = -hd + 0.26;
+      drawBox(ctx, cam, join.x0 + 0.12, y, (z0 + z1) / 2, 0.24, wallH, z1 - z0, wallColor, outline);
+    }
+    drawBox(ctx, cam, cx, y, -hd + 0.14, FACTORY_CORRIDOR_W, wallH, 0.24, wallColor, outline);
+
+    if (cam.scale < 14) return join.depth;
+
+    // Hazard-striped threshold on the corridor floor, just before the Factory doorway.
+    const stripeX = join.x1 - 0.22;
+    const seg = 0.5;
+    const count = Math.floor((join.depth - 0.6) / seg);
+    const startZ = -((count - 1) * seg) / 2;
+    for (let i = 0; i < count; i++) {
+      const col = i % 2 === 0 ? "#FACC15" : (this.dark ? "#0F172A" : "#1F2937");
+      drawBox(ctx, cam, stripeX, y + 0.005, startZ + i * seg, 0.3, 0.02, seg, col);
+    }
+
+    // "Factory" sign on the corridor's back wall, pointing through the doorway.
+    drawBox(ctx, cam, cx, y + 1.45, -hd + 0.3, 1.9, 0.5, 0.06, this.dark ? "#0F172A" : "#2D2A26", outline);
+    const signPt = isoProject(cx, y + 1.7, -hd + 0.34, cam);
+    ctx.save();
+    ctx.font = `700 ${Math.max(9, Math.min(12, Math.round(cam.scale * 0.36)))}px monospace`;
+    ctx.fillStyle = "#F8FAFC";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("🏭 FACTORY →", signPt.x, signPt.y);
+    ctx.restore();
+    return join.depth;
   }
 
   /** Smoothly pans the camera to focus on the Factory Production Lines wing on the active floor. */
@@ -1412,20 +1464,7 @@ export class OfficeSceneController implements OfficeRenderer {
       this.drawFloor(floor, this.animTime);
 
       if (floorFactory) {
-        // Seamless same-level walkway bridge connecting Office slab -> Factory slab at exact floor.y
-        const bridgeD = Math.min(floor.depth, floorFactory.depth) * 0.72;
-        drawBox(
-          this.ctx,
-          this.cam,
-          floor.width / 2 + 1.3,
-          floor.y - 0.36,
-          0,
-          2.68,
-          0.36,
-          bridgeD,
-          this.dark ? "#1B2230" : "#DAD3C5",
-          this.dark ? "rgba(0,0,0,0.35)" : "rgba(31,35,40,0.16)",
-        );
+        const joinDepth = this.drawFactoryCorridor(floor, floorFactory);
         const offsetX = this.factoryOffsetFor(floor, floorFactory);
         renderFactoryZone({
           ctx: this.ctx,
@@ -1445,6 +1484,7 @@ export class OfficeSceneController implements OfficeRenderer {
           crateHits: this.crateHits,
           beltHits: this.beltHits,
           compact: this.mode === "tower",
+          joinDepth,
         });
         if (this.mode === "tower") {
           towerFactoryNodes.push({ projectId: floor.projectId, floorY: floor.y, offsetX, factory: floorFactory });

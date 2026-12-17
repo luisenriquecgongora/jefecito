@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildFactoryFloor, pointInPolygon } from "../src/factoryState.ts";
+import { buildFactoryFloor, FACTORY_CORRIDOR_W, factoryJoinLayout, pointInPolygon } from "../src/factoryState.ts";
 import type { PromotionMatrix, Task } from "../src/types.ts";
 
 const makeTask = (id: string, title: string, status = "in_progress"): Task => ({
@@ -94,4 +94,20 @@ test("belt clicks hit inside the belt's screen quad only", () => {
   assert.equal(pointInPolygon(15, 0, diamond), true);
   assert.equal(pointInPolygon(15, 8, diamond), false, "outside a slanted edge");
   assert.equal(pointInPolygon(0, 0, []), false);
+});
+
+test("the corridor joins the Office's right edge to the Factory's left edge", () => {
+  const join = factoryJoinLayout(12, 10, 8);
+  assert.equal(join.x0, 6);
+  assert.equal(join.x1, 6 + FACTORY_CORRIDOR_W);
+  assert.equal(join.depth, 8);
+});
+
+test("the corridor takes the shallower room's depth and flags the step on the deeper side", () => {
+  const officeDeeper = factoryJoinLayout(12, 14, 8);
+  assert.deepEqual([officeDeeper.depth, officeDeeper.officeStep, officeDeeper.factoryStep], [8, true, false]);
+  const factoryDeeper = factoryJoinLayout(12, 9, 11.2);
+  assert.deepEqual([factoryDeeper.depth, factoryDeeper.officeStep, factoryDeeper.factoryStep], [9, false, true]);
+  const same = factoryJoinLayout(12, 9, 9);
+  assert.deepEqual([same.officeStep, same.factoryStep], [false, false]);
 });

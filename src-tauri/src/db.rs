@@ -2986,6 +2986,22 @@ pub fn column_ticket(project_id: &str, status_key: &str, actor: &str) -> Result<
     Ok(task)
 }
 
+/// A board column and the ticket behind its terminal.
+#[derive(Debug, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ColumnTerminal {
+    pub status_key: String,
+    pub task_id: String,
+}
+
+/// Columns of a board that have a terminal ticket (for the factory view's column agents).
+pub fn list_column_terminals(project_id: &str) -> SqlResult<Vec<ColumnTerminal>> {
+    let conn = open()?;
+    let mut stmt = conn.prepare("SELECT status_key, task_id FROM column_terminals WHERE project_id=?1 ORDER BY status_key")?;
+    let rows = stmt.query_map(params![project_id], |r| Ok(ColumnTerminal { status_key: r.get(0)?, task_id: r.get(1)? }))?;
+    rows.collect()
+}
+
 /// Ticket kind of an agent's research proposal until a person accepts it (it then becomes a task).
 pub const PROPOSAL_KIND: &str = "proposal";
 pub const DEFAULT_CURIOSITY_BUDGET: i64 = 3;
@@ -4062,6 +4078,8 @@ mod tests {
             assert_eq!(stats(Some(p.id.clone())).unwrap().total, 0, "not counted");
             assert!(next_task(None, Some(p.id.clone()), None).unwrap().is_none(), "never handed out as work");
             assert!(get_task(&t.id).unwrap().is_some(), "the terminal can still open it");
+            let listed = list_column_terminals(&p.id).unwrap();
+            assert_eq!((listed.len(), listed[0].status_key.as_str(), listed[0].task_id.as_str()), (1, col.key.as_str(), t.id.as_str()));
         });
     }
 

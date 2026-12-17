@@ -7,7 +7,8 @@ import {
   renderInterFloorCloudFlows,
   TowerFactoryNode,
 } from "./factoryScene";
-import { factoryJoinLayout, FACTORY_CORRIDOR_W, pointInPolygon, ticketColor, type FactoryCrate, type FactoryFloor } from "./factoryState";
+import { CLOUD_ELEVATION, factoryJoinLayout, FACTORY_CORRIDOR_W, pointInPolygon, ticketColor, type FactoryCrate, type FactoryFloor } from "./factoryState";
+import { columnStage, patrolPhase } from "./columnStage";
 import { drawBox, fillPoly } from "./isoDraw";
 import { outsideLayout, type OutsideLayout, type Parcel, type ResearchLab, type SkillLike } from "./outside";
 import { BASEMENT_DROP, basementLabel, basementLayout, serverLights, trashPiles, type BasementRoomKind, type SystemHealth } from "./basement";
@@ -69,6 +70,16 @@ function hashPhase(s: string): number {
  * Zero external dependencies, zero WebGL contexts, capped at 12 FPS, auto-pauses when
  * hidden, and cleanly supports both single-floor Board view and multi-floor HQ Building view.
  */
+/** A running column terminal (ColumnPanel), shown as an agent patrolling its column's stage. */
+export interface ColumnAgent {
+  projectId: string;
+  taskId: string;
+  statusKey: string;
+  label: string;
+  /** The agent is producing output right now (else it idles at the end of its patrol). */
+  working: boolean;
+}
+
 /** Data for the street outside (shaped by outside.ts in OfficeView). */
 export interface OutsideData {
   parcels: Parcel[];
@@ -119,6 +130,7 @@ export class OfficeSceneController implements OfficeRenderer {
   private basementHits: Array<{ kind: BasementRoomKind | "lab"; poly: { x: number; y: number }[] }> = [];
   private basementHealth: SystemHealth | null = null;
   private outside: OutsideData | null = null;
+  private columnAgents: ColumnAgent[] = [];
   /** Workers currently walking into the Factory wing — deferred until after the Factory slab & belts render! */
   private deferredFactoryWalkers: Array<{ desk: OfficeDesk; floor: OfficeFloor }> = [];
   private lastReportedCrateId: string | null = null;
@@ -272,6 +284,12 @@ export class OfficeSceneController implements OfficeRenderer {
   }
 
   /** Attaches or updates per-floor Multi-Repo Factory Production Lines wings across single-floor & HQ Building views. */
+  /** Column terminals that are running: their agents patrol their column's stage in the factory. */
+  public setColumnAgents(agents: ColumnAgent[]) {
+    this.columnAgents = agents;
+    this.dirty = true;
+  }
+
   /** What the buildings across the street show: PR parcels, police desk and alerts, skill classrooms. */
   public setOutside(data: OutsideData | null) {
     this.outside = data;
@@ -600,6 +618,30 @@ export class OfficeSceneController implements OfficeRenderer {
       for (const pet of out) this.drawPet(pet, y, t);
     }
     for (const tag of tags) this.drawBasementTag(tag.text, tag.x, tag.y, tag.alert, "left");
+  }
+
+  /**
+   * Column agents in the factory: each running column terminal walks along its column's stage
+   * (columnStage.ts), crossing every repo line, on the ground or the cloud platform.
+   */
+  private drawColumnAgents(floor: OfficeFloor, factory: FactoryFloor, offsetX: number, t: number) {
+    const agents = this.columnAgents.filter(a => a.projectId === floor.projectId);
+    if (!agents.length || this.cam.scale < 10) return;
+    const half = factory.depth / 2 - 0.9;
+    agents.forEach((a, i) => {
+      const stage = columnStage(a.label, a.statusKey, factory.stations);
+      const station = stage ? factory.stations.find(s => s.index === stage.stationIndex) : undefined;
+      if (!stage || !station) return;
+      const y = floor.y + (stage.layer === "cloud" ? CLOUD_ELEVATION + 0.25 : 0);
+      const phase = a.working ? patrolPhase(t, a.taskId) : 0;
+      const x = offsetX + station.x + 1.05 + i * 0.35;
+      const z = -half + phase * half * 2;
+      // A magnifier glow while it works, then the figure in the column's ticket colour with a visor.
+      if (a.working) drawBox(this.ctx, this.cam, x, y + 0.01, z, 0.7, 0.01, 0.7, "#FACC15", undefined, 0.35);
+      this.drawMiniPerson(x, y, z, ticketColor(a.taskId), "#FACC15");
+      const p = isoProject(x, y + 1.25, z, this.cam);
+      this.drawBasementTag(`⌨ ${a.label}${a.working ? " · reviewing" : " · waiting"}`, p.x, p.y, false);
+    });
   }
 
   private tagAt(x: number, y: number, z: number): { x: number; y: number } {
@@ -1817,6 +1859,8 @@ export class OfficeSceneController implements OfficeRenderer {
         });
         if (this.mode === "tower") {
           towerFactoryNodes.push({ projectId: floor.projectId, floorY: floor.y, offsetX, factory: floorFactory });
+        } else {
+          this.drawColumnAgents(floor, floorFactory, offsetX, this.animTime);
         }
       }
 

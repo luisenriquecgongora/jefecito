@@ -1,19 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { classrooms, outsideLayout, parcelTone, parkSpot, policeStation, postOffice, skillInUse } from "../src/outside.ts";
+import { classrooms, outsideLayout, parcelTone, parkSpot, policeStation, postOffice, researchLab, skillInUse } from "../src/outside.ts";
 
 test("the street and lots sit to the right of the floor, back to front", () => {
   const l = outsideLayout(20, 14);
   assert.ok(l.road.x0 > 20, "street starts past the floor");
-  assert.deepEqual(l.lots.map(x => x.kind), ["university", "police", "post", "park"]);
+  assert.deepEqual(l.lots.map(x => x.kind), ["university", "lab", "police", "post", "park"]);
   for (let i = 1; i < l.lots.length; i++) assert.ok(l.lots[i].z0 > l.lots[i - 1].z1, "lots do not overlap");
-  assert.ok(l.lots[3].z1 <= l.z1 + 1e-9, "park ends at the front edge");
+  assert.ok(l.lots[4].z1 <= l.z1 + 1e-9, "park ends at the front edge");
   assert.ok(l.maxX > l.lots[0].x1);
 });
 
 test("park spots stay inside the park", () => {
   const l = outsideLayout(10, 12);
-  const park = l.lots[3];
+  const park = l.lots[4];
   for (const [u, v] of [[0, 0], [1, 1], [0.5, 0.5]]) {
     const p = parkSpot(l, u, v);
     assert.ok(p.x > park.x0 && p.x < park.x1 && p.z > park.z0 && p.z < park.z1);
@@ -52,4 +52,12 @@ test("a worker using a skill is spotted from its terminal", () => {
 test("classrooms: skills in use first, then the board's, then the user's", () => {
   const skills = [{ name: "b-user", source: "user" }, { name: "a-proj", source: "project" }, { name: "z-proj", source: "project" }, { name: "c-user", source: "user" }];
   assert.deepEqual(classrooms(skills, new Set(["c-user"]), 3).map(s => s.name), ["c-user", "a-proj", "z-proj"]);
+});
+
+test("the research lab shows the switch, today's budget and proposals waiting", () => {
+  assert.equal(researchLab(null, 0).label, "🔬 Research lab · off");
+  assert.equal(researchLab({ enabled: false, used: 0, budget: 3 }, 2).label, "🔬 Research lab · off · 2 to review");
+  const on = researchLab({ enabled: true, used: 1, budget: 3 }, 1);
+  assert.equal(on.label, "🔬 Research lab · on · 1/3 today · 1 to review");
+  assert.deepEqual([on.on, on.used, on.budget, on.waiting], [true, 1, 3, 1]);
 });

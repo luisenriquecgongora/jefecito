@@ -335,6 +335,23 @@ export function appendPlanRule(lines: string[], t: Task) {
   );
 }
 
+/**
+ * Research room: when a person turned the board's curiosity switch on, agents may write down ideas
+ * beyond the ticket as proposals. Proposals only: no code, branches or merges for them.
+ */
+export function appendCuriosityRule(lines: string[], p?: Project | null) {
+  if (!p?.curiosityEnabled) return;
+  const topics = (p.curiosityTopics || "").split("\n").map(x => x.trim()).filter(Boolean);
+  lines.push(
+    "",
+    "Research Room (curiosity switch is on for this board):",
+    "- If you notice something worth exploring beyond this ticket, file it as a proposal instead of doing it:",
+    `  jefecito propose "<title>" -d "<why, what you saw, how to check it>" --project ${p.id}`,
+    `- Proposals only: never start, branch, commit or merge for one. A person reviews it in the Research lab. At most ${p.curiosityBudget ?? 3} per day on this board; a refusal means the budget is used up.`,
+  );
+  if (topics.length) lines.push(`- Topics this board cares about: ${topics.join("; ")}`);
+}
+
 /** Steps (nodes) on the ticket: agents work through them in order and tick them off, so progress shows on the card. */
 export function appendStepRule(lines: string[], t: Task) {
   const total = t.stepCount || 0;
@@ -556,6 +573,7 @@ function formatContinuationPrompt(t: Task, ctx: CopyPromptContext): string {
   appendWorkflowGuardrails(lines, t, p);
   appendPlanRule(lines, t);
   appendStepRule(lines, t);
+  appendCuriosityRule(lines, p);
   appendUiScreenshotRule(lines, t);
 
   lines.push(
@@ -652,6 +670,7 @@ export function formatTaskCopyText(t: Task, mode: CopyMode, ctx: CopyPromptConte
   appendWorkflowGuardrails(lines, t, p);
   appendPlanRule(lines, t);
   appendStepRule(lines, t);
+  appendCuriosityRule(lines, p);
   appendUiScreenshotRule(lines, t);
 
   lines.push(

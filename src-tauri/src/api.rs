@@ -147,6 +147,16 @@ fn handle(mut req: tiny_http::Request, token: &str) {
         (Method::Post, ["api","projects", id, "deployments", "sync"]) => match crate::deploy::sync_github(id) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e})) },
         (Method::Get, ["api","projects", id, "matrix"]) => match crate::workspace::project_matrix(id) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e})) },
         (Method::Get, ["api","tasks", id, "trace"]) => match crate::workspace::ticket_trace(id) { Ok(v)=>json_resp(200,json!(v)), Err(e)=>json_resp(500,json!({"error":e})) },
+        // Curiosity: agents may read the switch and file proposals within the daily budget. Turning
+        // the switch on and accepting proposals are left to a person in the app (no HTTP route).
+        (Method::Get, ["api","projects", id, "curiosity"]) => match db::curiosity_today(id) { Ok(Some(v))=>json_resp(200,json!(v)), Ok(None)=>not_found(), Err(e)=>json_resp(500,json!({"error":e.to_string()})) },
+        (Method::Post, ["api","projects", id, "proposals"]) => {
+            let body = read_body(&mut req);
+            let s = |k: &str| body.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let actor = Some(s("actor")).filter(|r| !r.is_empty()).unwrap_or_else(|| "agent".into());
+            let harness = Some(s("harness")).filter(|r| !r.is_empty()).unwrap_or_else(|| "api".into());
+            match db::create_proposal(id, &s("title"), &s("description"), &actor, &harness) { Ok(v)=>json_resp(201,json!(v)), Err(e)=>json_resp(403,json!({"error":e})) }
+        }
         (Method::Post, ["api","projects", id, "hidden"]) => {
             let body = read_body(&mut req);
             let hidden = body.get("hidden").and_then(|v|v.as_bool()).unwrap_or(true);

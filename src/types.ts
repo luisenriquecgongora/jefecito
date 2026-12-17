@@ -17,6 +17,12 @@ export interface Project {
   name: string;
   /** Underground board: hidden from tabs, switcher and HQ tower until Underground is shown. */
   hidden?: boolean;
+  /** Research room: agents may file proposals (off by default). */
+  curiosityEnabled?: boolean;
+  /** Topics the Research room's agents look into, one per line. */
+  curiosityTopics?: string;
+  /** Most proposals agents may file per day. */
+  curiosityBudget?: number;
   description: string;
   ticketPrefix: string;
   workflowPolicy: string;

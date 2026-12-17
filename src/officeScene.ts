@@ -9,7 +9,7 @@ import {
 } from "./factoryScene";
 import { factoryJoinLayout, FACTORY_CORRIDOR_W, pointInPolygon, ticketColor, type FactoryCrate, type FactoryFloor } from "./factoryState";
 import { drawBox, fillPoly } from "./isoDraw";
-import { outsideLayout, type OutsideLayout, type Parcel, type SkillLike } from "./outside";
+import { outsideLayout, type OutsideLayout, type Parcel, type ResearchLab, type SkillLike } from "./outside";
 import { BASEMENT_DROP, basementLabel, basementLayout, serverLights, trashPiles, type BasementRoomKind, type SystemHealth } from "./basement";
 import {
   computeFitCamera,
@@ -44,7 +44,8 @@ export interface OfficeSceneCallbacks {
   /** A repo's conveyor belt was clicked (opens its branch tree). */
   onClickBelt?: (projectId: string, repo: string) => void;
   /** A basement room was clicked (Trash opens the Trash panel, Underground shows hidden boards). */
-  onClickBasement?: (room: BasementRoomKind) => void;
+  /** Basement rooms, and the Research lab outside ("lab"). */
+  onClickBasement?: (room: BasementRoomKind | "lab") => void;
   loadScreenImage?: (screenId: string) => Promise<string>;
 }
 
@@ -80,6 +81,8 @@ export interface OutsideData {
   classrooms: SkillLike[];
   /** Skill name -> ticket ids whose agent is using it right now. */
   students: Record<string, string[]>;
+  /** Research lab: the curiosity switch and proposals (null until loaded). */
+  research: ResearchLab | null;
 }
 
 export class OfficeSceneController implements OfficeRenderer {
@@ -113,7 +116,7 @@ export class OfficeSceneController implements OfficeRenderer {
   private hoveredCrateTaskId: string | null = null;
   private crateHits: CrateHit[] = [];
   private beltHits: BeltHit[] = [];
-  private basementHits: Array<{ kind: BasementRoomKind; poly: { x: number; y: number }[] }> = [];
+  private basementHits: Array<{ kind: BasementRoomKind | "lab"; poly: { x: number; y: number }[] }> = [];
   private basementHealth: SystemHealth | null = null;
   private outside: OutsideData | null = null;
   /** Workers currently walking into the Factory wing — deferred until after the Factory slab & belts render! */
@@ -501,7 +504,7 @@ export class OfficeSceneController implements OfficeRenderer {
       }
       // Cutaway building: a tall wall on the street side with a coloured trim; the back wall stays
       // low (except for the back-most building) so it never hides the building behind it.
-      const trim = lot.kind === "police" ? "#1D4ED8" : lot.kind === "post" ? "#DC2626" : "#7C3AED";
+      const trim = lot.kind === "police" ? "#1D4ED8" : lot.kind === "post" ? "#DC2626" : lot.kind === "lab" ? "#059669" : "#7C3AED";
       const backH = lot.z0 <= L.z0 + 0.01 ? 1.9 : 0.5;
       drawBox(ctx, cam, cx, y - 0.02, cz, lw, 0.1, ld, dark ? "#1F2531" : "#E5DED1", outline);
       drawBox(ctx, cam, cx, y, lot.z0 + 0.1, lw, backH, 0.2, wallLight, outline);
@@ -533,6 +536,25 @@ export class OfficeSceneController implements OfficeRenderer {
         });
         const busy = Object.values(data?.students ?? {}).reduce((n, l) => n + l.length, 0);
         tags.push({ text: `🎓 University · ${rooms.length} skill${rooms.length === 1 ? "" : "s"}${busy ? ` · ${busy} in class` : ""}`, ...this.tagAt(lot.x1 + 0.3, y, cz), alert: false });
+      } else if (lot.kind === "lab") {
+        const lab = data?.research ?? null;
+        if (detailed) {
+          // Bench with flasks along the back, the curiosity lever by the side wall, proposals on the desk.
+          drawBox(ctx, cam, cx + 0.3, y, lot.z0 + 0.55, lw * 0.55, 0.7, 0.5, dark ? "#334155" : "#CBD5E1", outline);
+          const flask = lab?.on ? ["#34D399", "#60A5FA", "#F472B6"] : ["#64748B", "#94A3B8", "#64748B"];
+          flask.forEach((c, k) => drawBox(ctx, cam, cx - 0.4 + k * 0.5, y + 0.7, lot.z0 + 0.55, 0.16, 0.26 + 0.06 * k, 0.16, c, outline));
+          const lx = lot.x0 + 0.6;
+          drawBox(ctx, cam, lx, y, cz, 0.36, 0.5, 0.36, dark ? "#1F2937" : "#475569", outline);
+          drawBox(ctx, cam, lx, y + 0.5, cz + (lab?.on ? -0.1 : 0.1), 0.08, 0.45, 0.08, "#E5E7EB", outline);
+          drawBox(ctx, cam, lx, y + 0.95, cz + (lab?.on ? -0.1 : 0.1), 0.18, 0.12, 0.18, lab?.on ? "#22C55E" : "#6B7280");
+          for (let k = 0; k < Math.min(6, lab?.waiting ?? 0); k++) drawBox(ctx, cam, cx + 0.6, y + 0.55 + k * 0.05, cz + 0.3, 0.42, 0.03, 0.3, "#FEF3C7", outline);
+          if ((lab?.waiting ?? 0) > 0) drawBox(ctx, cam, cx + 0.6, y, cz + 0.3, 0.6, 0.55, 0.45, dark ? "#3F3F46" : "#D6D3D1", outline);
+        }
+        tags.push({ text: lab ? lab.label : "🔬 Research lab", ...this.tagAt(lot.x1 + 0.3, y, cz), alert: Boolean(lab && lab.waiting > 0) });
+        this.basementHits.push({
+          kind: "lab",
+          poly: [isoProject(lot.x0, y, lot.z0, cam), isoProject(lot.x1, y, lot.z0, cam), isoProject(lot.x1, y, lot.z1, cam), isoProject(lot.x0, y, lot.z1, cam)],
+        });
       } else if (lot.kind === "police") {
         if (detailed) {
           drawBox(ctx, cam, cx + 0.4, y, cz + 0.4, 0.5, 0.8, ld * 0.6, dark ? "#1E3A8A" : "#93C5FD", outline);
@@ -618,7 +640,7 @@ export class OfficeSceneController implements OfficeRenderer {
     ctx.restore();
   }
 
-  private hitTestBasement(x: number, y: number): BasementRoomKind | null {
+  private hitTestBasement(x: number, y: number): BasementRoomKind | "lab" | null {
     if (this.mode === "tower" || !this.callbacks.onClickBasement) return null;
     for (const hit of this.basementHits) if (pointInPolygon(x, y, hit.poly)) return hit.kind;
     return null;

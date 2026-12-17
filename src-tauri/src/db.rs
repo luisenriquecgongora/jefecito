@@ -52,6 +52,12 @@ pub struct Project {
     pub board_preset: String,
     /// Underground board: left out of the tabs, switcher and HQ tower until "Underground" is shown.
     pub hidden: bool,
+    /// Curiosity switch (off by default): agents may file research proposals, nothing else.
+    pub curiosity_enabled: bool,
+    /// Topics the Research room's agents look into, one per line.
+    pub curiosity_topics: String,
+    /// Most proposals agents may file per day on this board.
+    pub curiosity_budget: i64,
     pub protected_branches: String,
     pub created_at: String,
     pub updated_at: String,
@@ -875,7 +881,13 @@ fn init(conn: &Connection) -> SqlResult<()> {
             deleted_by TEXT NOT NULL DEFAULT '',
             snapshot TEXT NOT NULL
         );
-        CREATE INDEX IF NOT EXISTS idx_trash_deleted ON task_trash(deleted_at DESC);",
+        CREATE INDEX IF NOT EXISTS idx_trash_deleted ON task_trash(deleted_at DESC);
+        CREATE TABLE IF NOT EXISTS curiosity_log (
+            project_id TEXT NOT NULL,
+            task_id TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_curiosity_log ON curiosity_log(project_id, created_at);",
     )?;
     // migration for existing DBs
     let has_project_id: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name='project_id'", [], |r| r.get(0)).unwrap_or(0);
@@ -914,6 +926,9 @@ fn init(conn: &Connection) -> SqlResult<()> {
         ("disabled_features", "ALTER TABLE projects ADD COLUMN disabled_features TEXT NOT NULL DEFAULT ''"),
         ("board_preset", "ALTER TABLE projects ADD COLUMN board_preset TEXT NOT NULL DEFAULT ''"),
         ("hidden", "ALTER TABLE projects ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0"),
+        ("curiosity_enabled", "ALTER TABLE projects ADD COLUMN curiosity_enabled INTEGER NOT NULL DEFAULT 0"),
+        ("curiosity_topics", "ALTER TABLE projects ADD COLUMN curiosity_topics TEXT NOT NULL DEFAULT ''"),
+        ("curiosity_budget", "ALTER TABLE projects ADD COLUMN curiosity_budget INTEGER NOT NULL DEFAULT 3"),
     ] {
         let has: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('projects') WHERE name=?1", params![col], |r| r.get(0)).unwrap_or(0);
         if has == 0 {
@@ -2735,7 +2750,8 @@ pub fn next_task(repo: Option<String>, project_id: Option<String>, epic: Option<
     let statuses = project_statuses(&conn, &pid)?;
     let pick = |tasks: Vec<Task>| -> SqlResult<Option<Task>> {
         for t in tasks {
-            if t.kind == "epic" || t.child_count > 0 { continue; }
+            // Epics are containers; proposals wait for a person to accept them.
+            if t.kind == "epic" || t.kind == PROPOSAL_KIND || t.child_count > 0 { continue; }
             if let Some(e) = &epic {
                 if !ancestors(&conn, &t.id)?.contains(e) { continue; }
             }
@@ -2882,6 +2898,11 @@ pub fn list_projects() -> SqlResult<Vec<Project>> {
         let disabled_features = parse_features(&r.get::<_, String>("disabled_features").unwrap_or_default());
         let board_preset = r.get::<_, String>("board_preset").unwrap_or_default();
         let hidden = r.get::<_, i64>("hidden").unwrap_or(0) != 0;
+        let curiosity = (
+            r.get::<_, i64>("curiosity_enabled").unwrap_or(0) != 0,
+            r.get::<_, String>("curiosity_topics").unwrap_or_default(),
+            r.get::<_, i64>("curiosity_budget").unwrap_or(DEFAULT_CURIOSITY_BUDGET),
+        );
         let protected_branches = r.get::<_, String>("protected_branches").unwrap_or_else(|_| "main,master,prod".into());
         Ok((
             r.get::<_, String>("id")?,
@@ -2891,7 +2912,7 @@ pub fn list_projects() -> SqlResult<Vec<Project>> {
             workflow_policy,
             workflow_mode,
             (dev_branch, terminal_preview_lines, disabled_features, board_preset, hidden),
-            protected_branches,
+            (protected_branches, curiosity),
             r.get::<_, String>("created_at")?,
             r.get::<_, String>("updated_at")?,
             r.get::<_, Option<String>>("last_opened_at")?,
@@ -2899,12 +2920,113 @@ pub fn list_projects() -> SqlResult<Vec<Project>> {
     })?;
     let mut out = vec![];
     for row in rows {
-        let (id,name,description,ticket_prefix,workflow_policy,workflow_mode,(dev_branch,terminal_preview_lines,disabled_features,board_preset,hidden),protected_branches,created_at,updated_at,last_opened_at) = row?;
+        let (id,name,description,ticket_prefix,workflow_policy,workflow_mode,(dev_branch,terminal_preview_lines,disabled_features,board_preset,hidden),(protected_branches,(curiosity_enabled,curiosity_topics,curiosity_budget)),created_at,updated_at,last_opened_at) = row?;
         let (primary_path, paths) = project_paths(&conn, &id)?;
         let statuses = project_statuses(&conn, &id)?;
-        out.push(Project { id, name, description, ticket_prefix, workflow_policy, workflow_mode, dev_branch, terminal_preview_lines, disabled_features, board_preset, hidden, protected_branches, created_at, updated_at, last_opened_at, primary_path, paths, statuses });
+        out.push(Project { id, name, description, ticket_prefix, workflow_policy, workflow_mode, dev_branch, terminal_preview_lines, disabled_features, board_preset, hidden, curiosity_enabled, curiosity_topics, curiosity_budget, protected_branches, created_at, updated_at, last_opened_at, primary_path, paths, statuses });
     }
     Ok(out)
+}
+
+/// Ticket kind of an agent's research proposal until a person accepts it (it then becomes a task).
+pub const PROPOSAL_KIND: &str = "proposal";
+pub const DEFAULT_CURIOSITY_BUDGET: i64 = 3;
+pub const MAX_CURIOSITY_BUDGET: i64 = 20;
+
+/// Turns the board's curiosity switch on or off and sets its topics and daily budget (1..=20).
+pub fn set_project_curiosity(id: &str, enabled: bool, topics: &str, budget: i64) -> SqlResult<Option<Project>> {
+    let conn = open()?;
+    let changed = conn.execute(
+        "UPDATE projects SET curiosity_enabled=?1, curiosity_topics=?2, curiosity_budget=?3, updated_at=?4 WHERE id=?5",
+        params![enabled as i64, topics.trim(), budget.clamp(1, MAX_CURIOSITY_BUDGET), now(), id],
+    )?;
+    if changed == 0 {
+        return Ok(None);
+    }
+    Ok(list_projects()?.into_iter().find(|p| p.id == id))
+}
+
+/// Proposals agents filed on a board today (local calendar day of the computer), out of its budget.
+#[derive(Debug, Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct CuriosityToday {
+    pub enabled: bool,
+    pub used: i64,
+    pub budget: i64,
+}
+
+fn local_day_start_utc() -> String {
+    let start = chrono::Local::now().date_naive().and_hms_opt(0, 0, 0).expect("midnight");
+    match start.and_local_timezone(chrono::Local) {
+        chrono::LocalResult::Single(t) | chrono::LocalResult::Ambiguous(t, _) => t.with_timezone(&chrono::Utc).to_rfc3339(),
+        chrono::LocalResult::None => chrono::Utc::now().format("%Y-%m-%dT00:00:00+00:00").to_string(),
+    }
+}
+
+pub fn curiosity_today(project_id: &str) -> SqlResult<Option<CuriosityToday>> {
+    let conn = open()?;
+    let Some((enabled, budget)) = conn
+        .query_row("SELECT curiosity_enabled, curiosity_budget FROM projects WHERE id=?1", params![project_id], |r| Ok((r.get::<_, i64>(0)? != 0, r.get::<_, i64>(1)?)))
+        .optional()?
+    else {
+        return Ok(None);
+    };
+    let used: i64 = conn.query_row("SELECT COUNT(*) FROM curiosity_log WHERE project_id=?1 AND created_at >= ?2", params![project_id, local_day_start_utc()], |r| r.get(0))?;
+    Ok(Some(CuriosityToday { enabled, used, budget }))
+}
+
+/// An agent files a research proposal. Refused unless the board's curiosity switch is on and
+/// today's budget is not used up. The proposal is a ticket of kind "proposal": agents never pick
+/// it as work (`next_task` skips it) until a person accepts it.
+pub fn create_proposal(project_id: &str, title: &str, description: &str, actor: &str, harness: &str) -> Result<Task, String> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Err("a proposal needs a title".into());
+    }
+    let today = curiosity_today(project_id).map_err(|e| e.to_string())?.ok_or_else(|| format!("board {project_id} not found"))?;
+    if !today.enabled {
+        return Err("curiosity is off for this board: a person must turn it on in the Research room first".into());
+    }
+    if today.used >= today.budget {
+        return Err(format!("today's budget of {} proposal(s) is used up; try again tomorrow", today.budget));
+    }
+    let task = create_task(
+        TaskInput {
+            project_id: Some(project_id.to_string()),
+            title: title.chars().take(300).collect(),
+            description: Some(description.trim().to_string()),
+            status: None,
+            priority: None,
+            kind: Some(PROPOSAL_KIND.into()),
+            repo_path: None,
+            branch: None,
+            owner: None,
+            source_harness: Some(harness.to_string()),
+            preferred_harness: None,
+            preferred_model: None,
+            session_id: None,
+            acceptance: None,
+            notes: Some(format!("Research proposal filed by {actor} ({harness}) with the curiosity switch on.")),
+            parent_id: None,
+        },
+        actor,
+        harness,
+    )
+    .map_err(|e| e.to_string())?;
+    let conn = open().map_err(|e| e.to_string())?;
+    conn.execute("INSERT INTO curiosity_log(project_id, task_id, created_at) VALUES(?1,?2,?3)", params![project_id, task.id, now()]).map_err(|e| e.to_string())?;
+    Ok(task)
+}
+
+/// A person accepts a proposal: it becomes an ordinary task on the board.
+pub fn accept_proposal(id: &str, actor: &str) -> SqlResult<Option<Task>> {
+    let conn = open()?;
+    let Some(status) = conn.query_row("SELECT status FROM tasks WHERE id=?1 AND kind=?2", params![id, PROPOSAL_KIND], |r| r.get::<_, String>(0)).optional()? else {
+        return Ok(None);
+    };
+    conn.execute("UPDATE tasks SET kind='task', updated_at=?1 WHERE id=?2", params![now(), id])?;
+    log_event(&conn, id, "updated", Some(&status), Some(&status), actor, "ui", "proposal accepted")?;
+    get_task(id)
 }
 
 /// Sends a board to the Underground (hidden) or brings it back up. Its tickets are untouched.
@@ -3864,6 +3986,34 @@ mod tests {
             assert!(list_projects().expect("list").iter().find(|x| x.id == p.id).expect("still listed").hidden, "hidden boards stay in the data");
             assert!(!set_project_hidden(&p.id, false).expect("show").expect("exists").hidden);
             assert!(set_project_hidden("PRJ-NOPE", true).expect("missing").is_none());
+        });
+    }
+
+    #[test]
+    fn curiosity_is_off_by_default_budgeted_and_proposals_wait_for_a_person() {
+        with_temp_db("curiosity", || {
+            let p = create_project(ProjectInput { name: "Lab".into(), description: None, paths: None, ticket_prefix: None }).expect("project");
+            assert!(!p.curiosity_enabled, "curiosity starts off");
+            let err = create_proposal(&p.id, "Try a faster index", "", "agent", "claude").unwrap_err();
+            assert!(err.contains("off"), "{err}");
+
+            let on = set_project_curiosity(&p.id, true, "perf\nsecurity", 2).expect("set").expect("exists");
+            assert!(on.curiosity_enabled && on.curiosity_budget == 2 && on.curiosity_topics == "perf\nsecurity");
+            let a = create_proposal(&p.id, "Try a faster index", "Benchmarks first", "agent", "claude").expect("first");
+            assert_eq!(a.kind, PROPOSAL_KIND);
+            create_proposal(&p.id, "Audit deps", "", "agent", "claude").expect("second");
+            assert!(create_proposal(&p.id, "Third", "", "agent", "claude").unwrap_err().contains("budget"));
+            let today = curiosity_today(&p.id).expect("today").expect("exists");
+            assert_eq!((today.used, today.budget), (2, 2));
+
+            // Agents never pick a proposal as work until a person accepts it.
+            assert!(next_task(None, Some(p.id.clone()), None).expect("next").is_none());
+            let accepted = accept_proposal(&a.id, "user").expect("accept").expect("exists");
+            assert_eq!(accepted.kind, "task");
+            assert!(accept_proposal(&a.id, "user").expect("again").is_none(), "only proposals can be accepted");
+            assert_eq!(next_task(None, Some(p.id.clone()), None).expect("next").expect("accepted is work").id, a.id);
+
+            assert_eq!(set_project_curiosity(&p.id, false, "", 99).expect("off").expect("exists").curiosity_budget, MAX_CURIOSITY_BUDGET);
         });
     }
 

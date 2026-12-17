@@ -3,6 +3,7 @@
  * draws it). To the right of the floor, past the factory wing, a street runs front to back. Across
  * it, from back to front:
  * - the University: one classroom per agent skill; a worker using a skill shows up in its room,
+ * - the Research lab: the board's curiosity switch (off by default) and the proposals agents filed,
  * - the Police station: officers at the desk for approval gates waiting on you, and a board of open
  *   security alerts (Dependabot, secret scanning),
  * - the Post office: a parcel per open pull request, coloured by its CI checks; merged ones are
@@ -16,7 +17,7 @@ const PAVEMENT = 0.7;
 const ROAD = 2.2;
 const LOT_GAP = 0.6;
 
-export type LotKind = "university" | "police" | "post" | "park";
+export type LotKind = "university" | "lab" | "police" | "post" | "park";
 
 export interface Lot {
   kind: LotKind;
@@ -40,8 +41,8 @@ export interface OutsideLayout {
 
 /**
  * Lots across the street from a floor whose right-most edge is `rightX` and that spans `depth`
- * along z (centered on 0). Lot sizes are shares of the depth: university 32%, police 24%, post
- * office 24%, park the rest.
+ * along z (centered on 0). Lot sizes are shares of the depth: university 26%, research lab 16%,
+ * police 20%, post office 20%, park the rest.
  */
 export function outsideLayout(rightX: number, depth: number, lotWidth = 5.4): OutsideLayout {
   const d = Math.max(10, depth);
@@ -51,8 +52,8 @@ export function outsideLayout(rightX: number, depth: number, lotWidth = 5.4): Ou
   const roadX1 = roadX0 + ROAD;
   const lx0 = roadX1 + PAVEMENT + 0.4;
   const lx1 = lx0 + lotWidth;
-  const usable = d - LOT_GAP * 3;
-  const shares: Array<[LotKind, number]> = [["university", 0.32], ["police", 0.24], ["post", 0.24], ["park", 0.2]];
+  const usable = d - LOT_GAP * 4;
+  const shares: Array<[LotKind, number]> = [["university", 0.26], ["lab", 0.16], ["police", 0.2], ["post", 0.2], ["park", 0.18]];
   const lots: Lot[] = [];
   let z = z0;
   for (const [kind, share] of shares) {
@@ -155,4 +156,32 @@ export function classrooms(skills: readonly SkillLike[], inUse: ReadonlySet<stri
   return [...skills]
     .sort((a, b) => Number(inUse.has(b.name)) - Number(inUse.has(a.name)) || Number(b.source === "project") - Number(a.source === "project") || a.name.localeCompare(b.name))
     .slice(0, max);
+}
+
+// ------------------------------------------------------------------ research lab
+
+/** Mirrors the backend's `curiosity_today`. */
+export interface CuriosityToday {
+  enabled: boolean;
+  used: number;
+  budget: number;
+}
+
+export interface ResearchLab {
+  on: boolean;
+  used: number;
+  budget: number;
+  /** Proposals filed and not yet accepted or deleted. */
+  waiting: number;
+  label: string;
+}
+
+/** What the lab shows: the switch, today's proposals out of the budget, and proposals waiting for a person. */
+export function researchLab(today: CuriosityToday | null, waiting: number): ResearchLab {
+  const on = Boolean(today?.enabled);
+  const used = today?.used ?? 0;
+  const budget = today?.budget ?? 0;
+  const review = waiting > 0 ? ` · ${waiting} to review` : "";
+  const label = on ? `🔬 Research lab · on · ${used}/${budget} today${review}` : `🔬 Research lab · off${review}`;
+  return { on, used, budget, waiting, label };
 }

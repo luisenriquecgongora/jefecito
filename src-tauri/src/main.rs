@@ -513,6 +513,21 @@ async fn explain_selection(selection: String, context: String, task_title: Strin
 
 /// Switches board features off/on and records the preset the board was set up from.
 #[tauri::command]
+async fn set_project_curiosity(id: String, enabled: bool, topics: String, budget: i64) -> Result<Option<Project>, ApiError> {
+    run_blocking(move || db::set_project_curiosity(&id, enabled, &topics, budget).map_err(Into::into)).await
+}
+
+#[tauri::command]
+async fn curiosity_today(project_id: String) -> Result<Option<db::CuriosityToday>, ApiError> {
+    run_blocking(move || db::curiosity_today(&project_id).map_err(Into::into)).await
+}
+
+#[tauri::command]
+async fn accept_proposal(id: String) -> Result<Option<Task>, ApiError> {
+    run_blocking(move || db::accept_proposal(&id, "user").map_err(Into::into)).await
+}
+
+#[tauri::command]
 async fn set_project_hidden(id: String, hidden: bool) -> Result<Option<Project>, ApiError> {
     run_blocking(move || db::set_project_hidden(&id, hidden).map_err(Into::into)).await
 }
@@ -915,6 +930,9 @@ fn main() {
             set_project_terminal_preview,
             set_project_board,
             set_project_hidden,
+            set_project_curiosity,
+            curiosity_today,
+            accept_proposal,
             system_health,
             security_alerts,
             project_skills,

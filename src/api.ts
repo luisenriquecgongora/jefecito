@@ -115,6 +115,12 @@ export const api = {
   /** Server room in the office basement: API, terminal daemon, database, Trash and Underground counts. */
   systemHealth: () => invoke<import("./basement").SystemHealth>("system_health"),
   /** Send a board to the Underground (true) or bring it back up (false). */
+  /** Research room: the curiosity switch, its topics and daily budget (only from the app, never over HTTP). */
+  setProjectCuriosity: (id: string, enabled: boolean, topics: string, budget: number) =>
+    invoke<import("./types").Project | null>("set_project_curiosity", { id, enabled, topics, budget }),
+  curiosityToday: (projectId: string) => invoke<import("./outside").CuriosityToday | null>("curiosity_today", { projectId }),
+  /** A person accepts an agent's research proposal: it becomes an ordinary task. */
+  acceptProposal: (id: string) => invoke<import("./types").Task | null>("accept_proposal", { id }),
   setProjectHidden: (id: string, hidden: boolean) => invoke<import("./types").Project | null>("set_project_hidden", { id, hidden }),
   setProjectBoard: (id: string, preset: string, disabledFeatures: string[]) => invoke<import("./types").Project | null>("set_project_board", { id, preset, disabledFeatures }),
   setProjectTerminalPreview: (id: string, lines: number) => invoke<import("./types").Project | null>("set_project_terminal_preview", { id, lines }),

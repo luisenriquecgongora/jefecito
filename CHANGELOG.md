@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.17.0](https://github.com/luisenriquecgongora/jefecito/compare/v0.16.0...v0.17.0) (2026-12-17)
+
+
+### Features
+
+* [JEF-DE7CC609] column agents patrol their stage row in the factory ([1855b40](https://github.com/luisenriquecgongora/jefecito/commit/1855b40567d4a200505832ac6dbfb6f95094518d))
+* [JEF-DE7CC609] column panel: review and merge a whole board column from one terminal ([3bfad7d](https://github.com/luisenriquecgongora/jefecito/commit/3bfad7de47b0973af12d236d90834a9549fbb98a))
+* **cli:** [JEF-DE7CC609] list and next skip column tickets ([8b72607](https://github.com/luisenriquecgongora/jefecito/commit/8b72607e821fef5d5b1d5e271b64a487f4c75038))
+* **db:** [JEF-DE7CC609] hidden column tickets for column terminals ([8e45cc5](https://github.com/luisenriquecgongora/jefecito/commit/8e45cc5d999f0f9b0e6e6c8de9dee04171a17803))
+* **db:** [JEF-DE7CC609] list a board's column terminals ([9347a14](https://github.com/luisenriquecgongora/jefecito/commit/9347a1473053e5e71eb2b59c48214c201dbd00aa))
+* **ui:** [JEF-DE7CC609] column agents patrol their stage in the factory ([66cb11f](https://github.com/luisenriquecgongora/jefecito/commit/66cb11f7c9cf77537cc8144ff22f5e28ac095ec0))
+* **ui:** [JEF-DE7CC609] column panel with gates and terminal ([c7ac172](https://github.com/luisenriquecgongora/jefecito/commit/c7ac17261500b088604000e8297438d7cbb33964))
+* **ui:** [JEF-DE7CC609] column summary and column agent brief ([c0d5c23](https://github.com/luisenriquecgongora/jefecito/commit/c0d5c23221e6ca50976350c0a3e0c8dbfe645758))
+
+
+### Bug Fixes
+
+* **ui:** wrap the board header instead of overflowing ([51299e5](https://github.com/luisenriquecgongora/jefecito/commit/51299e57b7ff858ea10ae9639e2e8f408562b99f))
+* **ui:** wrap the board header instead of overflowing onto the ticket panel ([28b2e5b](https://github.com/luisenriquecgongora/jefecito/commit/28b2e5bb9f15211af14ed332bd560d290ef1c412))
+
 ## [0.16.0](https://github.com/luisenriquecgongora/jefecito/compare/v0.15.2...v0.16.0) (2026-12-17)
 
 

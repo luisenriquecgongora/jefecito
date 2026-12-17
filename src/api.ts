@@ -107,6 +107,8 @@ export const api = {
   pullLocalModel: (model: string) => invoke<string>("pull_local_model", { model }),
   explainSelection: (selection: string, context: string, taskTitle: string, model?: string) =>
     invoke<{ explanation: string; model: string; provider: string }>("explain_selection", { selection, context, taskTitle, model }),
+  /** Server room in the office basement: API, terminal daemon, database, Trash and Underground counts. */
+  systemHealth: () => invoke<import("./basement").SystemHealth>("system_health"),
   /** Send a board to the Underground (true) or bring it back up (false). */
   setProjectHidden: (id: string, hidden: boolean) => invoke<import("./types").Project | null>("set_project_hidden", { id, hidden }),
   setProjectBoard: (id: string, preset: string, disabledFeatures: string[]) => invoke<import("./types").Project | null>("set_project_board", { id, preset, disabledFeatures }),

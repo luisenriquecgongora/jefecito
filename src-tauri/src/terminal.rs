@@ -1479,16 +1479,25 @@ mod tests {
             }
         });
         let line = if cfg!(windows) { "echo \"id=$env:JEFECITO_TASK_ID\"" } else { "echo \"id=$JEFECITO_TASK_ID\"" };
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        // A busy machine can start the shell slowly, and PowerShell drops keys typed before its
+        // prompt is ready: type the line once a prompt shows (or after 2 s), and again every 5 s
+        // until the answer appears. Echoing twice is harmless.
+        let start = std::time::Instant::now();
+        let deadline = start + std::time::Duration::from_secs(40);
         let mut seen = String::new();
-        let send_at = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        let mut sent = false;
+        let mut last_sent: Option<std::time::Instant> = None;
         while std::time::Instant::now() < deadline && !seen.contains("id=JEF-PTY") {
-            if !sent && std::time::Instant::now() >= send_at {
+            let now = std::time::Instant::now();
+            let prompt = seen.contains("PS ") || seen.trim_end().ends_with('>') || seen.trim_end().ends_with('$');
+            let due = match last_sent {
+                None => prompt || now >= start + std::time::Duration::from_secs(2),
+                Some(at) => now >= at + std::time::Duration::from_secs(5),
+            };
+            if due {
                 writer.write_all(line.as_bytes()).unwrap();
                 writer.write_all(&[13u8]).unwrap(); // Enter
                 writer.flush().unwrap();
-                sent = true;
+                last_sent = Some(now);
             }
             if let Ok(chunk) = rx.recv_timeout(std::time::Duration::from_millis(200)) {
                 // ConPTY asks for the cursor position and waits; xterm.js answers it in the app.
